@@ -28,7 +28,7 @@ catalog:
   delay: ^7.0.0
   globals: ^17.14.0
   hono: ^4.13.21
-  msw: ^3.0.7
+  msw: ^3.0.8
   multiformats: ^14.0.7
   playwright-test: ^16.0.0
   react: ^19.3.1
