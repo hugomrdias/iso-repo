@@ -585,8 +585,8 @@ importers:
         specifier: ^7.12.0
         version: 7.12.0(debug@4.4.3(supports-color@10.2.2))(react@19.3.1)(supports-color@10.2.2)
       '@ledgerhq/hw-transport':
-        specifier: ^6.36.1
-        version: 6.36.1
+        specifier: ^6.37.0
+        version: 6.37.0
     devDependencies:
       '@ledgerhq/hw-transport-webhid':
         specifier: ~6.36.0
@@ -1719,6 +1719,9 @@ packages:
   '@ledgerhq/devices@8.18.1':
     resolution: {integrity: sha512-mOoW1neiE9/G+zbHbTkfRtYh7SHTUzxqVyCy4jMh2br/cBD56b6mFrQrj5xUXX6AYaw7yP1i/Wy/bGaHoBQkdA==}
 
+  '@ledgerhq/devices@8.19.0':
+    resolution: {integrity: sha512-tj5vHCXUXNd+4yePFd0+rwi39TaLDgBKxH0g5v+S0oDWk0UmaPolOVmQpy4Gt+DFTIG6Kx9AKEBaKYsreaVQKQ==}
+
   '@ledgerhq/domain-service@1.9.1':
     resolution: {integrity: sha512-YaoZpBuHSiOKkuRwedjHpTYSWUcMjoIsIdfO1DQ5jEZ9piAM+cpZzTHVK15PT2tAzTy4GyaJi2WjjAnp8H8k5A==}
     peerDependencies:
@@ -1752,11 +1755,17 @@ packages:
   '@ledgerhq/hw-transport@6.36.1':
     resolution: {integrity: sha512-glmZmmqrC/M9CWGJQvkiNP7piKquH3oySyymA8s7TBkejyuZezDq44phk8njhkWzhntOCADKrEp36mWcwYeIFQ==}
 
+  '@ledgerhq/hw-transport@6.37.0':
+    resolution: {integrity: sha512-J5es/iRPEl24dT4XU9w2EQu5Z0fwkoQbLY2a0T7Pm3wq9aLiYkD02ALj1R+yqMUZgI8LQb+77GvPj557n0i0NQ==}
+
   '@ledgerhq/live-env@4.1.0':
     resolution: {integrity: sha512-PhmQNymmw5M7jM/Uj4B1ghrVxA+x4tE20GYUJFEoCIBHHVS8Z5cKCulJqcJ5Nj/yI8BOxbRRuZW88OpbyBQ0Bw==}
 
   '@ledgerhq/logs@6.19.0':
     resolution: {integrity: sha512-kmWj18C7eTtuytdaWygzVrQm9EoD4YWuYnd/kY8stVBBAzRdJzrGlm013ijQF6I/kGLKlGY7JKmll6j32KGpfQ==}
+
+  '@ledgerhq/logs@6.20.0':
+    resolution: {integrity: sha512-Pp+s24tGEGR3ANA+qQM50vlAUH/SmAaxkpCw0pmYYUa/fcGggko+7c1+RvgpjA6PhB3XPKTmu9vQdVrROJXjuw==}
 
   '@ledgerhq/types-live@6.129.0':
     resolution: {integrity: sha512-qwNMZKP1UqLXMmn0KER+VRpRDjE0MlkkI+1YdfLUAXkAHkAzra82SScRNcicZh+Oe+VOZUBvnou9xRTNtImqkA==}
@@ -5368,6 +5377,10 @@ snapshots:
     dependencies:
       semver: 7.8.5
 
+  '@ledgerhq/devices@8.19.0':
+    dependencies:
+      semver: 7.8.5
+
   '@ledgerhq/domain-service@1.9.1(debug@4.4.3(supports-color@10.2.2))(react@19.3.1)(supports-color@10.2.2)':
     dependencies:
       '@ledgerhq/logs': 6.19.0
@@ -5438,9 +5451,17 @@ snapshots:
       '@ledgerhq/logs': 6.19.0
       events: 3.3.0
 
+  '@ledgerhq/hw-transport@6.37.0':
+    dependencies:
+      '@ledgerhq/devices': 8.19.0
+      '@ledgerhq/logs': 6.20.0
+      events: 3.3.0
+
   '@ledgerhq/live-env@4.1.0': {}
 
   '@ledgerhq/logs@6.19.0': {}
+
+  '@ledgerhq/logs@6.20.0': {}
 
   '@ledgerhq/types-live@6.129.0':
     dependencies:
