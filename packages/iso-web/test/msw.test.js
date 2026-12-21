@@ -70,37 +70,37 @@ describe('msw', () => {
   })
 
   it('should emit lifecycle events', async () => {
+    const url = 'https://msw-shim.test/events'
+    // The browser worker can deliver response events after fetch has finished.
+    /** @type {PromiseWithResolvers<void>} */
+    const mocked = Promise.withResolvers()
     /** @type {string[]} */
     const seen = []
     /** @param {{ request: Request }} event */
     const onStart = ({ request }) => {
-      seen.push(`start:${request.url}`)
+      if (request.url === url) seen.push('start')
     }
     /** @param {{ request: Request, response: Response }} event */
     const onMocked = ({ request, response }) => {
-      seen.push(`mocked:${request.url}:${response.status}`)
+      if (request.url !== url) return
+      seen.push(`mocked:${response.status}`)
+      mocked.resolve()
     }
 
     server.events.on('request:start', onStart)
     server.events.on('response:mocked', onMocked)
 
     try {
-      server.use(
-        http.get('https://msw-shim.test/events', () =>
-          HttpResponse.text('ok', { status: 201 })
-        )
-      )
-      const response = await fetch('https://msw-shim.test/events')
+      server.use(http.get(url, () => HttpResponse.text('ok', { status: 201 })))
+      const response = await fetch(url)
       assert.equal(await response.text(), 'ok')
+      await mocked.promise
     } finally {
       server.events.removeListener('request:start', onStart)
       server.events.removeListener('response:mocked', onMocked)
     }
 
-    assert.deepEqual(seen, [
-      'start:https://msw-shim.test/events',
-      'mocked:https://msw-shim.test/events:201',
-    ])
+    assert.deepEqual(seen, ['start', 'mocked:201'])
   })
 
   it('should support stop and restart', async () => {
