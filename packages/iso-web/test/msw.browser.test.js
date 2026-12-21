@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
+import { setup } from 'iso-web/msw'
 import { HttpResponse, http } from 'msw'
-import { setup } from '../src/msw/msw.js'
 
 const server = setup()
 

@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { after, before, beforeEach, describe, it } from 'node:test'
 import { KV } from 'iso-kv'
+import { setup } from 'iso-web/msw'
 import { http } from 'msw'
 import { DohError, NetworkError, resolve } from '../src/doh/dnslink.js'
-import { setup } from '../src/msw/msw.js'
 
 /**
  *

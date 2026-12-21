@@ -10,10 +10,18 @@ pnpm install iso-web
 
 ## MSW
 
-`iso-web/msw` needs [msw](https://mswjs.io) 3, an optional peer dependency:
+`iso-web/msw` provides a cross-runtime [msw](https://mswjs.io) 3 shim for Node.js, browsers, and Cloudflare Workers (`workerd`).
+
+Install `msw` 3 (optional peer dependency):
 
 ```bash
 pnpm install -D msw@3
+```
+
+For Cloudflare Workers (`workerd` export condition), also install [@msw/cloudflare](https://mswjs.io/guides/integrations/cloudflare) (optional peer dependency):
+
+```bash
+pnpm install -D @msw/cloudflare
 ```
 
 In browsers the worker script must match the installed msw. Generate it again and deploy it every time msw is upgraded, with a worker from msw 2 `stop()` never resolves and the next `start()` hangs:
