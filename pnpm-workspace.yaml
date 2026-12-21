@@ -16,6 +16,7 @@ allowBuilds:
 
 catalog:
   "@biomejs/biome": ^2.6.8
+  "@msw/cloudflare": ^0.2.0
   "@noble/ed25519": ^3.2.0
   "@noble/hashes": ^2.4.0
   "@standard-schema/spec": ^1.1.0
@@ -28,6 +29,7 @@ catalog:
   delay: ^7.0.0
   globals: ^17.14.0
   hono: ^4.13.21
+  miniflare: ^5.20261210.1
   msw: ^3.0.8
   multiformats: ^14.0.7
   playwright-test: ^16.0.0
