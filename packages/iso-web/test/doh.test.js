@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { after, before, beforeEach, describe, it } from 'node:test'
 import delay from 'delay'
 import { KV } from 'iso-kv'
+import { setup } from 'iso-web/msw'
 import { http } from 'msw'
 import {
   DohError,
@@ -11,7 +12,6 @@ import {
   resolve,
 } from '../src/doh/index.js'
 import { LRUCache } from '../src/lru.js'
-import { setup } from '../src/msw/msw.js'
 
 let expireCount = 0
 const handlers = [

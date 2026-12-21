@@ -34,6 +34,7 @@
     },
     "./msw": {
       "types": "./dist/src/msw/msw.d.ts",
+      "workerd": "./src/msw/msw-cloudflare.js",
       "node": "./src/msw/msw.js",
       "default": "./src/msw/msw-browser.js"
     },
@@ -122,10 +123,11 @@
   ],
   "scripts": {
     "lint": "tsc --build && biome check --no-errors-on-unmatched --files-ignore-unknown=true .",
-    "test": "tsc --build && pnpm run test:node && pnpm run test:browser",
+    "test": "tsc --build && pnpm run test:node && pnpm run test:browser && pnpm run test:workerd",
     "update-msw": "msw init test/mocks/ --save",
-    "test:node": "playwright-test 'test/**/!(*.browser).test.js' --mode node --test-timeout 60000",
-    "test:browser": "playwright-test 'test/**/!(*.node).test.js' --assets test/mocks --test-timeout 60000"
+    "test:node": "playwright-test 'test/**/!(*.browser|*.workerd).test.js' --mode node --test-timeout 60000",
+    "test:browser": "playwright-test 'test/**/!(*.node|*.workerd).test.js' --assets test/mocks --test-timeout 60000",
+    "test:workerd": "playwright-test 'test/msw{,.workerd}.test.js' --mode workerd --test-timeout 60000"
   },
   "dependencies": {
     "@standard-schema/spec": "catalog:",
@@ -134,10 +136,12 @@
     "p-retry": "^8.0.1"
   },
   "devDependencies": {
+    "@msw/cloudflare": "catalog:",
     "@types/debug": "catalog:",
     "@types/node": "catalog:",
     "iso-base": "workspace:^",
     "iso-kv": "workspace:^",
+    "miniflare": "catalog:",
     "msw": "catalog:",
     "playwright-test": "catalog:",
     "type-fest": "catalog:",
@@ -145,9 +149,13 @@
     "zod": "catalog:"
   },
   "peerDependencies": {
+    "@msw/cloudflare": "^0.2.0",
     "msw": "^3.0.0"
   },
   "peerDependenciesMeta": {
+    "@msw/cloudflare": {
+      "optional": true
+    },
     "msw": {
       "optional": true
     }
