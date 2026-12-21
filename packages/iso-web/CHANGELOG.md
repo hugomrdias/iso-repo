@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.1.0](https://github.com/hugomrdias/iso-repo/compare/iso-web-v5.0.0...iso-web-v5.1.0) (2026-12-21)
+
+
+### Features
+
+* **iso-web:** add Cloudflare Workers support to msw shim ([#711](https://github.com/hugomrdias/iso-repo/issues/711)) ([ebe47c5](https://github.com/hugomrdias/iso-repo/commit/ebe47c583f57e233cd8ca81b222decbee647d95e))
+
 ## [5.0.0](https://github.com/hugomrdias/iso-repo/compare/iso-web-v4.0.0...iso-web-v5.0.0) (2026-11-24)
 
 
