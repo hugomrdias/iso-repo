@@ -26,7 +26,7 @@ describe('msw cloudflare', () => {
 
     await server.start({
       cloudflare: {
-        context: { baseUrl: 'https://msw-cf.test' },
+        context: { baseUrl: 'http://127.0.0.1:1' },
         onUnhandledFrame({ frame }) {
           unhandled.push(
             /** @type {{ request: Request }} */ (frame.data).request.url
@@ -38,10 +38,11 @@ describe('msw cloudflare', () => {
 
     server.use(http.get('/ping', () => HttpResponse.text('pong')))
 
-    const response = await fetch('https://msw-cf.test/ping')
+    const response = await fetch('http://127.0.0.1:1/ping')
     assert.equal(await response.text(), 'pong')
 
-    // Restart without cloudflare options: previous onUnhandledFrame callback should not fire
+    // Restart without baseUrl and with bypass: relative /ping should no longer
+    // match, and the unhandled request must not invoke the prior callback.
     await server.stop()
     started = false
     await server.start({
@@ -51,11 +52,8 @@ describe('msw cloudflare', () => {
     })
     started = true
 
-    server.use(
-      http.get('https://msw-cf.test/after', () => HttpResponse.text('ok'))
-    )
-    const afterResponse = await fetch('https://msw-cf.test/after')
-    assert.equal(await afterResponse.text(), 'ok')
+    server.use(http.get('/ping', () => HttpResponse.text('pong')))
+    await assert.rejects(() => fetch('http://127.0.0.1:1/ping'))
     assert.deepEqual(unhandled, [])
   })
 
