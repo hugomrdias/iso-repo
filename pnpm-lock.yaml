@@ -604,8 +604,8 @@ importers:
         specifier: ^1.0.7
         version: 1.0.7
       '@wagmi/core':
-        specifier: ~3.6.9
-        version: 3.6.9(@tanstack/query-core@5.108.4)(@types/react@19.3.0)(react@19.3.1)(typescript@6.0.3)(use-sync-external-store@1.4.0(react@19.3.1))(viem@2.58.8(typescript@6.0.3)(zod@4.6.7))
+        specifier: ~3.6.10
+        version: 3.6.10(@tanstack/query-core@5.108.4)(@types/react@19.3.0)(react@19.3.1)(typescript@6.0.3)(use-sync-external-store@1.4.0(react@19.3.1))(viem@2.58.8(typescript@6.0.3)(zod@4.6.7))
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
@@ -2352,6 +2352,21 @@ packages:
       '@safe-global/safe-apps-sdk':
         optional: true
       '@walletconnect/ethereum-provider':
+        optional: true
+      accounts:
+        optional: true
+      typescript:
+        optional: true
+
+  '@wagmi/core@3.6.10':
+    resolution: {integrity: sha512-rjgh9Wy8CFSi5oZP9L0XuWMZF3xnvu/wClw9aqtjLWJ/B8WlA1vaFMNuDic3HxxqiiTa9/dVSC+G3ATj69+C5g==}
+    peerDependencies:
+      '@tanstack/query-core': '>=5.0.0'
+      accounts: ~0.18
+      typescript: '>=5.9.3'
+      viem: 2.x
+    peerDependenciesMeta:
+      '@tanstack/query-core':
         optional: true
       accounts:
         optional: true
@@ -5991,6 +6006,21 @@ snapshots:
       viem: 2.58.8(typescript@6.0.3)(zod@4.6.7)
     optionalDependencies:
       typescript: 6.0.3
+
+  '@wagmi/core@3.6.10(@tanstack/query-core@5.108.4)(@types/react@19.3.0)(react@19.3.1)(typescript@6.0.3)(use-sync-external-store@1.4.0(react@19.3.1))(viem@2.58.8(typescript@6.0.3)(zod@4.6.7))':
+    dependencies:
+      eventemitter3: 5.0.1
+      mipd: 0.0.7(typescript@6.0.3)
+      viem: 2.58.8(typescript@6.0.3)(zod@4.6.7)
+      zustand: 5.0.0(@types/react@19.3.0)(react@19.3.1)(use-sync-external-store@1.4.0(react@19.3.1))
+    optionalDependencies:
+      '@tanstack/query-core': 5.108.4
+      typescript: 6.0.3
+    transitivePeerDependencies:
+      - '@types/react'
+      - immer
+      - react
+      - use-sync-external-store
 
   '@wagmi/core@3.6.9(@tanstack/query-core@5.108.4)(@types/react@19.3.0)(react@19.3.1)(typescript@6.0.3)(use-sync-external-store@1.4.0(react@19.3.1))(viem@2.58.8(typescript@6.0.3)(zod@4.6.7))':
     dependencies:
