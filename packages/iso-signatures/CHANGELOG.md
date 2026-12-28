@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.7.2](https://github.com/hugomrdias/iso-repo/compare/iso-signatures-v0.7.1...iso-signatures-v0.7.2) (2026-12-28)
+
+
+### Bug Fixes
+
+* **iso-signatures:** delegate DER and SPKI encoding/decoding to iso-asn1 ([#748](https://github.com/hugomrdias/iso-repo/issues/748)) ([3e37fa1](https://github.com/hugomrdias/iso-repo/commit/3e37fa1a0334648afeb46ad6aa7878874165c652))
+* **iso-signatures:** omit the private exponent when importing verification keys ([9f8355b](https://github.com/hugomrdias/iso-repo/commit/9f8355bb295619b60a41197587caa64a78061644))
+
 ## [0.7.1](https://github.com/hugomrdias/iso-repo/compare/iso-signatures-v0.7.0...iso-signatures-v0.7.1) (2026-11-03)
 
 
