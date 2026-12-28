@@ -5,6 +5,7 @@
     "entryPoints": [
       "packages/iso-base",
       "packages/iso-cbor",
+      "packages/iso-csv-codec",
       "packages/iso-hash",
       "packages/iso-yaml-codec",
       "packages/iso-passkeys",
