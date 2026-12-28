@@ -13,13 +13,7 @@ export interface EIP191Provider {
 }
 
 export type SignatureType =
-  | 'Ed25519'
-  | 'ES256'
-  | 'ES384'
-  | 'ES512'
-  | 'ES256K'
-  | 'RS256'
-  | 'EIP191'
+  'Ed25519' | 'ES256' | 'ES384' | 'ES512' | 'ES256K' | 'RS256' | 'EIP191'
 
 export interface Sign {
   sign: (message: Uint8Array) => Promise<Uint8Array>
