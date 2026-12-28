@@ -1,7 +1,17 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { hex } from '../src/rfc4648.js'
-import { decode, encode, encodingLength } from '../src/varint.js'
+import {
+  decode,
+  decodeBigInt,
+  encode,
+  encodingLength,
+  tag,
+  tryDecode,
+  tryDecodeBigInt,
+  untag,
+  write,
+} from '../src/varint.js'
 
 /**
  * @param {number} range
@@ -44,7 +54,7 @@ describe('varint', () => {
   })
 
   it('test decode multiple bytes with zero', () => {
-    const expected = randint(0b1111111)
+    const expected = 1 + randint(0b1111110)
     const buf = new Uint8Array(2)
     buf[0] = 128
     buf[1] = expected
@@ -165,4 +175,141 @@ describe('varint', () => {
       assert.deepStrictEqual(encode(num)[0], bytes)
     })
   }
+
+  it('rejects non-minimal encodings and safe-integer overflows on decode', () => {
+    assert.throws(() => decode(new Uint8Array([0x80, 0x00])), {
+      name: 'RangeError',
+      message: /not minimally encoded/,
+    })
+    assert.throws(() => decode(new Uint8Array([0x81, 0x80, 0x00])), {
+      name: 'RangeError',
+      message: /not minimally encoded/,
+    })
+    assert.throws(
+      () =>
+        decode(
+          new Uint8Array([0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00])
+        ),
+      { name: 'RangeError', message: /not minimally encoded/ }
+    )
+    // 2^53 (exceeds Number.MAX_SAFE_INTEGER)
+    assert.throws(
+      () =>
+        decode(
+          new Uint8Array([0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x10])
+        ),
+      RangeError
+    )
+    // Exact Number.MAX_SAFE_INTEGER succeeds
+    assert.deepStrictEqual(
+      decode(new Uint8Array([0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x0f])),
+      [Number.MAX_SAFE_INTEGER, 8]
+    )
+    // Negative and out-of-range inputs on encode/encodingLength
+    assert.throws(() => encodingLength(-1), RangeError)
+    assert.throws(() => encodingLength(Number.NaN), RangeError)
+    assert.throws(() => encodingLength(Number.MAX_SAFE_INTEGER + 1), RangeError)
+    // tag/untag roundtrip and non-minimal untag rejection
+    const payload = new Uint8Array([1, 2, 3])
+    assert.deepStrictEqual(untag(0xed, tag(0xed, payload)), payload)
+    assert.deepStrictEqual(untag(0x55, tag(0x55, payload)), payload)
+    assert.throws(() => untag(0, new Uint8Array([0x80, 0x00, 1])), RangeError)
+  })
+
+  it('tryDecode handles streaming truncation, valid offsets, and errors', () => {
+    assert.strictEqual(tryDecode(new Uint8Array(0)), undefined)
+    assert.strictEqual(tryDecode(new Uint8Array([0x01]), 1), undefined)
+
+    // Truncated prefixes return undefined
+    const [maxBytes] = encode(Number.MAX_SAFE_INTEGER)
+    for (let len = 0; len < maxBytes.length; len++) {
+      assert.strictEqual(tryDecode(maxBytes.subarray(0, len)), undefined)
+    }
+    assert.deepStrictEqual(tryDecode(maxBytes), [Number.MAX_SAFE_INTEGER, 8])
+
+    // Valid decode at offset
+    const framed = new Uint8Array([0x99, 0xac, 0x02, 0x42])
+    assert.deepStrictEqual(tryDecode(framed, 1), [300, 2])
+    assert.deepStrictEqual(tryDecode(new Uint8Array([0x00])), [0, 1])
+
+    // Errors still throw RangeError
+    assert.throws(() => tryDecode(new Uint8Array([0x01]), -1), RangeError)
+    assert.throws(() => tryDecode(new Uint8Array([0x01]), 0.5), RangeError)
+    assert.throws(() => tryDecode(new Uint8Array([0x80, 0x00])), RangeError)
+    assert.throws(
+      () =>
+        tryDecode(
+          new Uint8Array([0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x10])
+        ),
+      RangeError
+    )
+    assert.throws(
+      () =>
+        tryDecode(
+          new Uint8Array([0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80])
+        ),
+      RangeError
+    )
+  })
+
+  it('supports unified bigint encoding, writing, bounded decodeBigInt, and tryDecodeBigInt', () => {
+    const values = [
+      0n,
+      127n,
+      128n,
+      0xffff_ffffn,
+      0xffff_ffff_ffff_ffffn,
+      1n << 64n,
+      (1n << 200n) + 42n,
+    ]
+
+    for (const val of values) {
+      const len = encodingLength(val)
+      const [encoded, encSize] = encode(val)
+      assert.strictEqual(encSize, len)
+      assert.strictEqual(encoded.length, len)
+      assert.deepStrictEqual(decodeBigInt(encoded), [val, len])
+
+      const target = new Uint8Array(len + 4)
+      const next = write(val, target, 2)
+      assert.strictEqual(next, 2 + len)
+      assert.deepStrictEqual(target.subarray(2, next), encoded)
+      assert.deepStrictEqual(decodeBigInt(target, 2), [val, len])
+    }
+
+    // write() also works with numbers and validates bounds/offset
+    const numBuf = new Uint8Array(8)
+    assert.strictEqual(write(300, numBuf, 1), 3)
+    assert.deepStrictEqual(decode(numBuf, 1), [300, 2])
+    assert.throws(() => write(300, new Uint8Array(1), 0), RangeError)
+    assert.throws(() => write(1, new Uint8Array(4), -1), RangeError)
+    assert.throws(() => encodingLength(-1n), RangeError)
+
+    // 64-bit protobuf & multiformats minimal + streaming
+    const maxU64 = 0xffff_ffff_ffff_ffffn
+    const [maxU64Bytes] = encode(maxU64)
+    assert.deepStrictEqual(
+      decodeBigInt(maxU64Bytes, 0, { minimal: true, maxBits: 64 }),
+      [maxU64, 10]
+    )
+    assert.strictEqual(
+      tryDecodeBigInt(maxU64Bytes.subarray(0, 9), 0, {
+        minimal: true,
+        maxBits: 64,
+      }),
+      undefined
+    )
+    assert.throws(
+      () => decodeBigInt(encode(1n << 64n)[0], 0, { maxBits: 64 }),
+      RangeError
+    )
+    assert.throws(
+      () =>
+        tryDecodeBigInt(new Uint8Array([0x80, 0x00]), 0, {
+          minimal: true,
+          maxBits: 64,
+        }),
+      RangeError
+    )
+  })
 })

@@ -289,6 +289,13 @@ describe('ISOBuffer', () => {
       buf.writeVarint(value).rewind()
       assert.equal(buf.readVarint(), value)
     })
+
+    it('writeVarint rejects negative numbers and NaN', () => {
+      const buf = new ISOBuffer(16)
+      assert.throws(() => buf.writeVarint(-1), RangeError)
+      assert.throws(() => buf.writeVarint(Number.NaN), RangeError)
+      assert.equal(buf.offset, 0)
+    })
   })
 
   describe('leb128', () => {
@@ -434,6 +441,27 @@ describe('ISOBuffer', () => {
 
       const buf = new ISOBuffer(view)
       assert.equal(buf.readUint8(), 42)
+    })
+
+    it('resets byteOffset properly when growing a buffer created with offset', () => {
+      const ab = new ArrayBuffer(6)
+      const buf = new ISOBuffer(ab, { offset: 2 })
+      buf.writeUint32(0x11223344)
+      buf.writeUint32(0x55667788) // triggers growth
+      assert.equal(buf.byteOffset, 0)
+      assert.equal(buf.toArray().length, 8)
+      buf.rewind()
+      assert.equal(buf.readUint32(), 0x11223344)
+      assert.equal(buf.readUint32(), 0x55667788)
+    })
+
+    it('handles UTF-8 writes on tight buffers and ASCII/Unicode mixes', () => {
+      const buf = new ISOBuffer(5)
+      buf.writeUtf8('hello')
+      assert.equal(buf.length, 5) // no unnecessary growth for exact ASCII fit
+      buf.writeUtf8('🌍') // grows for multi-byte UTF-8
+      buf.rewind()
+      assert.equal(buf.readUtf8(buf.getWrittenLength()), 'hello🌍')
     })
   })
 })

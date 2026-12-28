@@ -1,5 +1,5 @@
 /**
- * RFC4648 codec factory and predefines `base2`, `base8`, `hex`, `base16`, `base32`, `base32hex`, `base64` and `base64url` alphabets and {@link Codec | Codecs}.
+ * RFC4648 codec factory and predefines `base2`, `base8`, `hex`, `base16`, `base32`, `base32lower`, `base32hex`, `base64` and `base64url` alphabets and {@link Codec | Codecs}.
  *
  * @module
  */
@@ -24,6 +24,10 @@ export const base2 = rfc4648('base2')
 export const base8 = rfc4648('base8')
 export const base16 = rfc4648('base16')
 export const base32 = rfc4648('base32')
+/**
+ * RFC4648 lowercase Base32 (`a-z`, `2-7`), unpadded and strictly rejecting `=` padding on decode (multibase `b`).
+ */
+export const base32lower = rfc4648('base32lower', false, undefined, false)
 export const base32hex = rfc4648('base32hex', true)
 export const base64 = HAS_NATIVE_BASE64_SUPPORT
   ? nativeBase64('base64', false)
@@ -32,13 +36,14 @@ export const base64pad = HAS_NATIVE_BASE64_SUPPORT
   ? nativeBase64('base64', true)
   : rfc4648('base64', true)
 /**
- * Base 64 URL
+ * Base 64 URL (canonical unpadded)
  *
- * Padding is skipped by default
+ * Padding is omitted on encode and strictly rejected on decode, along with
+ * whitespace, invalid lengths (`4k + 1`), and non-zero unused trailing pad bits.
  */
 export const base64url = HAS_NATIVE_BASE64_SUPPORT
-  ? nativeBase64('base64url', false)
-  : rfc4648('base64url', false)
+  ? nativeBase64('base64url', false, false)
+  : rfc4648('base64url', false, undefined, false)
 
 /**
  * Base 64 URL Padded

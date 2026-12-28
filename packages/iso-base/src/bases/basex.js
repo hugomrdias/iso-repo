@@ -1,22 +1,95 @@
-// base-x encoding / decoding - Hybrid optimized version
+// base-x encoding / decoding - Optimized chunked BigInt & divide-and-conquer
 // Original Copyright (c) 2018 base-x contributors
 // Copyright (c) 2014-2018 The Bitcoin Core developers (base58.cpp)
 // Distributed under the MIT software license, see the accompanying
 // file LICENSE or http://www.opensource.org/licenses/mit-license.php.
 
 import { isUint8Array } from '../utils.js'
+import { HAS_NATIVE_HEX_SUPPORT } from './rfc4648.js'
+
+const HAS_SET_FROM_HEX =
+  HAS_NATIVE_HEX_SUPPORT && 'setFromHex' in Uint8Array.prototype
+
+const textDecoder = new TextDecoder()
+
+/** @type {string[]} */
+const HEX_TABLE = Array.from({ length: 256 }, (_, i) =>
+  i.toString(16).padStart(2, '0')
+)
+
+const HEX_DECODE = new Int8Array(128).fill(-1)
+for (let i = 0; i < 10; i++) HEX_DECODE[48 + i] = i
+for (let i = 0; i < 6; i++) {
+  HEX_DECODE[65 + i] = 10 + i
+  HEX_DECODE[97 + i] = 10 + i
+}
 
 /**
- * Creates an optimized base-x codec using a hybrid approach:
- * - Small inputs (≤64 bytes): Original byte-by-byte algorithm (lower overhead)
- * - Large inputs (>64 bytes): BigInt-based O(n) conversion (scales better)
+ * Convert non-empty Uint8Array slice to BigInt via hex parsing.
+ *
+ * @param {Uint8Array} src
+ * @param {number} zeroes
+ * @returns {bigint}
+ */
+function bytesToBigInt(src, zeroes) {
+  const slice = zeroes === 0 ? src : src.subarray(zeroes)
+  if (HAS_NATIVE_HEX_SUPPORT) {
+    return BigInt(`0x${slice.toHex()}`)
+  }
+  let hex = '0x'
+  for (let i = 0; i < slice.length; i++) {
+    hex += HEX_TABLE[slice[i]]
+  }
+  return BigInt(hex)
+}
+
+/**
+ * Convert positive BigInt to Uint8Array with leading zero bytes.
+ *
+ * @param {bigint} value
+ * @param {number} zeroes
+ * @returns {Uint8Array}
+ */
+function bigIntToBytes(value, zeroes) {
+  let hex = value.toString(16)
+  if (hex.length & 1) {
+    hex = `0${hex}`
+  }
+
+  if (zeroes === 0 && HAS_NATIVE_HEX_SUPPORT) {
+    return Uint8Array.fromHex(hex)
+  }
+
+  const byteLen = hex.length >> 1
+  const out = new Uint8Array(zeroes + byteLen)
+
+  if (HAS_SET_FROM_HEX) {
+    out.subarray(zeroes).setFromHex(hex)
+    return out
+  }
+
+  if (HAS_NATIVE_HEX_SUPPORT) {
+    out.set(Uint8Array.fromHex(hex), zeroes)
+    return out
+  }
+
+  for (let i = 0, o = zeroes; i < hex.length; i += 2, o++) {
+    out[o] =
+      (HEX_DECODE[hex.charCodeAt(i)] << 4) | HEX_DECODE[hex.charCodeAt(i + 1)]
+  }
+  return out
+}
+
+/**
+ * Creates an optimized base-x codec using chunked BigInt conversion and
+ * divide-and-conquer scaling for large inputs.
  *
  * @param {string} ALPHABET - The alphabet to use for encoding/decoding
  * @returns {{ encode: (source: Uint8Array) => string, decode: (source: string) => Uint8Array, decodeUnsafe: (source: string) => Uint8Array | undefined }}
  *
  * @example
  * ```ts twoslash
- * import base from 'iso-base/bases/basex'
+ * import { baseX as base } from 'iso-base/bases/basex'
  *
  * const base58 = base('123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz')
  * const encoded = base58.encode(new Uint8Array([1, 2, 3]))
@@ -29,258 +102,249 @@ export function baseX(ALPHABET) {
     throw new TypeError('Alphabet too long')
   }
 
-  // Build lookup table for decoding
+  // Build lookup table for decoding and char-code table for fast ASCII encoding
   const BASE_MAP = new Uint8Array(256).fill(255)
+  const ALPHABET_CODES = new Uint8Array(ALPHABET_LENGTH)
+  let isAscii = true
   for (let i = 0; i < ALPHABET_LENGTH; i++) {
     const xc = ALPHABET.charCodeAt(i)
     if (BASE_MAP[xc] !== 255) {
       throw new TypeError(`${ALPHABET[i]} is ambiguous`)
     }
     BASE_MAP[xc] = i
+    ALPHABET_CODES[i] = xc
+    if (xc >= 128) {
+      isAscii = false
+    }
   }
 
   const BASE = ALPHABET_LENGTH
-  const BASE_BIGINT = BigInt(ALPHABET_LENGTH)
   const LEADER = ALPHABET.charAt(0)
-
-  // Pre-computed factors for small input path
-  const FACTOR = Math.log(BASE) / Math.log(256)
+  const LEADER_CODE = ALPHABET.charCodeAt(0)
   const iFACTOR = Math.log(256) / Math.log(BASE)
 
-  // Threshold for switching to BigInt (tuned from benchmarks)
-  // Higher threshold ensures small inputs use the low-overhead byte-by-byte path
-  const BIGINT_THRESHOLD = 64
+  // Largest chunk size k such that BASE ** k <= Number.MAX_SAFE_INTEGER
+  let CHUNK_LEN = 0
+  let CHUNK_RADIX = 1
+  const MAX_CHUNK = Math.floor(Number.MAX_SAFE_INTEGER / BASE)
+  while (CHUNK_RADIX <= MAX_CHUNK) {
+    CHUNK_RADIX *= BASE
+    CHUNK_LEN++
+  }
+  const CHUNK_RADIX_BIG = BigInt(CHUNK_RADIX)
 
-  // ============================================
-  // SMALL INPUT: Original byte-by-byte algorithm
-  // ============================================
+  // Lazily computed powers: powers[level] = CHUNK_RADIX_BIG ** (2 ** level)
+  /** @type {bigint[]} */
+  const powers = [CHUNK_RADIX_BIG]
 
   /**
-   * @param {Uint8Array} src
-   * @returns {string}
+   * @param {number} level
+   * @returns {bigint}
    */
-  function encodeSmall(src) {
-    const srcLength = src.length
-
-    // Count leading zeroes
-    let zeroes = 0
-    let pbegin = 0
-    while (pbegin < srcLength && src[pbegin] === 0) {
-      pbegin++
-      zeroes++
+  function getPower(level) {
+    while (powers.length <= level) {
+      const prev = powers[powers.length - 1]
+      powers.push(prev * prev)
     }
-
-    // Allocate enough space in big-endian base representation
-    const size = ((srcLength - pbegin) * iFACTOR + 1) >>> 0
-    const b58 = new Uint8Array(size)
-
-    let length = 0
-
-    // Process the bytes
-    while (pbegin < srcLength) {
-      let carry = src[pbegin++]
-
-      // Apply "b58 = b58 * 256 + ch"
-      let i = 0
-      for (
-        let it1 = size - 1;
-        (carry !== 0 || i < length) && it1 !== -1;
-        it1--, i++
-      ) {
-        carry += (256 * b58[it1]) >>> 0
-        b58[it1] = (carry % BASE) >>> 0
-        carry = (carry / BASE) >>> 0
-      }
-      length = i
-    }
-
-    // Skip leading zeroes in base58 result
-    let it2 = size - length
-    while (it2 !== size && b58[it2] === 0) {
-      it2++
-    }
-
-    // Translate the result into a string
-    let str = LEADER.repeat(zeroes)
-    for (; it2 < size; ++it2) {
-      str += ALPHABET.charAt(b58[it2])
-    }
-    return str
+    return powers[level]
   }
 
   /**
-   * @param {string} source
-   * @returns {Uint8Array | undefined}
+   * Write a fixed-width CHUNK_LEN digit group right-to-left into out[pos..pos+CHUNK_LEN-1].
+   *
+   * @param {number} rem
+   * @param {Uint8Array} out
+   * @param {number} endPos - Exclusive end index
    */
-  function decodeSmall(source) {
-    const sourceLength = source.length
-
-    // Count leading zeros (leader characters)
-    let zeroes = 0
-    let psz = 0
-    while (psz < sourceLength && source[psz] === LEADER) {
-      zeroes++
-      psz++
+  function writeFixedChunkAscii(rem, out, endPos) {
+    for (let i = endPos - 1, stop = endPos - CHUNK_LEN; i >= stop; i--) {
+      const q = Math.floor(rem / BASE)
+      out[i] = ALPHABET_CODES[rem - q * BASE]
+      rem = q
     }
-
-    // Allocate enough space in big-endian base256 representation
-    const size = ((sourceLength - psz) * FACTOR + 1) >>> 0
-    const b256 = new Uint8Array(size)
-
-    let length = 0
-
-    // Process the characters
-    while (psz < sourceLength) {
-      const charCode = source.charCodeAt(psz)
-
-      // Fast reject for non-ASCII
-      if (charCode > 255) {
-        return undefined
-      }
-
-      // Decode character
-      let carry = BASE_MAP[charCode]
-      if (carry === 255) {
-        return undefined
-      }
-
-      // Apply "b256 = b256 * BASE + carry"
-      let i = 0
-      for (
-        let it3 = size - 1;
-        (carry !== 0 || i < length) && it3 !== -1;
-        it3--, i++
-      ) {
-        carry += (BASE * b256[it3]) >>> 0
-        b256[it3] = (carry & 0xff) >>> 0
-        carry = carry >>> 8
-      }
-      length = i
-      psz++
-    }
-
-    // Skip leading zeroes in b256
-    let it4 = size - length
-    while (it4 !== size && b256[it4] === 0) {
-      it4++
-    }
-
-    // Build result
-    const resultLength = zeroes + (size - it4)
-    const vch = new Uint8Array(resultLength)
-
-    // Copy decoded bytes
-    let j = zeroes
-    while (it4 !== size) {
-      vch[j++] = b256[it4++]
-    }
-
-    return vch
   }
 
-  // ============================================
-  // LARGE INPUT: BigInt-based algorithm
-  // ============================================
-
   /**
-   * @param {Uint8Array} src
+   * Format a fixed-width CHUNK_LEN digit group as string (non-ASCII fallback).
+   *
+   * @param {number} rem
    * @returns {string}
    */
-  function encodeBigInt(src) {
-    const srcLength = src.length
+  function formatFixedChunk(rem) {
+    let s = ''
+    for (let i = 0; i < CHUNK_LEN; i++) {
+      const q = Math.floor(rem / BASE)
+      s = ALPHABET[rem - q * BASE] + s
+      rem = q
+    }
+    return s
+  }
 
-    // Count leading zeroes
-    let zeroes = 0
-    while (zeroes < srcLength && src[zeroes] === 0) {
-      zeroes++
+  /**
+   * Encode using chunked BigInt divisions (fast for small/medium inputs <= 128B).
+   *
+   * @param {bigint} value
+   * @param {number} zeroes
+   * @param {number} remainingBytes
+   * @returns {string}
+   */
+  function encodeChunked(value, zeroes, remainingBytes) {
+    if (isAscii) {
+      const maxLen = zeroes + ((remainingBytes * iFACTOR + 2) >>> 0)
+      const out = new Uint8Array(maxLen)
+      let pos = maxLen
+
+      while (value >= CHUNK_RADIX_BIG) {
+        const q = value / CHUNK_RADIX_BIG
+        const rem = Number(value - q * CHUNK_RADIX_BIG)
+        value = q
+        writeFixedChunkAscii(rem, out, pos)
+        pos -= CHUNK_LEN
+      }
+
+      let rem = Number(value)
+      while (rem > 0) {
+        const q = Math.floor(rem / BASE)
+        out[--pos] = ALPHABET_CODES[rem - q * BASE]
+        rem = q
+      }
+
+      for (let z = 0; z < zeroes; z++) {
+        out[--pos] = LEADER_CODE
+      }
+
+      return textDecoder.decode(pos === 0 ? out : out.subarray(pos))
     }
 
-    // All zeroes case
-    if (zeroes === srcLength) {
-      return LEADER.repeat(srcLength)
-    }
-
-    // Convert buffer to BigInt using bitwise shift
-    let value = 0n
-    for (let i = zeroes; i < srcLength; i++) {
-      value = (value << 8n) | BigInt(src[i])
-    }
-
-    // Convert to base-x string
     /** @type {string[]} */
-    const digits = []
-    while (value > 0n) {
-      const remainder = Number(value % BASE_BIGINT)
-      digits.push(ALPHABET[remainder])
-      value /= BASE_BIGINT
+    const chunks = []
+    while (value >= CHUNK_RADIX_BIG) {
+      const q = value / CHUNK_RADIX_BIG
+      const rem = Number(value - q * CHUNK_RADIX_BIG)
+      value = q
+      chunks.push(formatFixedChunk(rem))
     }
 
-    return LEADER.repeat(zeroes) + digits.reverse().join('')
+    let rem = Number(value)
+    let top = ''
+    while (rem > 0) {
+      const q = Math.floor(rem / BASE)
+      top = ALPHABET[rem - q * BASE] + top
+      rem = q
+    }
+    chunks.push(top)
+    if (zeroes > 0) {
+      chunks.push(LEADER.repeat(zeroes))
+    }
+    return chunks.reverse().join('')
   }
 
   /**
-   * @param {string} source
-   * @returns {Uint8Array | undefined}
+   * Encode large inputs (> 128B) using divide-and-conquer BigInt splitting.
+   *
+   * @param {bigint} value
+   * @param {number} zeroes
+   * @returns {string}
    */
-  function decodeBigInt(source) {
-    const sourceLength = source.length
+  function encodeDivideAndConquer(value, zeroes) {
+    /** @type {number[]} */
+    const numChunks = []
 
-    // Count leading zeros (leader characters)
-    let zeroes = 0
-    while (zeroes < sourceLength && source[zeroes] === LEADER) {
-      zeroes++
+    /**
+     * @param {bigint} v
+     * @param {number} level
+     */
+    function splitFixed(v, level) {
+      if (level === 0) {
+        numChunks.push(Number(v))
+        return
+      }
+      const p = getPower(level - 1)
+      const hi = v / p
+      const lo = v - hi * p
+      splitFixed(hi, level - 1)
+      splitFixed(lo, level - 1)
     }
 
-    // All leaders case
-    if (zeroes === sourceLength) {
-      return new Uint8Array(zeroes)
+    /**
+     * @param {bigint} v
+     * @param {number} level
+     */
+    function split(v, level) {
+      if (level === 0) {
+        if (v >= CHUNK_RADIX_BIG) {
+          const hi = v / CHUNK_RADIX_BIG
+          const lo = v - hi * CHUNK_RADIX_BIG
+          numChunks.push(Number(hi), Number(lo))
+        } else {
+          numChunks.push(Number(v))
+        }
+        return
+      }
+      const p = getPower(level)
+      if (v < p) {
+        split(v, level - 1)
+        return
+      }
+      const hi = v / p
+      const lo = v - hi * p
+      split(hi, level - 1)
+      splitFixed(lo, level)
     }
 
-    // Convert base-x string to BigInt
-    let value = 0n
-    for (let i = zeroes; i < sourceLength; i++) {
-      const charCode = source.charCodeAt(i)
+    let level = 0
+    while (getPower(level + 1) <= value) {
+      level++
+    }
+    split(value, level)
 
-      if (charCode > 255) {
-        return undefined
+    if (isAscii) {
+      // Compute exact length of leading chunk
+      let first = numChunks[0]
+      let firstLen = 0
+      for (let t = first; t > 0; t = Math.floor(t / BASE)) {
+        firstLen++
       }
 
-      const digit = BASE_MAP[charCode]
-      if (digit === 255) {
-        return undefined
+      const totalLen = zeroes + firstLen + (numChunks.length - 1) * CHUNK_LEN
+      const out = new Uint8Array(totalLen)
+      out.fill(LEADER_CODE, 0, zeroes)
+
+      let pos = zeroes + firstLen
+      for (let i = pos - 1; i >= zeroes; i--) {
+        const q = Math.floor(first / BASE)
+        out[i] = ALPHABET_CODES[first - q * BASE]
+        first = q
       }
 
-      value = value * BASE_BIGINT + BigInt(digit)
+      for (let c = 1; c < numChunks.length; c++) {
+        pos += CHUNK_LEN
+        writeFixedChunkAscii(numChunks[c], out, pos)
+      }
+
+      return textDecoder.decode(out)
     }
 
-    // Handle zero value after leaders
-    if (value === 0n) {
-      return new Uint8Array(zeroes + 1)
+    const parts = new Array(numChunks.length + (zeroes > 0 ? 1 : 0))
+    let idx = 0
+    if (zeroes > 0) {
+      parts[idx++] = LEADER.repeat(zeroes)
     }
 
-    // Count bytes needed
-    let temp = value
-    let byteLength = 0
-    while (temp > 0n) {
-      temp >>= 8n
-      byteLength++
+    let first = numChunks[0]
+    let top = ''
+    while (first > 0) {
+      const q = Math.floor(first / BASE)
+      top = ALPHABET[first - q * BASE] + top
+      first = q
     }
+    parts[idx++] = top
 
-    // Create buffer
-    const buffer = new Uint8Array(zeroes + byteLength)
-
-    // Fill decoded bytes from right to left
-    for (let i = buffer.length - 1; i >= zeroes; i--) {
-      buffer[i] = Number(value & 0xffn)
-      value >>= 8n
+    for (let c = 1; c < numChunks.length; c++) {
+      parts[idx++] = formatFixedChunk(numChunks[c])
     }
-
-    return buffer
+    return parts.join('')
   }
-
-  // ============================================
-  // PUBLIC API: Hybrid dispatch
-  // ============================================
 
   /**
    * Encodes a Uint8Array to a base-x string
@@ -292,14 +356,26 @@ export function baseX(ALPHABET) {
       throw new TypeError('Expected Uint8Array')
     }
 
-    if (source.length === 0) {
+    const srcLength = source.length
+    if (srcLength === 0) {
       return ''
     }
 
-    // Choose algorithm based on input size
-    return source.length <= BIGINT_THRESHOLD
-      ? encodeSmall(source)
-      : encodeBigInt(source)
+    let zeroes = 0
+    while (zeroes < srcLength && source[zeroes] === 0) {
+      zeroes++
+    }
+
+    if (zeroes === srcLength) {
+      return LEADER.repeat(srcLength)
+    }
+
+    const remainingBytes = srcLength - zeroes
+    const value = bytesToBigInt(source, zeroes)
+
+    return remainingBytes <= 128
+      ? encodeChunked(value, zeroes, remainingBytes)
+      : encodeDivideAndConquer(value, zeroes)
   }
 
   /**
@@ -312,15 +388,106 @@ export function baseX(ALPHABET) {
       throw new TypeError('Expected String')
     }
 
-    if (source.length === 0) {
+    const sourceLength = source.length
+    if (sourceLength === 0) {
       return new Uint8Array(0)
     }
 
-    // Choose algorithm based on input size
-    // Note: decoded output is roughly 0.73x the string length for base58
-    return source.length <= BIGINT_THRESHOLD
-      ? decodeSmall(source)
-      : decodeBigInt(source)
+    let zeroes = 0
+    while (zeroes < sourceLength && source.charCodeAt(zeroes) === LEADER_CODE) {
+      zeroes++
+    }
+
+    if (zeroes === sourceLength) {
+      return new Uint8Array(zeroes)
+    }
+
+    const remLen = sourceLength - zeroes
+    const nFull = Math.floor(remLen / CHUNK_LEN)
+    let value = 0n
+    let i = zeroes
+
+    if (nFull <= 16) {
+      const fullEnd = zeroes + nFull * CHUNK_LEN
+      while (i < fullEnd) {
+        let chunk = 0
+        for (let j = 0; j < CHUNK_LEN; j++) {
+          const cc = source.charCodeAt(i++)
+          if (cc > 255) {
+            return undefined
+          }
+          const d = BASE_MAP[cc]
+          if (d === 255) {
+            return undefined
+          }
+          chunk = chunk * BASE + d
+        }
+        value = value * CHUNK_RADIX_BIG + BigInt(chunk)
+      }
+    } else {
+      /** @type {bigint[]} */
+      const chunks = new Array(nFull)
+      for (let c = 0; c < nFull; c++) {
+        let chunk = 0
+        for (let j = 0; j < CHUNK_LEN; j++) {
+          const cc = source.charCodeAt(i++)
+          if (cc > 255) {
+            return undefined
+          }
+          const d = BASE_MAP[cc]
+          if (d === 255) {
+            return undefined
+          }
+          chunk = chunk * BASE + d
+        }
+        chunks[c] = BigInt(chunk)
+      }
+
+      /**
+       * @param {number} lo
+       * @param {number} hi
+       * @returns {bigint}
+       */
+      function combine(lo, hi) {
+        const count = hi - lo
+        if (count === 1) {
+          return chunks[lo]
+        }
+        if (count === 2) {
+          return chunks[lo] * CHUNK_RADIX_BIG + chunks[lo + 1]
+        }
+        let half = 1
+        let level = 0
+        while (half * 2 < count) {
+          half *= 2
+          level++
+        }
+        const mid = hi - half
+        return combine(lo, mid) * getPower(level) + combine(mid, hi)
+      }
+
+      value = combine(0, nFull)
+    }
+
+    if (i < sourceLength) {
+      let chunk = 0
+      let radix = 1
+      while (i < sourceLength) {
+        const cc = source.charCodeAt(i++)
+        if (cc > 255) {
+          return undefined
+        }
+        const d = BASE_MAP[cc]
+        if (d === 255) {
+          return undefined
+        }
+        chunk = chunk * BASE + d
+        radix *= BASE
+      }
+      value = value * BigInt(radix) + BigInt(chunk)
+    }
+
+    return bigIntToBytes(value, zeroes)
   }
 
   /**

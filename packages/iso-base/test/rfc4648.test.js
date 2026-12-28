@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
+import { rfc4648 } from '../src/bases/rfc4648.js'
 import * as BASES from '../src/rfc4648.js'
 import { utf8 } from '../src/utf8.js'
 
@@ -22,6 +23,15 @@ const VECTORS = [
   ['base32', 'foob', 'MZXW6YQ'],
   ['base32', 'fooba', 'MZXW6YTB'],
   ['base32', 'foobar', 'MZXW6YTBOI'],
+
+  ['base32lower', '', ''],
+  ['base32lower', 'yes mani !', 'pfsxgidnmfxgsibb'],
+  ['base32lower', 'f', 'my'],
+  ['base32lower', 'fo', 'mzxq'],
+  ['base32lower', 'foo', 'mzxw6'],
+  ['base32lower', 'foob', 'mzxw6yq'],
+  ['base32lower', 'fooba', 'mzxw6ytb'],
+  ['base32lower', 'foobar', 'mzxw6ytboi'],
 
   ['base32hex', '', ''],
   ['base32hex', 'yes mani !', 'f5in683dc5n6i811'],
@@ -114,5 +124,92 @@ describe('others', () => {
     const vector = ['foob', 'Zm9vYg==']
 
     assert.deepStrictEqual(BASES.base64url.encode(vector[0], true), vector[1])
+  })
+
+  it('fallback rfc4648 codecs roundtrip and reject invalid input', () => {
+    const payload = new Uint8Array(1027)
+    for (let i = 0; i < payload.length; i++) payload[i] = (i * 31) & 0xff
+
+    for (const [name, pad] of /** @type {Array<[string, boolean]>} */ ([
+      ['base2', false],
+      ['base8', false],
+      ['hex', true],
+      ['base16', false],
+      ['base32', false],
+      ['base32hex', true],
+      ['base64', false],
+      ['base64', true],
+      ['base64url', false],
+    ])) {
+      const codec = rfc4648(name, pad)
+      const encoded = codec.encode(payload)
+      assert.deepStrictEqual(codec.decode(encoded), payload)
+    }
+
+    const fbHex = rfc4648('hex')
+    assert.throws(() => fbHex.decode('abc'), SyntaxError)
+    assert.throws(() => fbHex.decode('zz'), SyntaxError)
+
+    const fbBase16 = rfc4648('base16')
+    assert.throws(() => fbBase16.decode('666f'), SyntaxError)
+
+    const fbBase32 = rfc4648('base32')
+    assert.throws(() => fbBase32.decode('MZXW6YT!'), SyntaxError)
+    assert.throws(() => fbBase32.decode('A'), SyntaxError)
+
+    const fbBase64 = rfc4648('base64')
+    assert.throws(() => fbBase64.decode('Zm9!'), SyntaxError)
+    assert.throws(() => fbBase64.decode('A'), SyntaxError)
+  })
+
+  it('base32lower strictly rejects padding, uppercase, and non-canonical trailing bits', () => {
+    assert.throws(() => BASES.base32lower.decode('my======'), SyntaxError)
+    assert.throws(() => BASES.base32lower.decode('MY'), SyntaxError)
+    assert.throws(() => BASES.base32lower.decode('a'), SyntaxError)
+    // Non-zero trailing pad bit for 2 chars (10 bits -> 1 byte + 2 pad bits)
+    assert.throws(() => BASES.base32lower.decode('mz'), SyntaxError)
+  })
+
+  it('base64url strictly rejects padding, whitespace, and non-canonical trailing bits', () => {
+    const codecs = [
+      BASES.base64url,
+      rfc4648('base64url', false, undefined, false),
+    ]
+
+    for (const codec of codecs) {
+      for (const [plain, expected] of [
+        ['', ''],
+        ['f', 'Zg'],
+        ['fo', 'Zm8'],
+        ['foo', 'Zm9v'],
+        ['foob', 'Zm9vYg'],
+        ['fooba', 'Zm9vYmE'],
+        ['foobar', 'Zm9vYmFy'],
+        ['÷ïÿ🥰÷ïÿ😎🥶🤯', 'w7fDr8O_8J-lsMO3w6_Dv_CfmI7wn6W28J-krw'],
+      ]) {
+        assert.strictEqual(codec.encode(plain), expected)
+        assert.deepStrictEqual(codec.decode(expected), utf8.decode(plain))
+      }
+
+      // Rejects '=' padding
+      assert.throws(() => codec.decode('Zg=='), SyntaxError)
+      assert.throws(() => codec.decode('Zm8='), SyntaxError)
+      // Rejects invalid length (4k + 1)
+      assert.throws(() => codec.decode('A'), SyntaxError)
+      assert.throws(() => codec.decode('Zm9vA'), SyntaxError)
+      // Rejects non-zero trailing pad bits (2-char and 3-char remainders)
+      assert.throws(() => codec.decode('Zh'), SyntaxError)
+      assert.throws(() => codec.decode('Zm9'), SyntaxError)
+      // Rejects standard base64 alphabet and whitespace
+      assert.throws(() => codec.decode('w7fDr8O/'), SyntaxError)
+      assert.throws(() => codec.decode('Zm9v\n'), SyntaxError)
+      assert.throws(() => codec.decode(' Zm9v'), SyntaxError)
+    }
+
+    // base64 accepts both padded and unpadded, while rejecting non-zero trailing pad bits
+    assert.deepStrictEqual(BASES.base64.decode('Zg'), utf8.decode('f'))
+    assert.deepStrictEqual(BASES.base64.decode('Zg=='), utf8.decode('f'))
+    assert.throws(() => BASES.base64.decode('Zh'), SyntaxError)
+    assert.throws(() => BASES.base64.decode('Zm9'), SyntaxError)
   })
 })

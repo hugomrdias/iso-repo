@@ -428,10 +428,6 @@ importers:
         version: 6.0.3
 
   packages/iso-base:
-    dependencies:
-      bigint-mod-arith:
-        specifier: ^3.3.1
-        version: 3.3.1
     devDependencies:
       '@scure/base':
         specifier: ^2.4.0

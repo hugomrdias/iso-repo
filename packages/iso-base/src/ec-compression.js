@@ -9,19 +9,138 @@
  *
  * @module
  */
-import * as bigintModArith from 'bigint-mod-arith'
-import { base10 } from './base-x.js'
-import { concat } from './utils.js'
+import { HAS_NATIVE_HEX_SUPPORT } from './bases/rfc4648.js'
+import { hex } from './rfc4648.js'
+
+const HAS_SET_FROM_HEX =
+  HAS_NATIVE_HEX_SUPPORT && 'setFromHex' in Uint8Array.prototype
 
 /**
  * @typedef {'P-256' | 'P-384' | 'P-521'} Curve
  */
 
-/** @type {Record<Curve, number>} */
-const curveToPointLength = {
-  'P-256': 64,
-  'P-384': 96,
-  'P-521': 132,
+/**
+ * Precompute 4-bit nibbles of an exponent for windowed modular exponentiation.
+ *
+ * @param {bigint} exp
+ * @returns {{ nibbles: Uint8Array, maxNibble: number }}
+ */
+function precomputeExponent(exp) {
+  const str = exp.toString(16)
+  const nibbles = new Uint8Array(str.length)
+  let maxNibble = 0
+  for (let i = 0; i < str.length; i++) {
+    const nib = Number.parseInt(str[i], 16)
+    nibbles[i] = nib
+    if (nib > maxNibble) {
+      maxNibble = nib
+    }
+  }
+  return { nibbles, maxNibble }
+}
+
+/**
+ * Fast 4-bit windowed modular exponentiation using precomputed exponent nibbles.
+ *
+ * @param {bigint} base
+ * @param {Uint8Array} nibbles
+ * @param {number} maxNibble
+ * @param {bigint} mod
+ * @returns {bigint}
+ */
+function modPowPrecomputed(base, nibbles, maxNibble, mod) {
+  let b = base % mod
+  if (b < 0n) {
+    b += mod
+  }
+
+  /** @type {bigint[]} */
+  const tbl = new Array(maxNibble + 1)
+  tbl[0] = 1n
+  tbl[1] = b
+  for (let i = 2; i <= maxNibble; i++) {
+    tbl[i] = (tbl[i - 1] * b) % mod
+  }
+
+  let res = tbl[nibbles[0]]
+  for (let i = 1; i < nibbles.length; i++) {
+    res = (res * res) % mod
+    res = (res * res) % mod
+    res = (res * res) % mod
+    res = (res * res) % mod
+    const nib = nibbles[i]
+    if (nib !== 0) {
+      res = (res * tbl[nib]) % mod
+    }
+  }
+  return res
+}
+
+/**
+ * Write a non-negative BigInt big-endian into `out` at `[offset..offset+coordLength)`,
+ * left-padded with zeros (assumes `out` is zero-initialized).
+ *
+ * @param {bigint} value
+ * @param {Uint8Array} out
+ * @param {number} offset
+ * @param {number} coordLength
+ */
+function writeBigIntBE(value, out, offset, coordLength) {
+  let hexStr = value.toString(16)
+  if (hexStr.length & 1) {
+    hexStr = `0${hexStr}`
+  }
+  const yLen = hexStr.length >> 1
+  const yStart = offset + coordLength - yLen
+  if (HAS_SET_FROM_HEX) {
+    out.subarray(yStart).setFromHex(hexStr)
+  } else {
+    out.set(hex.decode(hexStr), yStart)
+  }
+}
+
+/** @type {Record<Curve, { prime: bigint, b: bigint, pIdent: bigint }>} */
+const CURVE_CONSTANTS = {
+  'P-256': (() => {
+    const prime = 2n ** 256n - 2n ** 224n + 2n ** 192n + 2n ** 96n - 1n
+    return {
+      prime,
+      pIdent: (prime + 1n) >> 2n,
+      b: 41_058_363_725_152_142_129_326_129_780_047_268_409_114_441_015_993_725_554_835_256_314_039_467_401_291n,
+    }
+  })(),
+  'P-384': (() => {
+    const prime = 2n ** 384n - 2n ** 128n - 2n ** 96n + 2n ** 32n - 1n
+    return {
+      prime,
+      pIdent: (prime + 1n) >> 2n,
+      b: 27_580_193_559_959_705_877_849_011_840_389_048_093_056_905_856_361_568_521_428_707_301_988_689_241_309_860_865_136_260_764_883_745_107_765_439_761_230_575n,
+    }
+  })(),
+  'P-521': (() => {
+    const prime = 2n ** 521n - 1n
+    return {
+      prime,
+      pIdent: (prime + 1n) >> 2n,
+      b: 1_093_849_038_073_734_274_511_112_390_766_805_569_936_207_598_951_683_748_994_586_394_495_953_116_150_735_016_013_708_737_573_759_623_248_592_132_296_706_313_309_438_452_531_591_012_912_142_327_488_478_985_984n,
+    }
+  })(),
+}
+
+/** @type {Record<Curve, { nibbles: Uint8Array, maxNibble: number, coordLength: number }>} */
+const CURVE_META = {
+  'P-256': {
+    ...precomputeExponent(CURVE_CONSTANTS['P-256'].pIdent),
+    coordLength: 32,
+  },
+  'P-384': {
+    ...precomputeExponent(CURVE_CONSTANTS['P-384'].pIdent),
+    coordLength: 48,
+  },
+  'P-521': {
+    ...precomputeExponent(CURVE_CONSTANTS['P-521'].pIdent),
+    coordLength: 66,
+  },
 }
 
 /**
@@ -30,40 +149,11 @@ const curveToPointLength = {
  * @param {Curve} curve
  */
 export function getConstantsForCurve(curve) {
-  let prime
-  let b
-  let pIdent
-  const two = BigInt(2)
-
-  switch (curve) {
-    case 'P-256': {
-      prime = two ** 256n - two ** 224n + two ** 192n + two ** 96n - 1n
-      pIdent = (prime + 1n) / 4n
-      b =
-        41_058_363_725_152_142_129_326_129_780_047_268_409_114_441_015_993_725_554_835_256_314_039_467_401_291n
-      break
-    }
-    case 'P-384': {
-      prime = two ** 384n - two ** 128n - two ** 96n + two ** 32n - 1n
-      pIdent = (prime + 1n) / 4n
-      b =
-        27_580_193_559_959_705_877_849_011_840_389_048_093_056_905_856_361_568_521_428_707_301_988_689_241_309_860_865_136_260_764_883_745_107_765_439_761_230_575n
-      break
-    }
-    case 'P-521': {
-      prime = two ** 521n - 1n
-      pIdent = (prime + 1n) / 4n
-      b =
-        1_093_849_038_073_734_274_511_112_390_766_805_569_936_207_598_951_683_748_994_586_394_495_953_116_150_735_016_013_708_737_573_759_623_248_592_132_296_706_313_309_438_452_531_591_012_912_142_327_488_478_985_984n
-      break
-    }
-
-    default: {
-      throw new Error(`Unsupported curve ${curve}`)
-    }
+  const constants = CURVE_CONSTANTS[curve]
+  if (!constants) {
+    throw new Error(`Unsupported curve ${curve}`)
   }
-
-  return { prime, b, pIdent }
+  return constants
 }
 
 /**
@@ -89,15 +179,11 @@ export function compress(pubkeyBytes) {
   if (!isUncompressed(pubkeyBytes)) {
     throw new Error('Expected first byte to be 0x04, meaning uncompressed key.')
   }
-  // first byte is a prefix
-  const unprefixed = pubkeyBytes.subarray(1)
-  const x = unprefixed.subarray(0, unprefixed.length / 2)
-  const y = unprefixed.subarray(unprefixed.length / 2, unprefixed.length)
-  const out = new Uint8Array(x.length + 1)
+  const coordLength = (pubkeyBytes.length - 1) >> 1
+  const out = new Uint8Array(coordLength + 1)
 
-  // eslint-disable-next-line unicorn/prefer-at
-  out[0] = 2 + (y[y.length - 1] & 1)
-  out.set(x, 1)
+  out[0] = 2 + (pubkeyBytes[pubkeyBytes.length - 1] & 1)
+  out.set(pubkeyBytes.subarray(1, 1 + coordLength), 1)
 
   return out
 }
@@ -115,35 +201,46 @@ export function decompress(comp, curve = 'P-256') {
     )
   }
 
-  const { prime, b, pIdent } = getConstantsForCurve(curve)
+  const { prime, b } = getConstantsForCurve(curve)
+  const { nibbles, maxNibble, coordLength } = CURVE_META[curve]
 
   const signY = BigInt(comp[0] - 2)
   const x = comp.subarray(1)
-  const xBig = BigInt(base10.encode(x))
+  const xBig = BigInt(`0x${hex.encode(x)}`)
 
-  const a = xBig ** 3n - xBig * 3n + b
-  let yBig = bigintModArith.modPow(a, pIdent, prime)
+  const x2 = (xBig * xBig) % prime
+  let a = (x2 * xBig - xBig * 3n + b) % prime
+  if (a < 0n) {
+    a += prime
+  }
 
-  // If the parity doesn't match it's the *other* root"
-  if (yBig % 2n !== signY) {
+  let yBig
+  if (curve === 'P-521') {
+    // pIdent = 2^519: pure repeated squaring
+    yBig = a
+    for (let i = 0; i < 519; i++) {
+      yBig = (yBig * yBig) % prime
+    }
+  } else {
+    yBig = modPowPrecomputed(a, nibbles, maxNibble, prime)
+  }
+
+  // If the parity doesn't match it's the *other* root
+  if ((yBig & 1n) !== signY) {
     yBig = prime - yBig
   }
 
-  const y = base10.decode(yBig.toString(10))
-
-  // left-pad for smaller than curve size byte y
-  const offset = curveToPointLength[curve] / 2 - y.length
-  const yPadded = new Uint8Array(curveToPointLength[curve] / 2)
-  yPadded.set(y, offset)
-
-  // concat coords & prepend compressed prefix
-  const publicKey = concat([[0x04], x, yPadded])
+  const publicKey = new Uint8Array(1 + x.length + coordLength)
+  publicKey[0] = 0x04
+  publicKey.set(x, 1)
+  writeBigIntBE(yBig, publicKey, 1 + x.length, coordLength)
   return publicKey
 }
 
 const primeSecp256k1 =
   0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2fn
-const pIdentSecp256k1 = (primeSecp256k1 + 1n) / 4n
+const pIdentSecp256k1 = (primeSecp256k1 + 1n) >> 2n
+const secp256k1Meta = precomputeExponent(pIdentSecp256k1)
 
 /**
  * secp256k1 decompression
@@ -153,23 +250,24 @@ const pIdentSecp256k1 = (primeSecp256k1 + 1n) / 4n
 export function decompressSecp256k1(compressed) {
   const signY = BigInt(compressed[0] - 2)
   const x = compressed.subarray(1)
-  const xBig = BigInt(base10.encode(x))
+  const xBig = BigInt(`0x${hex.encode(x)}`)
 
-  const a = bigintModArith.modPow(xBig, 3n, primeSecp256k1)
-  const b = (a + 7n) % primeSecp256k1
-  let yBig = bigintModArith.modPow(b, pIdentSecp256k1, primeSecp256k1)
+  const x2 = (xBig * xBig) % primeSecp256k1
+  const b = (x2 * xBig + 7n) % primeSecp256k1
+  let yBig = modPowPrecomputed(
+    b,
+    secp256k1Meta.nibbles,
+    secp256k1Meta.maxNibble,
+    primeSecp256k1
+  )
 
-  if (yBig % 2n !== signY) {
+  if ((yBig & 1n) !== signY) {
     yBig = primeSecp256k1 - yBig
   }
 
-  const y = base10.decode(yBig.toString(10))
-
-  // left-pad for smaller than curve size byte y
-  const offset = 64 / 2 - y.length
-  const yPadded = new Uint8Array(64 / 2)
-  yPadded.set(y, offset)
-
-  const publicKey = concat([[0x04], x, yPadded])
+  const publicKey = new Uint8Array(1 + x.length + 32)
+  publicKey[0] = 0x04
+  publicKey.set(x, 1)
+  writeBigIntBE(yBig, publicKey, 1 + x.length, 32)
   return publicKey
 }

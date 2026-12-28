@@ -4,10 +4,9 @@
 
 ## Features
 
-- **RFC4648 Encoding**: Base2, Base8, Base16, Base32, Base32hex, Base64, Base64url encoding/decoding
+- **RFC4648 Encoding**: Base2, Base8, Base16, Base32, Base32lower, Base32hex, Base64, Base64url encoding/decoding
 - **Base-X Encoding**: Base10, Base36, Base58BTC encoding/decoding with leading zero compression
-- **LEB128**: Unsigned LEB128 encoding/decoding with BigInt support
-- **Varint**: Unsigned variable-length integer encoding/decoding (multiformats compatible)
+- **Varint / LEB128**: Unsigned variable-length integer encoding/decoding for safe `number` and arbitrary-precision / bounded `bigint` (`iso-base/varint`; `iso-base/leb128` kept as a deprecated wrapper)
 - **UTF-8**: UTF-8 string encoding/decoding
 - **Crypto**: Isomorphic WebCrypto API and secure random bytes
 - **EC Compression**: Elliptic curve point compression/decompression (P-256, P-384, P-521, secp256k1)
@@ -53,7 +52,7 @@ const decoded = base64.decode('AQID')
 const strEncoded = base64.encode('hello')
 // 'aGVsbG8='
 
-// Available codecs: base2, base8, hex, base16, base32, base32hex, base64, base64pad, base64url
+// Available codecs: base2, base8, hex, base16, base32, base32lower, base32hex, base64, base64pad, base64url, base64urlpad
 const hexEncoded = hex.encode(new Uint8Array([255, 255]))
 // 'ffff'
 ```
@@ -104,7 +103,17 @@ const [bigDecoded] = unsigned.decode(bigEncoded)
 ### Varint Encoding
 
 ```ts twoslash
-import { encode, decode, encodingLength, tag, untag } from 'iso-base/varint'
+import {
+  decode,
+  decodeBigInt,
+  encode,
+  encodingLength,
+  tag,
+  tryDecode,
+  tryDecodeBigInt,
+  untag,
+  write,
+} from 'iso-base/varint'
 
 // Encode number
 const [encoded, size] = encode(300)
