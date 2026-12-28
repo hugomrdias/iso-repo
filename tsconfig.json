@@ -16,7 +16,8 @@
       "packages/iso-ucan",
       "packages/iso-ledger",
       "packages/iso-conf",
-      "packages/iso-effect"
+      "packages/iso-effect",
+      "packages/iso-xml-codec"
     ],
     "excludeExternals": true,
     "sourceLinkExternal": true,

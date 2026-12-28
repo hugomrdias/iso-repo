@@ -33,6 +33,7 @@ jobs:
           - iso-ucan
           - iso-web
           - iso-websocket
+          - iso-xml-codec
           - iso-yaml-codec
     steps:
       - uses: actions/checkout@v7

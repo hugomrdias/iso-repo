@@ -842,6 +842,18 @@ importers:
         specifier: ^8.23.0
         version: 8.23.1
 
+  packages/iso-xml-codec:
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 26.6.6
+      playwright-test:
+        specifier: 'catalog:'
+        version: 16.0.0
+      typescript:
+        specifier: 'catalog:'
+        version: 6.0.3
+
   packages/iso-yaml-codec:
     devDependencies:
       '@types/node':
