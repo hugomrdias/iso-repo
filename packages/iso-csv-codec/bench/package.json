@@ -1,0 +1,16 @@
+{
+  "name": "iso-csv-codec-bench",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "bench": "node --expose-gc bench.js"
+  },
+  "dependencies": {
+    "csv-parse": "latest",
+    "csv-stringify": "latest",
+    "esbuild": "latest",
+    "fast-csv": "latest",
+    "papaparse": "latest",
+    "tinybench": "^6.2.5"
+  }
+}
