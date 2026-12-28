@@ -4,6 +4,7 @@
   "packages": {
     "packages/iso-base": {},
     "packages/iso-cbor": {},
+    "packages/iso-csv-codec": {},
     "packages/iso-hash": {},
     "packages/iso-ip-codec": {},
     "packages/iso-yaml-codec": {},

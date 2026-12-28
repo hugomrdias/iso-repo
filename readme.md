@@ -6,6 +6,7 @@
 
 - [iso-base](https://github.com/hugomrdias/iso-repo/tree/main/packages/iso-base) - Isomorphic utilities for webcrypto, rfc4648 encoding, leb128 encoding, utf8 encoding and buffer sources.
 - [iso-cbor](https://github.com/hugomrdias/iso-repo/tree/main/packages/iso-cbor) - Fast, strict, zero-dependency isomorphic CBOR (RFC 8949), CDE, COSE, DAG-CBOR, and streaming boundary scanner.
+- [iso-csv-codec](https://github.com/hugomrdias/iso-repo/tree/main/packages/iso-csv-codec) - Fast, strict, zero-dependency isomorphic RFC 4180 CSV & TSV parser, serializer, and Web Streams / async-iterable streaming codec.
 - [iso-hash](https://github.com/hugomrdias/iso-repo/tree/main/packages/iso-hash) - Fast, zero-dependency isomorphic non-cryptographic hashing and checksum toolkit (MurmurHash3, CRC32/CRC32C, xxHash32/64/XXH3, Adler-32, FNV-1a, SipHash-2-4).
 - [iso-ip-codec](https://github.com/hugomrdias/iso-repo/tree/main/packages/iso-ip-codec) - Fast, strict, zero-dependency, SSRF-hardened isomorphic IPv4/IPv6 wire codec, CIDR utility, and O(32)/O(128) prefix-trie matcher.
 - [iso-yaml-codec](https://github.com/hugomrdias/iso-repo/tree/main/packages/iso-yaml-codec) - Fast, strict, zero-dependency isomorphic YAML 1.2.2 codec and streaming multi-document scanner.
