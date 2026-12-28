@@ -8,6 +8,9 @@
   },
   "references": [
     {
+      "path": "../iso-asn1"
+    },
+    {
       "path": "../iso-base"
     },
     {

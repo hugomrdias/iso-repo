@@ -1,38 +1,30 @@
-import {
-  encodeBitString,
-  encodeSequence,
-  enterSequence,
-  readBitString,
-  skipSequence,
-} from './asn1.js'
+import { decodeSpki, encodeSpki, Oid } from 'iso-asn1/pki'
 
 /**
  * SPKI
  */
 
-const SPKI_PARAMS_ENCODED = new Uint8Array([
-  48, 13, 6, 9, 42, 134, 72, 134, 247, 13, 1, 1, 1, 5, 0,
-])
-
 /**
  * @param {Uint8Array} key
  */
 function encode(key) {
-  return encodeSequence([SPKI_PARAMS_ENCODED, encodeBitString(key)])
+  return encodeSpki({
+    algorithm: Oid.RSA_ENCRYPTION,
+    publicKey: key,
+  })
 }
 
 /**
  * @param {Uint8Array} info
  */
 function decode(info) {
-  // go into the top-level SEQUENCE
-  const offset = enterSequence(info, 0)
-  // skip the header we expect (SKPI_PARAMS_ENCODED)
-  const keyOffset = skipSequence(info, offset)
-
-  // we expect the bitstring next
-  return readBitString(info, keyOffset)
+  const view =
+    info instanceof Uint8Array && info.constructor !== Uint8Array
+      ? new Uint8Array(info.buffer, info.byteOffset, info.byteLength)
+      : info
+  return decodeSpki(view).publicKey
 }
+
 export const spki = {
   encode,
   decode,
