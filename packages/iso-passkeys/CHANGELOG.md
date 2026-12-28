@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.1](https://github.com/hugomrdias/iso-repo/compare/iso-passkeys-v1.0.0...iso-passkeys-v1.0.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **iso-passkeys:** adopt iso-asn1 and iso-cbor for signature unwrapping and CBOR parsing ([#747](https://github.com/hugomrdias/iso-repo/issues/747)) ([c45fb76](https://github.com/hugomrdias/iso-repo/commit/c45fb76b7814fbf9990ce55fd4bd52cb82a43b47))
+
 ## [1.0.0](https://github.com/hugomrdias/iso-repo/compare/iso-passkeys-v0.3.2...iso-passkeys-v1.0.0) (2026-11-03)
 
 
