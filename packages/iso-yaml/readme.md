@@ -56,6 +56,41 @@ for (const docText of scanner.finish()) {
 }
 ```
 
+## Benchmarks
+
+Node.js v26.13.1 on Apple Silicon ([bench.js](./bench.js)); sizes are minified + gzipped (`bun build --minify --target=browser`), and `iso-yaml` keeps all default security guards enabled.
+
+### Overview — Parse Medium CI (9.7 KB)
+
+| Library        |     Throughput |         Memory | Size (gzip) | Deps |
+| :------------- | -------------: | -------------: | ----------: | ---: |
+| **iso-yaml**   | **154.6 MB/s** |     47.9 KB/op |     17.4 KB |    0 |
+| lightning-yaml |     143.7 MB/s |     50.3 KB/op |     12.4 KB |    0 |
+| wasm-yaml\*    |     102.9 MB/s |     52.3 KB/op |     35.5 KB |    0 |
+| tinyaml        |      98.8 MB/s | **39.5 KB/op** |  **7.9 KB** |    0 |
+
+_\*`wasm-yaml` also allocates parser state in WASM linear memory outside the V8 JS heap._
+
+### Workloads (Throughput)
+
+| Workload                              |       iso-yaml | lightning-yaml |   tinyaml |      wasm-yaml |
+| :------------------------------------ | -------------: | -------------: | --------: | -------------: |
+| Parse: Small config (316 B)           | **100.0 MB/s** |      83.7 MB/s | 59.0 MB/s |      10.8 MB/s |
+| Parse: Medium CI (9.7 KB)             | **154.6 MB/s** |     143.7 MB/s | 98.8 MB/s |     102.9 MB/s |
+| Parse: Large OpenAPI (195 KB)         |     138.4 MB/s |     110.5 MB/s | 89.3 MB/s | **140.3 MB/s** |
+| ParseAll: K8s stream (50 docs, 41 KB) | **124.1 MB/s** |     103.7 MB/s |         — |      97.2 MB/s |
+| Stringify: Medium CI (9.7 KB)         |     140.3 MB/s | **150.4 MB/s** |         — |      71.5 MB/s |
+| Stringify: Large OpenAPI (195 KB)     | **116.0 MB/s** |     113.6 MB/s |         — |      53.2 MB/s |
+
+- **Bun 1.5.0**: `113.5–221.9 MB/s` across workloads — `1.5–3.3×` faster than native Zig `Bun.YAML` on Medium CI, Large OpenAPI, K8s multi-doc, Flow JSON, and Stringify.
+- **Tree-shaken subpaths**: `iso-yaml/parse` (`14.5 KB`), `iso-yaml/stringify` (`4.6 KB`), and `iso-yaml/scanner` (`2.4 KB`) gzipped.
+
+Run locally:
+
+```sh
+node packages/iso-yaml/bench.js
+```
+
 ## License
 
 MIT © [Hugo Dias](http://hugodias.me)
