@@ -751,15 +751,18 @@ function tryClassifyFlags(ip, options) {
 }
 
 /**
- * Return `true` if `ip` is a valid, globally reachable address (globally
- * routable unicast, plus globally-reachable IANA special-purpose ranges
- * `192.31.196.0/24`, `192.52.193.0/24`, `192.175.48.0/24`, and
+ * Return `true` if `ip` is a valid, globally reachable address (general global
+ * unicast, plus the globally-reachable IANA special-purpose allocations:
+ * IPv4 `192.0.0.9/32`, `192.0.0.10/32`, `192.31.196.0/24`, `192.52.193.0/24`,
+ * `192.175.48.0/24`; IPv6 `2001:1::1/128`, `2001:1::2/128`, `2001:1::3/128`,
+ * `2001:3::/32`, `2001:4:112::/48`, `2001:20::/28`, `2001:30::/28`, and
  * `2620:4f:8000::/48`).
  *
  * Returns `false` for all private, CGNAT, loopback, link-local, cloud metadata,
  * multicast, documentation, benchmarking, reserved, broadcast, IPv6 transition/
  * mapped addresses, and any malformed or non-strict input (e.g. octal/hex/
- * shorthand IPv4 or zone IDs).
+ * shorthand IPv4 or zone IDs). Use `isPublic(ip) && !isSpecialUse(ip)` to
+ * restrict strictly to general unicast.
  *
  * @param {string | Uint8Array} ip
  * @param {ParseIpOptions} [options]

@@ -137,8 +137,11 @@ export interface IpClassification {
   readonly version: IpVersion
   readonly range: IpRange
   /**
-   * `true` for globally reachable addresses (`range === 'unicast'`, plus the
-   * globally-reachable IANA special-purpose ranges `as112` and `amt`).
+   * `true` for globally reachable addresses (`range === 'unicast'`, plus
+   * globally-reachable IANA special-purpose allocations: `192.0.0.9/32`,
+   * `192.0.0.10/32`, `192.31.196.0/24`, `192.52.193.0/24`, `192.175.48.0/24`,
+   * `2001:1::1..3/128`, `2001:3::/32`, `2001:4:112::/48`, `2001:20::/28`,
+   * `2001:30::/28`, and `2620:4f:8000::/48`).
    */
   readonly isPublic: boolean
   /**
