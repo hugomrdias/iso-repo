@@ -10,43 +10,29 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
-  test:
-    name: ${{ matrix.package }}
+  check:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        package:
-          - "@hugomrdias/configs"
-          - "@hugomrdias/docs"
-          - iso-asn1
-          - iso-base
-          - iso-cbor
-          - iso-conf
-          - iso-csv-codec
-          - iso-did
-          - iso-dns
-          - iso-effect
-          - iso-hash
-          - iso-ip-codec
-          - iso-kv
-          - iso-ledger
-          - iso-passkeys
-          - iso-protobuf
-          - iso-signatures
-          - iso-ucan
-          - iso-web
-          - iso-websocket
-          - iso-xml-codec
-          - iso-yaml-codec
     steps:
       - uses: actions/checkout@v7
+        with:
+          # Turbo needs the merge base to select affected packages.
+          fetch-depth: 0
+          filter: blob:none
       - uses: pnpm/setup@v3
         with:
           cache: true
-          # only one job writes the cache
-          save-cache: ${{ github.ref == 'refs/heads/main' && matrix.package == 'iso-base' }}
-      - run: pnpm --filter ${{ matrix.package }} --fail-if-no-match run lint
-      # test:node and test:browser in parallel, lint already ran tsc --build
-      - run: pnpm --filter ${{ matrix.package }} --if-present run '/^test:/'
+          save-cache: ${{ github.event_name == 'push' }}
+      - uses: actions/cache@v6
+        with:
+          path: .turbo/cache
+          key: turbo-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+          restore-keys: |
+            turbo-${{ runner.os }}-${{ runner.arch }}-
+      - run: pnpm run check ${{ github.event_name == 'pull_request' && '--affected' || '' }}
+        env:
+          TURBO_SCM_BASE: ${{ github.event.pull_request.base.sha }}
+          TURBO_SCM_HEAD: ${{ github.sha }}

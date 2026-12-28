@@ -24,6 +24,7 @@ jobs:
         with:
           cache: true
           save-cache: false
+      - run: pnpm run build
       - run: pnpm run lint
       - run: pnpm run docs
       - uses: actions/configure-pages@v6

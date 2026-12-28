@@ -64,18 +64,27 @@ We squash and merge all PRs. Orderly, well-written commits will help us during r
 
 ### Tests
 
-If your change alters existing code, please run the test suites:
+Run `pnpm run check` from the repository root for the same checks as CI on main.
+For a pull request, Turbo selects changed packages and their dependents.
+Use a checkout with the base branch history to preview that selection locally.
 
 ```sh
-pnpm run lint
-pnpm run test
-
-# node tests can use native watch mode
-pnpm test:node -n watch
-
-# browser tests can enable watch
-pnpm test:browser --watch
+TURBO_SCM_BASE=origin/main pnpm run check --affected --dry
+TURBO_SCM_BASE=origin/main pnpm run check --affected
 ```
+
+- `pnpm run build` type-checks packages and emits declarations in dependency order.
+- `pnpm run lint` runs Biome.
+- `pnpm run test` builds prerequisites and runs Node, browser and workerd tests.
+- `pnpm exec turbo run test:browser --filter=iso-web` runs one browser suite.
+
+For watch mode, run `pnpm run test:node -n watch` or `pnpm run test:browser --watch`
+from a package that provides the corresponding script.
+
+Turbo caches builds and lint results. Tests always run for selected packages.
+Declare internal dependencies with `workspace:` in each package manifest so
+Turbo can follow them. New packages under `packages/` join CI automatically
+through the `build`, `lint`, `test:node`, `test:browser` and `test:workerd` scripts.
 
 If you are adding a new feature, please add tests that prove the code works correctly and reference them when you submit the pull request.
 

@@ -62,6 +62,7 @@ jobs:
         with:
           cache: true
           save-cache: false
+      - run: pnpm run build
       - run: pnpm run lint
       - run: pnpm -r publish --access=public
   docs:
