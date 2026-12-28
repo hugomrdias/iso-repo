@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.0.1](https://github.com/hugomrdias/iso-repo/compare/iso-did-v5.0.0...iso-did-v5.0.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **iso-did:** ship type-fest and type optional DID fields explicitly ([b225a3c](https://github.com/hugomrdias/iso-repo/commit/b225a3cc8934bff8805d3626f7a7833bf70511e7))
+
 ## [5.0.0](https://github.com/hugomrdias/iso-repo/compare/iso-did-v4.0.0...iso-did-v5.0.0) (2026-12-28)
 
 
