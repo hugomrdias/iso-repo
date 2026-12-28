@@ -830,6 +830,18 @@ importers:
         specifier: ^8.23.0
         version: 8.23.1
 
+  packages/iso-xml:
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 26.6.6
+      playwright-test:
+        specifier: 'catalog:'
+        version: 16.0.0
+      typescript:
+        specifier: 'catalog:'
+        version: 6.0.3
+
 packages:
 
   '@adraffy/ens-normalize@1.11.1':
