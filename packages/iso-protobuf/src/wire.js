@@ -9,7 +9,7 @@
  * @module
  */
 
-import { ProtobufError } from './errors.js'
+import { fail } from './errors.js'
 
 /**
  * @import { SkipFieldOptions, Varint32Result, Varint64Result, WireTypeValue } from './types.js'
@@ -43,6 +43,56 @@ const MIN_INT64 = -0x8000_0000_0000_0000n
 const MAX_INT64 = 0x7fff_ffff_ffff_ffffn
 const MAX_UINT64 = 0xffff_ffff_ffff_ffffn
 
+// Synchronous side-channel for split 32-bit varint decoding (zero extra allocations).
+let lastHi = 0
+let lastNext = 0
+
+/**
+ * Shared multi-byte base-128 varint decoder (`offset` points to byte 0 with
+ * `bytes[offset] >= 0x80`). Sets `lastHi` and `lastNext`, returning `lo >>> 0`.
+ *
+ * @param {Uint8Array} bytes
+ * @param {number} offset
+ * @param {number} end
+ * @returns {number}
+ */
+function readVarintMulti(bytes, offset, end) {
+  let pos = offset + 1
+  let lo = bytes[offset] & 0x7f
+  let hi = 0
+  for (let i = 1; i < 10; i++) {
+    if (pos >= end) fail('truncated', 'Truncated varint', offset)
+    const b = bytes[pos++]
+    if (i < 4) {
+      lo |= (b & 0x7f) << (i * 7)
+    } else if (i === 4) {
+      lo |= (b & 0x0f) << 28
+      hi = (b & 0x7f) >>> 4
+    } else if (i < 9) {
+      hi |= (b & 0x7f) << (i * 7 - 32)
+    } else {
+      if (b > 0x01) {
+        fail(
+          'varint-overflow',
+          'Varint exceeds 64-bit (10-byte) maximum length',
+          offset
+        )
+      }
+      hi |= b << 31
+    }
+    if (b < 0x80) {
+      lastHi = hi >>> 0
+      lastNext = pos
+      return lo >>> 0
+    }
+  }
+  fail(
+    'varint-overflow',
+    'Varint exceeds 64-bit (10-byte) maximum length',
+    offset
+  )
+}
+
 /**
  * Encode a field number (`1..536870911`) and wire type (`0..5`) into an
  * unsigned 32-bit Protocol Buffers tag.
@@ -57,16 +107,13 @@ export function tag(fieldNum, wt) {
     fieldNum < 1 ||
     fieldNum > MAX_FIELD_NUMBER
   ) {
-    throw new ProtobufError(
+    fail(
       'invalid-tag',
       'Protobuf field number must be an integer between 1 and 536870911'
     )
   }
   if (!Number.isInteger(wt) || wt < 0 || wt > 5) {
-    throw new ProtobufError(
-      'invalid-wire-type',
-      `Invalid protobuf wire type: ${wt}`
-    )
+    fail('invalid-wire-type', `Invalid protobuf wire type: ${wt}`)
   }
   return ((fieldNum << 3) | wt) >>> 0
 }
@@ -99,10 +146,7 @@ export function fieldNumber(tagValue) {
  */
 export function zigzagEncode32(value) {
   if (!Number.isInteger(value) || value < MIN_INT32 || value > MAX_INT32) {
-    throw new ProtobufError(
-      'invalid-value',
-      'sint32 value must be a signed 32-bit integer'
-    )
+    fail('invalid-value', 'sint32 value must be a signed 32-bit integer')
   }
   return ((value << 1) ^ (value >> 31)) >>> 0
 }
@@ -125,10 +169,7 @@ export function zigzagDecode32(value) {
  */
 export function zigzagEncode64(value) {
   if (typeof value !== 'bigint' || value < MIN_INT64 || value > MAX_INT64) {
-    throw new ProtobufError(
-      'invalid-value',
-      'sint64 value must be a signed 64-bit bigint'
-    )
+    fail('invalid-value', 'sint64 value must be a signed 64-bit bigint')
   }
   return BigInt.asUintN(64, (value << 1n) ^ (value >> 63n))
 }
@@ -141,55 +182,12 @@ export function zigzagEncode64(value) {
  */
 export function zigzagDecode64(value) {
   if (typeof value !== 'bigint' || value < 0n || value > MAX_UINT64) {
-    throw new ProtobufError(
+    fail(
       'invalid-value',
       'sint64 encoded value must be an unsigned 64-bit bigint'
     )
   }
   return (value >> 1n) ^ -(value & 1n)
-}
-
-/**
- * Compute the base-128 varint encoded byte length of a `number` or `bigint`.
- *
- * Negative `int32` / `int64` values encode as 10-byte two's-complement varints
- * per the Protocol Buffers specification.
- *
- * @param {number | bigint} value
- * @returns {number} Encoded byte length in `1..10`.
- */
-export function varintLength(value) {
-  if (typeof value === 'bigint') {
-    if (value < MIN_INT64 || value > MAX_UINT64) {
-      throw new ProtobufError(
-        'invalid-value',
-        'Varint bigint must be within 64-bit integer range'
-      )
-    }
-    if (value < 0n) return 10
-    if (value <= 0xffff_ffffn) {
-      return varintLengthUint32(Number(value))
-    }
-    const hi = Number(value >> 32n)
-    if (hi < 0x8) return 5
-    if (hi < 0x400) return 6
-    if (hi < 0x2_0000) return 7
-    if (hi < 0x100_0000) return 8
-    if (hi < 0x8000_0000) return 9
-    return 10
-  }
-  if (!Number.isSafeInteger(value) || value < MIN_INT32) {
-    throw new ProtobufError(
-      'invalid-value',
-      'Varint number must be a safe integer >= -2^31'
-    )
-  }
-  if (value < 0) return 10
-  if (value <= MAX_UINT32) return varintLengthUint32(value)
-  if (value < 0x8_0000_0000) return 5
-  if (value < 0x400_0000_0000) return 6
-  if (value < 0x2_0000_0000_0000) return 7
-  return 8
 }
 
 /**
@@ -207,12 +205,49 @@ export function varintLengthUint32(v) {
 }
 
 /**
+ * Fast unsigned 64-bit varint length from high 32-bit word (`hi > 0`).
+ *
+ * @param {number} hi
+ * @returns {number}
+ */
+export function varintLengthHi32(hi) {
+  if (hi < 0x8) return 5
+  if (hi < 0x400) return 6
+  if (hi < 0x2_0000) return 7
+  if (hi < 0x100_0000) return 8
+  if (hi < 0x8000_0000) return 9
+  return 10
+}
+
+/**
+ * Compute the base-128 varint encoded byte length of a `number` or `bigint`.
+ *
+ * Negative `int32` / `int64` values encode as 10-byte two's-complement varints
+ * per the Protocol Buffers specification.
+ *
+ * @param {number | bigint} value
+ * @returns {number} Encoded byte length in `1..10`.
+ */
+export function varintLength(value) {
+  if (typeof value === 'bigint') {
+    if (value < MIN_INT64 || value > MAX_UINT64) {
+      fail('invalid-value', 'Varint bigint must be within 64-bit integer range')
+    }
+    if (value < 0n) return 10
+    if (value <= 0xffff_ffffn) return varintLengthUint32(Number(value))
+    return varintLengthHi32(Number(value >> 32n))
+  }
+  if (!Number.isSafeInteger(value) || value < MIN_INT32) {
+    fail('invalid-value', 'Varint number must be a safe integer >= -2^31')
+  }
+  if (value < 0) return 10
+  if (value <= MAX_UINT32) return varintLengthUint32(value)
+  return varintLengthHi32(Math.floor(value / 0x1_0000_0000))
+}
+
+/**
  * Read a base-128 varint at `offset` and return its low 32 bits as an unsigned
  * 32-bit integer (`uint32`), along with `nextOffset`.
- *
- * Handles up to 10-byte two's-complement sign-extended varints (e.g. negative
- * `int32`), while strictly rejecting truncated or overlong (>10-byte / bit-64
- * overflow) varints.
  *
  * @param {Uint8Array} bytes
  * @param {number} [offset=0]
@@ -221,80 +256,16 @@ export function varintLengthUint32(v) {
  */
 export function readVarint32(bytes, offset = 0, end = bytes.length) {
   if (offset >= end) {
-    throw new ProtobufError(
-      'truncated',
-      'Unexpected end of input while reading varint',
-      offset
-    )
+    fail('truncated', 'Unexpected end of input while reading varint', offset)
   }
-
-  let b = bytes[offset]
-  if (b < 0x80) {
-    return { value: b, nextOffset: offset + 1 }
-  }
-
-  let pos = offset + 1
-  let lo = b & 0x7f
-
-  if (pos >= end) {
-    throw new ProtobufError('truncated', 'Truncated varint', offset)
-  }
-  b = bytes[pos++]
-  lo |= (b & 0x7f) << 7
-  if (b < 0x80) return { value: lo >>> 0, nextOffset: pos }
-
-  if (pos >= end) {
-    throw new ProtobufError('truncated', 'Truncated varint', offset)
-  }
-  b = bytes[pos++]
-  lo |= (b & 0x7f) << 14
-  if (b < 0x80) return { value: lo >>> 0, nextOffset: pos }
-
-  if (pos >= end) {
-    throw new ProtobufError('truncated', 'Truncated varint', offset)
-  }
-  b = bytes[pos++]
-  lo |= (b & 0x7f) << 21
-  if (b < 0x80) return { value: lo >>> 0, nextOffset: pos }
-
-  if (pos >= end) {
-    throw new ProtobufError('truncated', 'Truncated varint', offset)
-  }
-  b = bytes[pos++]
-  lo |= (b & 0x0f) << 28
-  if (b < 0x80) return { value: lo >>> 0, nextOffset: pos }
-
-  // Bytes 5..9 (valid for 64-bit / sign-extended negative int32 varints).
-  for (let i = 5; i < 9; i++) {
-    if (pos >= end) {
-      throw new ProtobufError('truncated', 'Truncated varint', offset)
-    }
-    b = bytes[pos++]
-    if (b < 0x80) return { value: lo >>> 0, nextOffset: pos }
-  }
-
-  // 10th byte: only bit 0 is valid in 64-bit protobuf varints.
-  if (pos >= end) {
-    throw new ProtobufError('truncated', 'Truncated varint', offset)
-  }
-  b = bytes[pos++]
-  if (b > 0x01) {
-    throw new ProtobufError(
-      'varint-overflow',
-      'Varint exceeds 64-bit (10-byte) maximum length',
-      offset
-    )
-  }
-  return { value: lo >>> 0, nextOffset: pos }
+  const b = bytes[offset]
+  if (b < 0x80) return { value: b, nextOffset: offset + 1 }
+  return { value: readVarintMulti(bytes, offset, end), nextOffset: lastNext }
 }
 
 /**
  * Read a base-128 unsigned 64-bit varint at `offset` as a native `bigint`,
  * along with `nextOffset`.
- *
- * Uses split 32-bit `(lo, hi)` arithmetic with zero intermediate `BigInt`
- * allocations, and rejects truncated or overlong (>10-byte / 10th byte > `0x01`)
- * varints.
  *
  * @param {Uint8Array} bytes
  * @param {number} [offset=0]
@@ -303,121 +274,14 @@ export function readVarint32(bytes, offset = 0, end = bytes.length) {
  */
 export function readVarint64(bytes, offset = 0, end = bytes.length) {
   if (offset >= end) {
-    throw new ProtobufError(
-      'truncated',
-      'Unexpected end of input while reading varint64',
-      offset
-    )
+    fail('truncated', 'Unexpected end of input while reading varint64', offset)
   }
-
-  let b = bytes[offset]
-  if (b < 0x80) {
-    return { value: BigInt(b), nextOffset: offset + 1 }
-  }
-
-  let pos = offset + 1
-  let lo = b & 0x7f
-
-  if (pos >= end) {
-    throw new ProtobufError('truncated', 'Truncated varint64', offset)
-  }
-  b = bytes[pos++]
-  lo |= (b & 0x7f) << 7
-  if (b < 0x80) return { value: BigInt(lo >>> 0), nextOffset: pos }
-
-  if (pos >= end) {
-    throw new ProtobufError('truncated', 'Truncated varint64', offset)
-  }
-  b = bytes[pos++]
-  lo |= (b & 0x7f) << 14
-  if (b < 0x80) return { value: BigInt(lo >>> 0), nextOffset: pos }
-
-  if (pos >= end) {
-    throw new ProtobufError('truncated', 'Truncated varint64', offset)
-  }
-  b = bytes[pos++]
-  lo |= (b & 0x7f) << 21
-  if (b < 0x80) return { value: BigInt(lo >>> 0), nextOffset: pos }
-
-  if (pos >= end) {
-    throw new ProtobufError('truncated', 'Truncated varint64', offset)
-  }
-  b = bytes[pos++]
-  lo |= (b & 0x0f) << 28
-  let hi = (b & 0x7f) >>> 4
-  if (b < 0x80) {
-    return {
-      value:
-        hi === 0
-          ? BigInt(lo >>> 0)
-          : (BigInt(hi >>> 0) << 32n) | BigInt(lo >>> 0),
-      nextOffset: pos,
-    }
-  }
-
-  if (pos >= end) {
-    throw new ProtobufError('truncated', 'Truncated varint64', offset)
-  }
-  b = bytes[pos++]
-  hi |= (b & 0x7f) << 3
-  if (b < 0x80) {
-    return {
-      value: (BigInt(hi >>> 0) << 32n) | BigInt(lo >>> 0),
-      nextOffset: pos,
-    }
-  }
-
-  if (pos >= end) {
-    throw new ProtobufError('truncated', 'Truncated varint64', offset)
-  }
-  b = bytes[pos++]
-  hi |= (b & 0x7f) << 10
-  if (b < 0x80) {
-    return {
-      value: (BigInt(hi >>> 0) << 32n) | BigInt(lo >>> 0),
-      nextOffset: pos,
-    }
-  }
-
-  if (pos >= end) {
-    throw new ProtobufError('truncated', 'Truncated varint64', offset)
-  }
-  b = bytes[pos++]
-  hi |= (b & 0x7f) << 17
-  if (b < 0x80) {
-    return {
-      value: (BigInt(hi >>> 0) << 32n) | BigInt(lo >>> 0),
-      nextOffset: pos,
-    }
-  }
-
-  if (pos >= end) {
-    throw new ProtobufError('truncated', 'Truncated varint64', offset)
-  }
-  b = bytes[pos++]
-  hi |= (b & 0x7f) << 24
-  if (b < 0x80) {
-    return {
-      value: (BigInt(hi >>> 0) << 32n) | BigInt(lo >>> 0),
-      nextOffset: pos,
-    }
-  }
-
-  if (pos >= end) {
-    throw new ProtobufError('truncated', 'Truncated varint64', offset)
-  }
-  b = bytes[pos++]
-  if (b > 0x01) {
-    throw new ProtobufError(
-      'varint-overflow',
-      'Varint exceeds 64-bit (10-byte) maximum length',
-      offset
-    )
-  }
-  hi |= b << 31
+  const b = bytes[offset]
+  if (b < 0x80) return { value: BigInt(b), nextOffset: offset + 1 }
+  const lo = readVarintMulti(bytes, offset, end)
   return {
-    value: (BigInt(hi >>> 0) << 32n) | BigInt(lo >>> 0),
-    nextOffset: pos,
+    value: lastHi === 0 ? BigInt(lo) : (BigInt(lastHi) << 32n) | BigInt(lo),
+    nextOffset: lastNext,
   }
 }
 
@@ -432,19 +296,14 @@ export function readVarint64(bytes, offset = 0, end = bytes.length) {
  */
 export function writeVarint32(target, offset, value) {
   if (!Number.isInteger(value) || value < 0 || value > MAX_UINT32) {
-    throw new ProtobufError(
+    fail(
       'invalid-value',
       'writeVarint32 requires an unsigned 32-bit integer',
       offset
     )
   }
-  const needed = varintLengthUint32(value)
-  if (offset < 0 || offset + needed > target.length) {
-    throw new ProtobufError(
-      'truncated',
-      'Target buffer is too small for varint32',
-      offset
-    )
+  if (offset < 0 || offset + varintLengthUint32(value) > target.length) {
+    fail('truncated', 'Target buffer is too small for varint32', offset)
   }
   let v = value >>> 0
   let p = offset
@@ -468,33 +327,15 @@ export function writeVarint32(target, offset, value) {
  */
 export function writeVarint64(target, offset, value) {
   if (typeof value !== 'bigint' || value < MIN_INT64 || value > MAX_UINT64) {
-    throw new ProtobufError(
-      'invalid-value',
-      'writeVarint64 requires a 64-bit bigint',
-      offset
-    )
+    fail('invalid-value', 'writeVarint64 requires a 64-bit bigint', offset)
   }
   const u = value < 0n ? BigInt.asUintN(64, value) : value
   const lo = Number(u & 0xffff_ffffn)
   const hi = Number(u >> 32n)
+  if (hi === 0) return writeVarint32(target, offset, lo)
 
-  if (hi === 0) {
-    return writeVarint32(target, offset, lo)
-  }
-
-  let needed = 5
-  if (hi >= 0x8000_0000) needed = 10
-  else if (hi >= 0x100_0000) needed = 9
-  else if (hi >= 0x2_0000) needed = 8
-  else if (hi >= 0x400) needed = 7
-  else if (hi >= 0x8) needed = 6
-
-  if (offset < 0 || offset + needed > target.length) {
-    throw new ProtobufError(
-      'truncated',
-      'Target buffer is too small for varint64',
-      offset
-    )
+  if (offset < 0 || offset + varintLengthHi32(hi) > target.length) {
+    fail('truncated', 'Target buffer is too small for varint64', offset)
   }
 
   let p = offset
@@ -521,72 +362,75 @@ export function writeVarint64(target, offset, value) {
  * Scan a strict uint32 tag at `offset` (validating field number != 0,
  * uint32 range, and valid wire type 0..5).
  *
+ * @internal
  * @param {Uint8Array} bytes
  * @param {number} offset
  * @param {number} end
  * @returns {Varint32Result}
  */
-function readStrictTag(bytes, offset, end) {
+export function readStrictTag(bytes, offset, end) {
   if (offset >= end) {
-    throw new ProtobufError(
-      'truncated',
-      'Unexpected end of input while reading tag',
-      offset
-    )
+    fail('truncated', 'Unexpected end of input while reading tag', offset)
   }
   const b0 = bytes[offset]
+  let tagNum
+  let nextOffset
   if (b0 < 0x80) {
-    const wt = b0 & 7
-    if (b0 >>> 3 === 0) {
-      throw new ProtobufError(
-        'invalid-tag',
-        'Protobuf field number cannot be 0',
-        offset
-      )
-    }
-    if (wt > 5) {
-      throw new ProtobufError(
-        'invalid-wire-type',
-        `Invalid protobuf wire type: ${wt}`,
-        offset
-      )
-    }
-    return { value: b0, nextOffset: offset + 1 }
+    tagNum = b0
+    nextOffset = offset + 1
+  } else {
+    tagNum = readVarintMulti(bytes, offset, end)
+    if (lastHi !== 0)
+      fail('invalid-tag', 'Protobuf tag overflows uint32', offset)
+    nextOffset = lastNext
   }
-  const res = readVarint64(bytes, offset, end)
-  if (res.value > 0xffff_ffffn) {
-    throw new ProtobufError(
-      'invalid-tag',
-      'Protobuf tag overflows uint32',
-      offset
-    )
-  }
-  const tagNum = Number(res.value)
   if (tagNum >>> 3 === 0) {
-    throw new ProtobufError(
-      'invalid-tag',
-      'Protobuf field number cannot be 0',
-      offset
-    )
+    fail('invalid-tag', 'Protobuf field number cannot be 0', offset)
   }
   const wt = tagNum & 7
-  if (wt > 5) {
-    throw new ProtobufError(
-      'invalid-wire-type',
-      `Invalid protobuf wire type: ${wt}`,
-      offset
-    )
+  if (wt > 5)
+    fail('invalid-wire-type', `Invalid protobuf wire type: ${wt}`, offset)
+  return { value: tagNum, nextOffset }
+}
+
+/**
+ * Skip a single non-group scalar/length-delimited field value at `offset`.
+ *
+ * @internal
+ * @param {Uint8Array} bytes
+ * @param {number} offset
+ * @param {number} end
+ * @param {number} wt
+ * @returns {number}
+ */
+export function skipScalarField(bytes, offset, end, wt) {
+  if (wt === WireType.Varint) return readVarint32(bytes, offset, end).nextOffset
+  if (wt === WireType.Fixed64) {
+    if (offset + 8 > end) {
+      fail('truncated', 'Fixed64 field runs past end of input', offset)
+    }
+    return offset + 8
   }
-  return { value: tagNum, nextOffset: res.nextOffset }
+  if (wt === WireType.Bytes) {
+    const lenRes = readVarint64(bytes, offset, end)
+    const start = lenRes.nextOffset
+    if (lenRes.value > BigInt(end - start)) {
+      fail('truncated', 'Length-delimited field runs past end of input', offset)
+    }
+    return start + Number(lenRes.value)
+  }
+  if (wt === WireType.Fixed32) {
+    if (offset + 4 > end) {
+      fail('truncated', 'Fixed32 field runs past end of input', offset)
+    }
+    return offset + 4
+  }
+  fail('invalid-wire-type', `Invalid protobuf wire type: ${wt}`, offset)
 }
 
 /**
  * Skip a single Protocol Buffers field value starting at `offset` (immediately
  * after the field's tag), returning the byte offset immediately after the field.
- *
- * Supports iterative, bounded `StartGroup` skipping (no JS call-stack recursion),
- * upfront length-bomb checks for `Bytes`, and strict rejection of wire types 6/7
- * and unmatched `EndGroup`.
  *
  * @param {Uint8Array} bytes
  * @param {number} offset
@@ -598,132 +442,36 @@ export function skipField(bytes, offset, wt, options) {
   const end = options?.end ?? bytes.length
   const maxDepth = options?.maxDepth ?? 64
 
-  switch (wt) {
-    case WireType.Varint: {
-      return readVarint32(bytes, offset, end).nextOffset
-    }
-    case WireType.Fixed64: {
-      if (offset + 8 > end) {
-        throw new ProtobufError(
-          'truncated',
-          'Fixed64 field runs past end of input',
-          offset
-        )
+  if (wt === WireType.EndGroup) {
+    fail('invalid-wire-type', 'Unexpected EndGroup wire type', offset)
+  }
+  if (wt !== WireType.StartGroup) return skipScalarField(bytes, offset, end, wt)
+  if (maxDepth < 1) {
+    fail('max-depth', 'Group nesting exceeds maximum depth', offset)
+  }
+
+  /** @type {number[]} */
+  const groupStack = [options?.fieldNumber ?? 0]
+  let pos = offset
+  while (groupStack.length > 0) {
+    if (pos >= end) fail('truncated', 'Unterminated protobuf group', pos)
+    const t = readStrictTag(bytes, pos, end)
+    pos = t.nextOffset
+    const fn = t.value >>> 3
+    const innerWt = t.value & 7
+    if (innerWt === WireType.EndGroup) {
+      const expected = groupStack.pop()
+      if (expected !== 0 && fn !== expected) {
+        fail('invalid-wire-type', 'Mismatched EndGroup field number', pos)
       }
-      return offset + 8
-    }
-    case WireType.Bytes: {
-      const lenRes = readVarint64(bytes, offset, end)
-      const len = lenRes.value
-      const start = lenRes.nextOffset
-      if (len > BigInt(end - start)) {
-        throw new ProtobufError(
-          'truncated',
-          'Length-delimited field runs past end of input',
-          offset
-        )
+    } else if (innerWt === WireType.StartGroup) {
+      if (groupStack.length >= maxDepth) {
+        fail('max-depth', 'Group nesting exceeds maximum depth', pos)
       }
-      return start + Number(len)
-    }
-    case WireType.Fixed32: {
-      if (offset + 4 > end) {
-        throw new ProtobufError(
-          'truncated',
-          'Fixed32 field runs past end of input',
-          offset
-        )
-      }
-      return offset + 4
-    }
-    case WireType.StartGroup: {
-      if (maxDepth < 1) {
-        throw new ProtobufError(
-          'max-depth',
-          'Group nesting exceeds maximum depth',
-          offset
-        )
-      }
-      /** @type {number[]} */
-      const groupStack = [options?.fieldNumber ?? 0]
-      let pos = offset
-      while (groupStack.length > 0) {
-        if (pos >= end) {
-          throw new ProtobufError(
-            'truncated',
-            'Unterminated protobuf group',
-            pos
-          )
-        }
-        const t = readStrictTag(bytes, pos, end)
-        pos = t.nextOffset
-        const fn = t.value >>> 3
-        const innerWt = t.value & 7
-        if (innerWt === WireType.EndGroup) {
-          const expected = groupStack.pop()
-          if (expected !== 0 && fn !== expected) {
-            throw new ProtobufError(
-              'invalid-wire-type',
-              'Mismatched EndGroup field number',
-              pos
-            )
-          }
-        } else if (innerWt === WireType.StartGroup) {
-          if (groupStack.length >= maxDepth) {
-            throw new ProtobufError(
-              'max-depth',
-              'Group nesting exceeds maximum depth',
-              pos
-            )
-          }
-          groupStack.push(fn)
-        } else if (innerWt === WireType.Varint) {
-          pos = readVarint32(bytes, pos, end).nextOffset
-        } else if (innerWt === WireType.Fixed64) {
-          if (pos + 8 > end) {
-            throw new ProtobufError(
-              'truncated',
-              'Fixed64 field runs past end of input',
-              pos
-            )
-          }
-          pos += 8
-        } else if (innerWt === WireType.Bytes) {
-          const lenRes = readVarint64(bytes, pos, end)
-          const start = lenRes.nextOffset
-          if (lenRes.value > BigInt(end - start)) {
-            throw new ProtobufError(
-              'truncated',
-              'Length-delimited field runs past end of input',
-              pos
-            )
-          }
-          pos = start + Number(lenRes.value)
-        } else if (innerWt === WireType.Fixed32) {
-          if (pos + 4 > end) {
-            throw new ProtobufError(
-              'truncated',
-              'Fixed32 field runs past end of input',
-              pos
-            )
-          }
-          pos += 4
-        }
-      }
-      return pos
-    }
-    case WireType.EndGroup: {
-      throw new ProtobufError(
-        'invalid-wire-type',
-        'Unexpected EndGroup wire type',
-        offset
-      )
-    }
-    default: {
-      throw new ProtobufError(
-        'invalid-wire-type',
-        `Invalid protobuf wire type: ${wt}`,
-        offset
-      )
+      groupStack.push(fn)
+    } else {
+      pos = skipScalarField(bytes, pos, end, innerWt)
     }
   }
+  return pos
 }

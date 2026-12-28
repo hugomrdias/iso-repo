@@ -10,11 +10,11 @@
  * @module
  */
 
-import { ProtobufError } from './errors.js'
+import { fail } from './errors.js'
 import { isUint8Array, toLocalUint8Array } from './utf8.js'
 import {
-  readVarint32,
-  readVarint64,
+  readStrictTag,
+  skipScalarField,
   varintLengthUint32,
   WireType,
   writeVarint32,
@@ -38,19 +38,14 @@ const EMPTY_BYTES = new Uint8Array(0)
  */
 export function writeDelimited(payload) {
   if (!isUint8Array(payload)) {
-    throw new ProtobufError(
-      'invalid-value',
-      'writeDelimited payload must be a Uint8Array'
-    )
+    fail('invalid-value', 'writeDelimited payload must be a Uint8Array')
   }
   const local = toLocalUint8Array(payload)
   const len = local.length
   const prefixLen = varintLengthUint32(len)
   const out = new Uint8Array(prefixLen + len)
   writeVarint32(out, 0, len)
-  if (len > 0) {
-    out.set(local, prefixLen)
-  }
+  if (len > 0) out.set(local, prefixLen)
   return out
 }
 
@@ -67,10 +62,7 @@ export function writeDelimited(payload) {
  */
 export function validateWire(bytes, options) {
   if (!isUint8Array(bytes)) {
-    throw new ProtobufError(
-      'invalid-value',
-      'validateWire input must be a Uint8Array'
-    )
+    fail('invalid-value', 'validateWire input must be a Uint8Array')
   }
   const local = toLocalUint8Array(bytes)
   let pos = options?.offset ?? 0
@@ -82,7 +74,7 @@ export function validateWire(bytes, options) {
     end < pos ||
     end > local.length
   ) {
-    throw new ProtobufError(
+    fail(
       'invalid-value',
       'Invalid validateWire offset/end bounds',
       Number.isInteger(pos) ? pos : -1
@@ -96,7 +88,7 @@ export function validateWire(bytes, options) {
 
   while (pos < end) {
     if (fields >= maxFields) {
-      throw new ProtobufError(
+      fail(
         'max-fields',
         `Wire message exceeds maximum field count of ${maxFields}`,
         pos
@@ -104,67 +96,13 @@ export function validateWire(bytes, options) {
     }
     fields++
     const tagStart = pos
-    const b0 = local[pos]
-    let tagVal
-    if (b0 < 0x80) {
-      tagVal = b0
-      pos++
-    } else {
-      const res = readVarint64(local, pos, end)
-      if (res.value > 0xffff_ffffn) {
-        throw new ProtobufError(
-          'invalid-tag',
-          'Protobuf tag overflows uint32',
-          tagStart
-        )
-      }
-      tagVal = Number(res.value)
-      pos = res.nextOffset
-    }
-
-    const fn = tagVal >>> 3
-    const wt = tagVal & 7
-    if (fn === 0) {
-      throw new ProtobufError(
-        'invalid-tag',
-        'Protobuf field number cannot be 0',
-        tagStart
-      )
-    }
-    if (wt === WireType.Varint) {
-      pos = readVarint32(local, pos, end).nextOffset
-    } else if (wt === WireType.Fixed64) {
-      if (pos + 8 > end) {
-        throw new ProtobufError(
-          'truncated',
-          'Fixed64 field runs past end of input',
-          pos
-        )
-      }
-      pos += 8
-    } else if (wt === WireType.Bytes) {
-      const lenRes = readVarint64(local, pos, end)
-      const start = lenRes.nextOffset
-      if (lenRes.value > BigInt(end - start)) {
-        throw new ProtobufError(
-          'truncated',
-          'Length-delimited field runs past end of input',
-          pos
-        )
-      }
-      pos = start + Number(lenRes.value)
-    } else if (wt === WireType.Fixed32) {
-      if (pos + 4 > end) {
-        throw new ProtobufError(
-          'truncated',
-          'Fixed32 field runs past end of input',
-          pos
-        )
-      }
-      pos += 4
-    } else if (wt === WireType.StartGroup) {
+    const t = readStrictTag(local, pos, end)
+    pos = t.nextOffset
+    const fn = t.value >>> 3
+    const wt = t.value & 7
+    if (wt === WireType.StartGroup) {
       if (groupStack.length >= maxDepth) {
-        throw new ProtobufError(
+        fail(
           'max-depth',
           `Group nesting exceeds maximum depth of ${maxDepth}`,
           tagStart
@@ -173,31 +111,18 @@ export function validateWire(bytes, options) {
       groupStack.push(fn)
     } else if (wt === WireType.EndGroup) {
       if (groupStack.length === 0) {
-        throw new ProtobufError(
-          'invalid-wire-type',
-          'Unexpected EndGroup wire type',
-          tagStart
-        )
+        fail('invalid-wire-type', 'Unexpected EndGroup wire type', tagStart)
       }
-      const expected = groupStack.pop()
-      if (fn !== expected) {
-        throw new ProtobufError(
-          'invalid-wire-type',
-          'Mismatched EndGroup field number',
-          tagStart
-        )
+      if (fn !== groupStack.pop()) {
+        fail('invalid-wire-type', 'Mismatched EndGroup field number', tagStart)
       }
     } else {
-      throw new ProtobufError(
-        'invalid-wire-type',
-        `Invalid protobuf wire type: ${wt}`,
-        tagStart
-      )
+      pos = skipScalarField(local, pos, end, wt)
     }
   }
 
   if (groupStack.length > 0) {
-    throw new ProtobufError('truncated', 'Unterminated protobuf group', pos)
+    fail('truncated', 'Unterminated protobuf group', pos)
   }
 }
 
@@ -216,19 +141,12 @@ export function validateWire(bytes, options) {
  */
 export function scanFrameBoundary(bytes, offset = 0, options = undefined) {
   if (!isUint8Array(bytes)) {
-    throw new ProtobufError(
-      'invalid-value',
-      'scanFrameBoundary input must be a Uint8Array'
-    )
+    fail('invalid-value', 'scanFrameBoundary input must be a Uint8Array')
   }
   const local = toLocalUint8Array(bytes)
   const end = local.length
   if (!Number.isInteger(offset) || offset < 0) {
-    throw new ProtobufError(
-      'invalid-value',
-      'Invalid scanFrameBoundary offset',
-      -1
-    )
+    fail('invalid-value', 'Invalid scanFrameBoundary offset', -1)
   }
   const maxFrameBytes = options?.maxFrameBytes ?? DEFAULT_MAX_FRAME_BYTES
   if (offset >= end) return undefined
@@ -240,11 +158,7 @@ export function scanFrameBoundary(bytes, offset = 0, options = undefined) {
     const b = local[pos++]
     if (shift === 28) {
       if (b > 0x0f) {
-        throw new ProtobufError(
-          'varint-overflow',
-          'Frame length varint overflows uint32',
-          offset
-        )
+        fail('varint-overflow', 'Frame length varint overflows uint32', offset)
       }
       frameLen = (frameLen | (b << 28)) >>> 0
       break
@@ -259,7 +173,7 @@ export function scanFrameBoundary(bytes, offset = 0, options = undefined) {
   }
 
   if (frameLen > maxFrameBytes) {
-    throw new ProtobufError(
+    fail(
       'max-bytes',
       `Frame length exceeds maximum of ${maxFrameBytes} bytes`,
       offset
@@ -276,7 +190,7 @@ export function scanFrameBoundary(bytes, offset = 0, options = undefined) {
  *
  * Feeds arbitrary `Uint8Array` chunks via {@link update} and emits complete
  * frame payloads with zero upfront allocation for spoofed frame lengths
- * (multi-chunk frames buffer only received slices until complete, bounded by
+ * (multi-chunk frames grow a single buffer lazily up to `frameLen`, bounded by
  * `maxFrameBytes`). Call {@link finish} at EOF to reject truncated trailing data.
  */
 export class DelimitedScanner {
@@ -295,7 +209,6 @@ export class DelimitedScanner {
   /** @type {boolean} */
   #copyFrames
 
-  // State: reading varint length header vs accumulating frame payload.
   /** @type {boolean} */
   #readingBody = false
   /** @type {number} */
@@ -357,14 +270,12 @@ export class DelimitedScanner {
   }
 
   /**
-   * Finalize and emit a completed frame.
-   *
    * @param {Uint8Array} frame
    * @param {Uint8Array[]} frames
    */
   #emitFrame(frame, frames) {
     if (this.#frameCount >= this.#maxFrames) {
-      throw new ProtobufError(
+      fail(
         'max-repeated',
         `Stream exceeds maximum frame count of ${this.#maxFrames}`,
         this.#totalBytes
@@ -389,7 +300,7 @@ export class DelimitedScanner {
    */
   update(chunk) {
     if (!isUint8Array(chunk)) {
-      throw new ProtobufError(
+      fail(
         'invalid-value',
         'DelimitedScanner.update expects a Uint8Array chunk'
       )
@@ -405,11 +316,10 @@ export class DelimitedScanner {
         if (this.#varintShift === 0) {
           this.#varintStartOffset = this.#totalBytes
         }
-        // Read varint length byte-by-byte until termination.
         let doneVarint = false
         while (pos < len) {
           if (this.#totalBytes + 1 > this.#maxBytes) {
-            throw new ProtobufError(
+            fail(
               'max-bytes',
               `Stream exceeds maximum byte budget of ${this.#maxBytes}`,
               this.#totalBytes
@@ -419,7 +329,7 @@ export class DelimitedScanner {
           this.#totalBytes++
           if (this.#varintShift === 28) {
             if (b > 0x0f) {
-              throw new ProtobufError(
+              fail(
                 'varint-overflow',
                 'Frame length varint overflows uint32',
                 this.#varintStartOffset
@@ -446,21 +356,20 @@ export class DelimitedScanner {
         this.#varintValue = 0
 
         if (frameLen > this.#maxFrameBytes) {
-          throw new ProtobufError(
+          fail(
             'max-bytes',
             `Frame length exceeds maximum of ${this.#maxFrameBytes} bytes`,
             this.#varintStartOffset
           )
         }
         if (this.#totalBytes + frameLen > this.#maxBytes) {
-          throw new ProtobufError(
+          fail(
             'max-bytes',
             `Stream exceeds maximum byte budget of ${this.#maxBytes}`,
             this.#varintStartOffset
           )
         }
 
-        // Zero-length frame (valid empty protobuf message).
         if (frameLen === 0) {
           this.#emitFrame(
             this.#copyFrames ? new Uint8Array(0) : EMPTY_BYTES,
@@ -469,7 +378,6 @@ export class DelimitedScanner {
           continue
         }
 
-        // Fast path: full frame lies contiguously inside the current chunk.
         if (pos + frameLen <= len) {
           const slice = this.#copyFrames
             ? local.slice(pos, pos + frameLen)
@@ -480,33 +388,23 @@ export class DelimitedScanner {
           continue
         }
 
-        // Multi-chunk frame: lazily grow a single buffer up to `frameLen`
-        // without upfront allocation for spoofed large headers and without
-        // per-chunk slice accumulation overhead.
         this.#readingBody = true
         this.#frameLen = frameLen
         this.#frameHave = 0
         this.#frameBuf = null
       }
 
-      // Accumulate body bytes for a frame spanning multiple chunks.
-      const need = this.#frameLen - this.#frameHave
-      const avail = len - pos
-      const take = Math.min(avail, need)
+      const take = Math.min(len - pos, this.#frameLen - this.#frameHave)
       const nextHave = this.#frameHave + take
 
       if (this.#frameBuf === null) {
-        const initialCap = Math.min(this.#frameLen, Math.max(take, 256))
-        this.#frameBuf = new Uint8Array(initialCap)
+        this.#frameBuf = new Uint8Array(
+          Math.min(this.#frameLen, Math.max(take, 256))
+        )
       } else if (nextHave > this.#frameBuf.length) {
         let nextCap = this.#frameBuf.length * 2
-        while (nextCap < nextHave) {
-          nextCap *= 2
-        }
-        if (nextCap > this.#frameLen) {
-          nextCap = this.#frameLen
-        }
-        const grown = new Uint8Array(nextCap)
+        while (nextCap < nextHave) nextCap *= 2
+        const grown = new Uint8Array(Math.min(nextCap, this.#frameLen))
         grown.set(this.#frameBuf.subarray(0, this.#frameHave))
         this.#frameBuf = grown
       }
@@ -538,7 +436,7 @@ export class DelimitedScanner {
    */
   finish() {
     if (this.#readingBody || this.#varintShift > 0) {
-      throw new ProtobufError(
+      fail(
         'truncated',
         'Unexpected end of delimited protobuf stream',
         this.#totalBytes
@@ -558,17 +456,9 @@ export class DelimitedScanner {
 export function* readDelimitedSync(source, options) {
   const scanner = new DelimitedScanner(options)
   if (isUint8Array(source)) {
-    const frames = scanner.update(source)
-    for (let i = 0; i < frames.length; i++) {
-      yield frames[i]
-    }
+    yield* scanner.update(source)
   } else {
-    for (const chunk of source) {
-      const frames = scanner.update(chunk)
-      for (let i = 0; i < frames.length; i++) {
-        yield frames[i]
-      }
-    }
+    for (const chunk of source) yield* scanner.update(chunk)
   }
   scanner.finish()
 }
@@ -584,10 +474,7 @@ export function* readDelimitedSync(source, options) {
 export async function* readDelimited(source, options) {
   const scanner = new DelimitedScanner(options)
   if (isUint8Array(source)) {
-    const frames = scanner.update(source)
-    for (let i = 0; i < frames.length; i++) {
-      yield frames[i]
-    }
+    yield* scanner.update(source)
     scanner.finish()
     return
   }
@@ -607,10 +494,7 @@ export async function* readDelimited(source, options) {
           finished = true
           break
         }
-        const frames = scanner.update(value)
-        for (let i = 0; i < frames.length; i++) {
-          yield frames[i]
-        }
+        yield* scanner.update(value)
       }
     } finally {
       if (!finished) {
@@ -629,10 +513,7 @@ export async function* readDelimited(source, options) {
   for await (const chunk of /** @type {AsyncIterable<Uint8Array> | Iterable<Uint8Array>} */ (
     source
   )) {
-    const frames = scanner.update(chunk)
-    for (let i = 0; i < frames.length; i++) {
-      yield frames[i]
-    }
+    yield* scanner.update(chunk)
   }
   scanner.finish()
 }

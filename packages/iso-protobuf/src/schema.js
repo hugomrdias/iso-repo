@@ -10,7 +10,7 @@
  * @module
  */
 
-import { ProtobufError } from './errors.js'
+import { fail } from './errors.js'
 import { ProtoReader } from './reader.js'
 import {
   tag as encodeTag,
@@ -25,35 +25,24 @@ import { ProtoWriter } from './writer.js'
  * @import {
  *   CompiledFieldInfo,
  *   DelimitedDecodeResult,
+ *   FieldBuilders,
  *   FieldDescriptor,
  *   FieldsDefinition,
  *   InferMessage,
  *   InferMessageInput,
- *   MapFieldBuilder,
  *   MapFieldOptions,
  *   MapKeyTypeName,
- *   MapMessageFieldDescriptor,
- *   MapScalarFieldDescriptor,
  *   MessageCodec,
  *   MessageDecodeFromOptions,
  *   MessageDecodeOptions,
  *   MessageEncodeOptions,
  *   MessageEncodeToOptions,
- *   MessageFieldDescriptor,
- *   MessageFieldOptions,
  *   MessageRef,
  *   MessageSchemaOptions,
- *   OneofFieldDescriptor,
- *   OneofMemberDescriptor,
  *   ProtoReaderLike,
  *   ProtoSyntax,
  *   ProtoWriterLike,
- *   RepeatedFieldBuilder,
  *   RepeatedFieldOptions,
- *   RepeatedMessageFieldDescriptor,
- *   RepeatedScalarFieldDescriptor,
- *   ScalarFieldDescriptor,
- *   ScalarFieldOptions,
  *   ScalarTypeName,
  *   UnknownField,
  *   WireTypeValue,
@@ -69,7 +58,6 @@ export const UNKNOWN_FIELDS = Symbol('iso-protobuf.unknownFields')
 const EMPTY_BYTES = new Uint8Array(0)
 const DENSE_TABLE_LIMIT = 128
 
-// Numeric type IDs for fast jump-table dispatch in hot loops.
 const T_DOUBLE = 0
 const T_FLOAT = 1
 const T_INT32 = 2
@@ -89,25 +77,27 @@ const T_ENUM = 15
 const T_MESSAGE = 16
 const T_MAP = 17
 
+const SCALAR_NAMES = /** @type {const} */ ([
+  'double',
+  'float',
+  'int32',
+  'int64',
+  'uint32',
+  'uint64',
+  'sint32',
+  'sint64',
+  'fixed32',
+  'fixed64',
+  'sfixed32',
+  'sfixed64',
+  'bool',
+  'string',
+  'bytes',
+  'enum',
+])
+
 /** @type {Record<string, number>} */
-const SCALAR_TYPE_IDS = {
-  double: T_DOUBLE,
-  float: T_FLOAT,
-  int32: T_INT32,
-  int64: T_INT64,
-  uint32: T_UINT32,
-  uint64: T_UINT64,
-  sint32: T_SINT32,
-  sint64: T_SINT64,
-  fixed32: T_FIXED32,
-  fixed64: T_FIXED64,
-  sfixed32: T_SFIXED32,
-  sfixed64: T_SFIXED64,
-  bool: T_BOOL,
-  string: T_STRING,
-  bytes: T_BYTES,
-  enum: T_ENUM,
-}
+const SCALAR_TYPE_IDS = Object.fromEntries(SCALAR_NAMES.map((n, i) => [n, i]))
 
 /** @type {Set<string>} */
 const VALID_MAP_KEYS = new Set([
@@ -125,95 +115,72 @@ const VALID_MAP_KEYS = new Set([
   'string',
 ])
 
-/**
- * Wire type corresponding to a scalar/message type ID.
- *
- * @param {number} typeId
- * @returns {WireTypeValue}
- */
-function wireTypeFor(typeId) {
-  switch (typeId) {
-    case T_DOUBLE:
-    case T_FIXED64:
-    case T_SFIXED64:
-      return WireType.Fixed64
-    case T_FLOAT:
-    case T_FIXED32:
-    case T_SFIXED32:
-      return WireType.Fixed32
-    case T_STRING:
-    case T_BYTES:
-    case T_MESSAGE:
-    case T_MAP:
-      return WireType.Bytes
-    default:
-      return WireType.Varint
-  }
-}
+// Wire type indexed by T_* typeId.
+/** @type {readonly WireTypeValue[]} */
+const WIRE_TYPES = [
+  WireType.Fixed64, // double
+  WireType.Fixed32, // float
+  WireType.Varint, // int32
+  WireType.Varint, // int64
+  WireType.Varint, // uint32
+  WireType.Varint, // uint64
+  WireType.Varint, // sint32
+  WireType.Varint, // sint64
+  WireType.Fixed32, // fixed32
+  WireType.Fixed64, // fixed64
+  WireType.Fixed32, // sfixed32
+  WireType.Fixed64, // sfixed64
+  WireType.Varint, // bool
+  WireType.Bytes, // string
+  WireType.Bytes, // bytes
+  WireType.Varint, // enum
+  WireType.Bytes, // message
+  WireType.Bytes, // map
+]
 
-/**
- * Whether a scalar type ID can be packed in wire type 2.
- *
- * @param {number} typeId
- * @returns {boolean}
- */
+// Re-entrancy-safe pooled scratch writer for `codec.encode()`.
+const SCRATCH_INITIAL_CAPACITY = 4096
+const SCRATCH_MAX_RETAIN_CAPACITY = 64 * 1024
+let scratchWriter = new ProtoWriter({
+  initialCapacity: SCRATCH_INITIAL_CAPACITY,
+})
+let scratchInUse = false
+
+const UNKNOWN_SKIP = 0
+const UNKNOWN_PRESERVE = 1
+const UNKNOWN_ERROR = 2
+
+/** @param {number} typeId */
 function isPackable(typeId) {
   return typeId !== T_STRING && typeId !== T_BYTES && typeId !== T_MESSAGE
 }
 
-/**
- * Default proto3 zero value for a scalar type ID.
- *
- * @param {number} typeId
- * @returns {unknown}
- */
+/** @param {number} typeId @returns {unknown} */
 function scalarZero(typeId) {
-  switch (typeId) {
-    case T_INT64:
-    case T_UINT64:
-    case T_SINT64:
-    case T_FIXED64:
-    case T_SFIXED64:
-      return 0n
-    case T_BOOL:
-      return false
-    case T_STRING:
-      return ''
-    case T_BYTES:
-      return EMPTY_BYTES
-    default:
-      return 0
+  if (
+    typeId === T_INT64 ||
+    typeId === T_UINT64 ||
+    typeId === T_SINT64 ||
+    typeId === T_FIXED64 ||
+    typeId === T_SFIXED64
+  ) {
+    return 0n
   }
+  if (typeId === T_BOOL) return false
+  if (typeId === T_STRING) return ''
+  if (typeId === T_BYTES) return EMPTY_BYTES
+  return 0
 }
 
-/**
- * Whether a scalar value is the proto3 implicit-presence default (and should be
- * omitted on wire). Preserves `-0` for `float`/`double` per Protobuf spec.
- *
- * @param {number} typeId
- * @param {unknown} value
- * @returns {boolean}
- */
+/** @param {number} typeId @param {unknown} value @returns {boolean} */
 function isDefaultScalar(typeId, value) {
-  switch (typeId) {
-    case T_DOUBLE:
-    case T_FLOAT:
-      return value === 0 && !Object.is(value, -0)
-    case T_INT64:
-    case T_UINT64:
-    case T_SINT64:
-    case T_FIXED64:
-    case T_SFIXED64:
-      return value === 0n
-    case T_BOOL:
-      return value === false
-    case T_STRING:
-      return value === ''
-    case T_BYTES:
-      return value instanceof Uint8Array && value.length === 0
-    default:
-      return value === 0
+  if (typeId === T_DOUBLE || typeId === T_FLOAT) {
+    return value === 0 && !Object.is(value, -0)
   }
+  if (typeId === T_BYTES) {
+    return value instanceof Uint8Array && value.length === 0
+  }
+  return value === scalarZero(typeId)
 }
 
 /**
@@ -249,38 +216,23 @@ function parseMapKey(keyTypeId, strKey) {
   if (keyTypeId === T_BOOL) {
     if (strKey === 'true') return true
     if (strKey === 'false') return false
-    throw new ProtobufError(
-      'invalid-value',
-      'Boolean map key must be "true" or "false"'
-    )
+    fail('invalid-value', 'Boolean map key must be "true" or "false"')
   }
-  if (
-    keyTypeId === T_INT64 ||
-    keyTypeId === T_UINT64 ||
-    keyTypeId === T_SINT64 ||
-    keyTypeId === T_FIXED64 ||
-    keyTypeId === T_SFIXED64
-  ) {
+  if (scalarZero(keyTypeId) === 0n) {
     try {
       return BigInt(strKey)
     } catch {
-      throw new ProtobufError('invalid-value', 'Invalid 64-bit integer map key')
+      fail('invalid-value', 'Invalid 64-bit integer map key')
     }
   }
   const n = Number(strKey)
   if (!Number.isInteger(n)) {
-    throw new ProtobufError('invalid-value', 'Invalid 32-bit integer map key')
+    fail('invalid-value', 'Invalid 32-bit integer map key')
   }
   return n
 }
 
-/**
- * Read a single scalar value of `typeId` from `reader`.
- *
- * @param {ProtoReader} reader
- * @param {number} typeId
- * @returns {unknown}
- */
+/** @param {ProtoReader} reader @param {number} typeId @returns {unknown} */
 function readScalar(reader, typeId) {
   switch (typeId) {
     case T_DOUBLE:
@@ -315,17 +267,11 @@ function readScalar(reader, typeId) {
     case T_BYTES:
       return reader.bytes()
     default:
-      throw new ProtobufError('invalid-schema', 'Unknown scalar field type')
+      fail('invalid-schema', 'Unknown scalar field type')
   }
 }
 
-/**
- * Write a single scalar value of `typeId` to `writer`.
- *
- * @param {ProtoWriter} writer
- * @param {number} typeId
- * @param {unknown} value
- */
+/** @param {ProtoWriter} writer @param {number} typeId @param {unknown} value */
 function writeScalar(writer, typeId, value) {
   switch (typeId) {
     case T_DOUBLE:
@@ -375,136 +321,65 @@ function writeScalar(writer, typeId, value) {
       writer.bytes(/** @type {Uint8Array} */ (value))
       return
     default:
-      throw new ProtobufError('invalid-schema', 'Unknown scalar field type')
+      fail('invalid-schema', 'Unknown scalar field type')
   }
 }
 
-/**
- * Read a packed repeated scalar field of `typeId` into `out`.
- *
- * @param {ProtoReader} reader
- * @param {number} typeId
- * @param {unknown[]} out
- */
+// Packed ProtoReader / ProtoWriter method names indexed by T_* typeId.
+const PACKED_METHODS = [
+  'packedDouble',
+  'packedFloat',
+  'packedInt32',
+  'packedInt64',
+  'packedUint32',
+  'packedUint64',
+  'packedSint32',
+  'packedSint64',
+  'packedFixed32',
+  'packedFixed64',
+  'packedSfixed32',
+  'packedSfixed64',
+  'packedBool',
+  '',
+  '',
+  'packedInt32',
+]
+
+/** @param {ProtoReader} reader @param {number} typeId @param {unknown[]} out */
 function readPackedScalar(reader, typeId, out) {
-  switch (typeId) {
-    case T_DOUBLE:
-      reader.packedDouble(/** @type {number[]} */ (out))
-      return
-    case T_FLOAT:
-      reader.packedFloat(/** @type {number[]} */ (out))
-      return
-    case T_INT32:
-    case T_ENUM:
-      reader.packedInt32(/** @type {number[]} */ (out))
-      return
-    case T_INT64:
-      reader.packedInt64(/** @type {bigint[]} */ (out))
-      return
-    case T_UINT32:
-      reader.packedUint32(/** @type {number[]} */ (out))
-      return
-    case T_UINT64:
-      reader.packedUint64(/** @type {bigint[]} */ (out))
-      return
-    case T_SINT32:
-      reader.packedSint32(/** @type {number[]} */ (out))
-      return
-    case T_SINT64:
-      reader.packedSint64(/** @type {bigint[]} */ (out))
-      return
-    case T_FIXED32:
-      reader.packedFixed32(/** @type {number[]} */ (out))
-      return
-    case T_FIXED64:
-      reader.packedFixed64(/** @type {bigint[]} */ (out))
-      return
-    case T_SFIXED32:
-      reader.packedSfixed32(/** @type {number[]} */ (out))
-      return
-    case T_SFIXED64:
-      reader.packedSfixed64(/** @type {bigint[]} */ (out))
-      return
-    case T_BOOL:
-      reader.packedBool(/** @type {boolean[]} */ (out))
-      return
-    default:
-      throw new ProtobufError(
-        'invalid-wire-type',
-        'Field type cannot be packed',
-        reader.pos
-      )
+  const method = PACKED_METHODS[typeId]
+  if (!method) {
+    fail('invalid-wire-type', 'Field type cannot be packed', reader.pos)
   }
+  const r = /** @type {any} */ (reader)
+  r[method](out)
 }
 
-/**
- * Write a packed repeated scalar field of `typeId` to `writer`.
- *
- * @param {ProtoWriter} writer
- * @param {number} typeId
- * @param {readonly unknown[]} values
- */
+/** @param {ProtoWriter} writer @param {number} typeId @param {readonly unknown[]} values */
 function writePackedScalar(writer, typeId, values) {
-  switch (typeId) {
-    case T_DOUBLE:
-      writer.packedDouble(/** @type {readonly number[]} */ (values))
-      return
-    case T_FLOAT:
-      writer.packedFloat(/** @type {readonly number[]} */ (values))
-      return
-    case T_INT32:
-    case T_ENUM:
-      writer.packedInt32(/** @type {readonly number[]} */ (values))
-      return
-    case T_INT64:
-      writer.packedInt64(/** @type {readonly bigint[]} */ (values))
-      return
-    case T_UINT32:
-      writer.packedUint32(/** @type {readonly number[]} */ (values))
-      return
-    case T_UINT64:
-      writer.packedUint64(/** @type {readonly bigint[]} */ (values))
-      return
-    case T_SINT32:
-      writer.packedSint32(/** @type {readonly number[]} */ (values))
-      return
-    case T_SINT64:
-      writer.packedSint64(/** @type {readonly bigint[]} */ (values))
-      return
-    case T_FIXED32:
-      writer.packedFixed32(/** @type {readonly number[]} */ (values))
-      return
-    case T_FIXED64:
-      writer.packedFixed64(/** @type {readonly bigint[]} */ (values))
-      return
-    case T_SFIXED32:
-      writer.packedSfixed32(/** @type {readonly number[]} */ (values))
-      return
-    case T_SFIXED64:
-      writer.packedSfixed64(/** @type {readonly bigint[]} */ (values))
-      return
-    case T_BOOL:
-      writer.packedBool(/** @type {readonly boolean[]} */ (values))
-      return
-    default:
-      throw new ProtobufError('invalid-schema', 'Field type cannot be packed')
+  const method = PACKED_METHODS[typeId]
+  if (!method) {
+    fail('invalid-schema', 'Field type cannot be packed')
   }
+  const w = /** @type {any} */ (writer)
+  w[method](values)
 }
 
 /**
  * @typedef {object} CompiledField
- * @property {string} prop - Property name on JS message object (for oneof members, this is the oneof case name).
- * @property {string | undefined} oneofProp - Parent property name when this field belongs to a `oneof`.
- * @property {number} no - Protobuf field number (`1..536870911`).
- * @property {string} typeName - Original type string.
- * @property {number} typeId - Numeric type ID (`T_*`).
- * @property {WireTypeValue} wireType - Expected singular wire type.
- * @property {number} encodedTag - Precomputed `(no << 3) | wireType`.
- * @property {number} packedTag - Precomputed `(no << 3) | WireType.Bytes`.
+ * @property {string} prop
+ * @property {boolean} checkOwn
+ * @property {string | undefined} oneofProp
+ * @property {number} no
+ * @property {string} typeName
+ * @property {number} typeId
+ * @property {WireTypeValue} wireType
+ * @property {number} encodedTag
+ * @property {number} packedTag
  * @property {boolean} repeated
  * @property {boolean} packed
- * @property {boolean} optional - Explicit presence (proto3 `optional` or proto2 field).
- * @property {boolean} required - Proto2 `required` field.
+ * @property {boolean} optional
+ * @property {boolean} required
  * @property {boolean} hasCustomDefault
  * @property {unknown} defaultValue
  * @property {MessageRef | undefined} msgRef
@@ -521,6 +396,7 @@ function writePackedScalar(writer, typeId, values) {
 /**
  * @typedef {object} CompiledOneofGroup
  * @property {string} prop
+ * @property {boolean} checkOwn
  * @property {Record<string, CompiledField>} members
  */
 
@@ -533,6 +409,15 @@ function writePackedScalar(writer, typeId, values) {
  */
 
 /**
+ * @typedef {MessageCodec<any, any, any> & {
+ *   _decodeInto(reader: ProtoReader, target: Record<string, unknown> | undefined, ctx: DecodeContext): Record<string, unknown>
+ *   _encodeInto(value: Record<string, unknown>, writer: ProtoWriter, depth: number, maxDepth: number, preserveUnknown: boolean): void
+ *   _makeDefaults(useMaps: boolean): Record<string, unknown>
+ *   _trackRequired(obj: Record<string, unknown>, ctx: DecodeContext): void
+ * }} InternalCodec
+ */
+
+/**
  * Validate all deferred proto2 `required` field trackers after the outer
  * message (and any merged submessages) have completed.
  *
@@ -542,14 +427,12 @@ function writePackedScalar(writer, typeId, values) {
 function finalizeRequiredChecks(ctx, pos) {
   const tracker = ctx.requiredTracker
   if (tracker === null) return
-  for (const entry of tracker.values()) {
-    const { seen, required } = entry
+  for (const { seen, required } of tracker.values()) {
     for (let i = 0; i < required.length; i++) {
-      const rf = required[i]
-      if (!seen.has(rf.no)) {
-        throw new ProtobufError(
+      if (!seen.has(required[i].no)) {
+        fail(
           'invalid-value',
-          `Missing required protobuf field ${rf.no}`,
+          `Missing required protobuf field ${required[i].no}`,
           pos
         )
       }
@@ -586,15 +469,6 @@ function dropTrackedRequired(root, ctx) {
 }
 
 /**
- * @typedef {MessageCodec<any, any, any> & {
- *   _decodeInto(reader: ProtoReader, target: Record<string, unknown> | undefined, ctx: DecodeContext): Record<string, unknown>
- *   _encodeInto(value: Record<string, unknown>, writer: ProtoWriter, depth: number, maxDepth: number, preserveUnknown: boolean): void
- *   _makeDefaults(useMaps: boolean): Record<string, unknown>
- *   _trackRequired(obj: Record<string, unknown>, ctx: DecodeContext): void
- * }} InternalCodec
- */
-
-/**
  * Resolve a lazy message codec reference once and cache it on the compiled field.
  *
  * @param {CompiledField} cf
@@ -608,42 +482,150 @@ function resolveMsgCodec(cf) {
     !resolved ||
     typeof (/** @type {InternalCodec} */ (resolved)._decodeInto) !== 'function'
   ) {
-    throw new ProtobufError(
-      'invalid-schema',
-      `Invalid nested message reference on field ${cf.no}`
-    )
+    fail('invalid-schema', `Invalid nested message reference on field ${cf.no}`)
   }
   cf.msgCodec = /** @type {InternalCodec} */ (resolved)
   return cf.msgCodec
 }
 
 /**
- * Validate a field number is in `1..MAX_FIELD_NUMBER`.
+ * Write a length-delimited submessage into `writer`.
  *
- * @param {number} no
+ * @param {ProtoWriter} writer
+ * @param {number} encodedTag
+ * @param {InternalCodec} subCodec
+ * @param {unknown} val
+ * @param {number} depth
+ * @param {number} maxDepth
+ * @param {boolean} preserveUnknown
  */
+function encodeSubmessage(
+  writer,
+  encodedTag,
+  subCodec,
+  val,
+  depth,
+  maxDepth,
+  preserveUnknown
+) {
+  writer.rawTag(encodedTag)
+  const lenPos = writer.beginBytes()
+  subCodec._encodeInto(
+    /** @type {Record<string, unknown>} */ (val),
+    writer,
+    depth,
+    maxDepth,
+    preserveUnknown
+  )
+  writer.endBytes(lenPos)
+}
+
+/**
+ * Write a single `map<K, V>` entry submessage into `writer`.
+ *
+ * @param {ProtoWriter} writer
+ * @param {CompiledField} cf
+ * @param {InternalCodec | null} subCodec
+ * @param {unknown} mk
+ * @param {unknown} mv
+ * @param {number} depth
+ * @param {number} maxDepth
+ * @param {boolean} preserveUnknown
+ */
+function encodeMapEntry(
+  writer,
+  cf,
+  subCodec,
+  mk,
+  mv,
+  depth,
+  maxDepth,
+  preserveUnknown
+) {
+  writer.rawTag(cf.encodedTag)
+  const lenPos = writer.beginBytes()
+  if (!isDefaultScalar(cf.mapKeyTypeId, mk)) {
+    writer.rawTag(cf.mapKeyTag)
+    writeScalar(writer, cf.mapKeyTypeId, mk)
+  }
+  if (subCodec !== null) {
+    if (mv !== undefined && mv !== null) {
+      encodeSubmessage(
+        writer,
+        cf.mapValTag,
+        subCodec,
+        mv,
+        depth + 2,
+        maxDepth,
+        preserveUnknown
+      )
+    }
+  } else if (!isDefaultScalar(cf.mapValTypeId, mv)) {
+    writer.rawTag(cf.mapValTag)
+    writeScalar(writer, cf.mapValTypeId, mv)
+  }
+  writer.endBytes(lenPos)
+}
+
+/**
+ * Create a base `CompiledField` with shared defaults.
+ *
+ * @param {Partial<CompiledField> & { prop: string, no: number, typeName: string, typeId: number, wireType: WireTypeValue }} init
+ * @returns {CompiledField}
+ */
+function makeCompiledField(init) {
+  return {
+    checkOwn: init.prop in Object.prototype,
+    oneofProp: undefined,
+    encodedTag: encodeTag(init.no, init.wireType),
+    packedTag: encodeTag(init.no, WireType.Bytes),
+    repeated: false,
+    packed: false,
+    optional: false,
+    required: false,
+    hasCustomDefault: false,
+    defaultValue: undefined,
+    msgRef: undefined,
+    msgCodec: null,
+    mapKeyTypeId: 0,
+    mapKeyWireType: WireType.Varint,
+    mapKeyTag: 0,
+    mapValTypeId: 0,
+    mapValWireType: WireType.Varint,
+    mapValTag: 0,
+    mapUseMap: false,
+    ...init,
+  }
+}
+
+/** @param {number} no */
 function assertFieldNo(no) {
   if (!Number.isInteger(no) || no < 1 || no > MAX_FIELD_NUMBER) {
-    throw new ProtobufError(
+    fail(
       'invalid-schema',
       `Field number must be an integer between 1 and ${MAX_FIELD_NUMBER}`
     )
   }
 }
 
-// Re-entrancy-safe pooled scratch writer for `codec.encode()`.
-// Buffers grown beyond 64 KiB are discarded after use so large one-off encodes
-// do not pin memory in constrained runtimes such as Workers.
-const SCRATCH_INITIAL_CAPACITY = 4096
-const SCRATCH_MAX_RETAIN_CAPACITY = 64 * 1024
-let scratchWriter = new ProtoWriter({
-  initialCapacity: SCRATCH_INITIAL_CAPACITY,
-})
-let scratchInUse = false
-
-const UNKNOWN_SKIP = 0
-const UNKNOWN_PRESERVE = 1
-const UNKNOWN_ERROR = 2
+/**
+ * @param {MessageDecodeFromOptions | undefined} opts
+ * @returns {DecodeContext}
+ */
+function makeDecodeContext(opts) {
+  const mode = opts?.unknownFields
+  return {
+    unknownMode:
+      mode === 'preserve'
+        ? UNKNOWN_PRESERVE
+        : mode === 'error'
+          ? UNKNOWN_ERROR
+          : UNKNOWN_SKIP,
+    useMaps: opts?.useMaps ?? false,
+    mapCounts: null,
+    requiredTracker: null,
+  }
+}
 
 /**
  * Define a zero-codegen, strongly typed Protocol Buffers message codec.
@@ -659,10 +641,7 @@ const UNKNOWN_ERROR = 2
  */
 export function defineMessage(fieldsDef, options) {
   if (!fieldsDef || typeof fieldsDef !== 'object') {
-    throw new ProtobufError(
-      'invalid-schema',
-      'Message schema fields definition must be an object'
-    )
+    fail('invalid-schema', 'Message schema fields definition must be an object')
   }
   const syntax = options?.syntax ?? /** @type {TSyntax} */ ('proto3')
   const isProto2 = syntax === 'proto2'
@@ -683,18 +662,11 @@ export function defineMessage(fieldsDef, options) {
   /** @type {Set<number>} */
   const seenNos = new Set()
 
-  /**
-   * Register a compiled field into lookup tables.
-   *
-   * @param {CompiledField} cf
-   */
+  /** @param {CompiledField} cf */
   function registerFieldNo(cf) {
     assertFieldNo(cf.no)
     if (seenNos.has(cf.no)) {
-      throw new ProtobufError(
-        'invalid-schema',
-        `Duplicate field number ${cf.no}`
-      )
+      fail('invalid-schema', `Duplicate field number ${cf.no}`)
     }
     seenNos.add(cf.no)
     allFields.push(cf)
@@ -704,14 +676,10 @@ export function defineMessage(fieldsDef, options) {
       if (sparseByNo === null) sparseByNo = new Map()
       sparseByNo.set(cf.no, cf)
     }
-    if (cf.required) {
-      requiredFields.push(cf)
-    }
+    if (cf.required) requiredFields.push(cf)
   }
 
   /**
-   * Compile a single non-oneof field descriptor.
-   *
    * @param {string} prop
    * @param {FieldDescriptor} raw
    * @param {string | undefined} oneofProp
@@ -719,10 +687,7 @@ export function defineMessage(fieldsDef, options) {
    */
   function compileSingle(prop, raw, oneofProp) {
     if (raw.kind === 'oneof') {
-      throw new ProtobufError(
-        'invalid-schema',
-        'Nested oneof is not allowed inside another oneof'
-      )
+      fail('invalid-schema', 'Nested oneof is not allowed inside another oneof')
     }
     const desc = /** @type {Record<string, unknown>} */ (
       /** @type {unknown} */ (raw)
@@ -732,62 +697,43 @@ export function defineMessage(fieldsDef, options) {
     const typeStr = /** @type {string} */ (desc.type)
     const repeated = desc.repeated === true
 
+    if (repeated && oneofProp !== undefined) {
+      fail('invalid-schema', 'Repeated fields are not allowed inside oneof')
+    }
+
     if (typeStr === 'map') {
       if (oneofProp !== undefined) {
-        throw new ProtobufError(
-          'invalid-schema',
-          'Map fields are not allowed inside oneof'
-        )
+        fail('invalid-schema', 'Map fields are not allowed inside oneof')
       }
       const keyStr = /** @type {string} */ (desc.key)
       if (!VALID_MAP_KEYS.has(keyStr)) {
-        throw new ProtobufError(
-          'invalid-schema',
-          `Invalid protobuf map key type: ${keyStr}`
-        )
+        fail('invalid-schema', `Invalid protobuf map key type: ${keyStr}`)
       }
       const keyTypeId = SCALAR_TYPE_IDS[keyStr]
       const valStr = /** @type {string} */ (desc.value)
-      let valTypeId
-      /** @type {MessageRef | undefined} */
-      let msgRef
-      if (valStr === 'message') {
-        valTypeId = T_MESSAGE
-        msgRef = /** @type {MessageRef} */ (desc.message)
-        if (!msgRef) {
-          throw new ProtobufError(
-            'invalid-schema',
-            `Map field ${no} with message value requires a message codec`
-          )
-        }
-      } else {
-        valTypeId = SCALAR_TYPE_IDS[valStr]
-        if (valTypeId === undefined) {
-          throw new ProtobufError(
-            'invalid-schema',
-            `Invalid protobuf map value type: ${valStr}`
-          )
-        }
+      const isMsgVal = valStr === 'message'
+      const valTypeId = isMsgVal ? T_MESSAGE : SCALAR_TYPE_IDS[valStr]
+      if (valTypeId === undefined) {
+        fail('invalid-schema', `Invalid protobuf map value type: ${valStr}`)
       }
-      const keyWt = wireTypeFor(keyTypeId)
-      const valWt = wireTypeFor(valTypeId)
-      return {
+      const msgRef = isMsgVal
+        ? /** @type {MessageRef | undefined} */ (desc.message)
+        : undefined
+      if (isMsgVal && !msgRef) {
+        fail(
+          'invalid-schema',
+          `Map field ${no} with message value requires a message codec`
+        )
+      }
+      const keyWt = WIRE_TYPES[keyTypeId]
+      const valWt = WIRE_TYPES[valTypeId]
+      return makeCompiledField({
         prop,
-        oneofProp: undefined,
         no,
         typeName: 'map',
         typeId: T_MAP,
         wireType: WireType.Bytes,
-        encodedTag: encodeTag(no, WireType.Bytes),
-        packedTag: encodeTag(no, WireType.Bytes),
-        repeated: false,
-        packed: false,
-        optional: false,
-        required: false,
-        hasCustomDefault: false,
-        defaultValue: undefined,
         msgRef,
-        msgCodec: null,
         mapKeyTypeId: keyTypeId,
         mapKeyWireType: keyWt,
         mapKeyTag: encodeTag(1, keyWt),
@@ -795,73 +741,40 @@ export function defineMessage(fieldsDef, options) {
         mapValWireType: valWt,
         mapValTag: encodeTag(2, valWt),
         mapUseMap: desc.useMap === true,
-      }
+      })
     }
 
     if (typeStr === 'message') {
       const msgRef = /** @type {MessageRef | undefined} */ (desc.message)
       if (!msgRef) {
-        throw new ProtobufError(
+        fail(
           'invalid-schema',
           `Message field ${no} requires a message codec reference`
         )
       }
-      if (repeated && oneofProp !== undefined) {
-        throw new ProtobufError(
-          'invalid-schema',
-          'Repeated fields are not allowed inside oneof'
-        )
-      }
-      const required =
-        !repeated && oneofProp === undefined && desc.required === true
-      return {
+      return makeCompiledField({
         prop,
         oneofProp,
         no,
         typeName: 'message',
         typeId: T_MESSAGE,
         wireType: WireType.Bytes,
-        encodedTag: encodeTag(no, WireType.Bytes),
-        packedTag: encodeTag(no, WireType.Bytes),
         repeated,
-        packed: false,
         optional: !repeated,
-        required,
-        hasCustomDefault: false,
-        defaultValue: undefined,
+        required:
+          !repeated && oneofProp === undefined && desc.required === true,
         msgRef,
-        msgCodec: null,
-        mapKeyTypeId: 0,
-        mapKeyWireType: WireType.Varint,
-        mapKeyTag: 0,
-        mapValTypeId: 0,
-        mapValWireType: WireType.Varint,
-        mapValTag: 0,
-        mapUseMap: false,
-      }
+      })
     }
 
     const typeId = SCALAR_TYPE_IDS[typeStr]
     if (typeId === undefined) {
-      throw new ProtobufError(
-        'invalid-schema',
-        `Unknown protobuf field type: ${typeStr}`
-      )
-    }
-
-    if (repeated && oneofProp !== undefined) {
-      throw new ProtobufError(
-        'invalid-schema',
-        'Repeated fields are not allowed inside oneof'
-      )
+      fail('invalid-schema', `Unknown protobuf field type: ${typeStr}`)
     }
 
     const packable = isPackable(typeId)
     if (repeated && desc.packed === true && !packable) {
-      throw new ProtobufError(
-        'invalid-schema',
-        `Field type "${typeStr}" cannot be packed`
-      )
+      fail('invalid-schema', `Field type "${typeStr}" cannot be packed`)
     }
     const packed = repeated
       ? desc.packed === undefined
@@ -873,62 +786,42 @@ export function defineMessage(fieldsDef, options) {
       Object.hasOwn(desc, 'default') && desc.default !== undefined
     const required =
       !repeated && oneofProp === undefined && desc.required === true
-    const explicitPresence =
-      oneofProp !== undefined ||
-      desc.optional === true ||
-      required ||
-      hasCustomDefault ||
-      (isProto2 && !repeated)
-
     const defaultValue = hasCustomDefault
       ? typeId === T_BYTES && desc.default instanceof Uint8Array
         ? desc.default.slice()
         : desc.default
       : scalarZero(typeId)
 
-    const wt = wireTypeFor(typeId)
-    return {
+    return makeCompiledField({
       prop,
       oneofProp,
       no,
       typeName: typeStr,
       typeId,
-      wireType: wt,
-      encodedTag: encodeTag(no, wt),
-      packedTag: encodeTag(no, WireType.Bytes),
+      wireType: WIRE_TYPES[typeId],
       repeated,
       packed,
-      optional: explicitPresence,
+      optional:
+        oneofProp !== undefined ||
+        desc.optional === true ||
+        required ||
+        hasCustomDefault ||
+        (isProto2 && !repeated),
       required,
       hasCustomDefault,
       defaultValue,
-      msgRef: undefined,
-      msgCodec: null,
-      mapKeyTypeId: 0,
-      mapKeyWireType: WireType.Varint,
-      mapKeyTag: 0,
-      mapValTypeId: 0,
-      mapValWireType: WireType.Varint,
-      mapValTag: 0,
-      mapUseMap: false,
-    }
+    })
   }
 
   for (const prop of Object.keys(fieldsDef)) {
     const raw = fieldsDef[prop]
     if (!raw || typeof raw !== 'object') {
-      throw new ProtobufError(
-        'invalid-schema',
-        `Invalid descriptor for field "${prop}"`
-      )
+      fail('invalid-schema', `Invalid descriptor for field "${prop}"`)
     }
     if (raw.kind === 'oneof') {
       const membersDef = raw.fields
       if (!membersDef || typeof membersDef !== 'object') {
-        throw new ProtobufError(
-          'invalid-schema',
-          `Oneof "${prop}" must define a fields object`
-        )
+        fail('invalid-schema', `Oneof "${prop}" must define a fields object`)
       }
       /** @type {Record<string, CompiledField>} */
       const compiledMembers = Object.create(null)
@@ -937,7 +830,11 @@ export function defineMessage(fieldsDef, options) {
         registerFieldNo(cf)
         compiledMembers[caseName] = cf
       }
-      oneofGroups.push({ prop, members: compiledMembers })
+      oneofGroups.push({
+        prop,
+        checkOwn: prop in Object.prototype,
+        members: compiledMembers,
+      })
     } else {
       const cf = compileSingle(prop, raw, undefined)
       registerFieldNo(cf)
@@ -945,65 +842,52 @@ export function defineMessage(fieldsDef, options) {
     }
   }
 
-  // Sort encodeFields by ascending field number for deterministic canonical wire order.
   encodeFields.sort((a, b) => a.no - b.no)
 
   const hasRequired = requiredFields.length > 0
   const hasOneofs = oneofGroups.length > 0
 
-  /**
-   * Build a fresh default message instance.
-   *
-   * @param {boolean} useMaps
-   * @returns {Record<string, unknown>}
-   */
+  /** @param {boolean} useMaps @returns {Record<string, unknown>} */
   function makeDefaults(useMaps) {
     /** @type {Record<string, unknown>} */
     const obj = {}
     for (let i = 0; i < encodeFields.length; i++) {
       const cf = encodeFields[i]
+      let val
       if (cf.repeated) {
-        setSafeProp(obj, cf.prop, [])
+        val = []
       } else if (cf.typeId === T_MAP) {
-        setSafeProp(obj, cf.prop, useMaps || cf.mapUseMap ? new Map() : {})
+        val = useMaps || cf.mapUseMap ? new Map() : {}
       } else if (cf.typeId === T_MESSAGE) {
-        setSafeProp(obj, cf.prop, undefined)
+        val = undefined
       } else if (cf.hasCustomDefault) {
-        const dv =
+        val =
           cf.typeId === T_BYTES && cf.defaultValue instanceof Uint8Array
             ? cf.defaultValue.slice()
             : cf.defaultValue
-        setSafeProp(obj, cf.prop, dv)
-      } else if (cf.optional) {
-        setSafeProp(obj, cf.prop, undefined)
       } else {
-        setSafeProp(obj, cf.prop, cf.defaultValue)
+        val = cf.optional ? undefined : cf.defaultValue
       }
+      if (cf.checkOwn) setSafeProp(obj, cf.prop, val)
+      else obj[cf.prop] = val
     }
     if (hasOneofs) {
       for (let i = 0; i < oneofGroups.length; i++) {
-        setSafeProp(obj, oneofGroups[i].prop, undefined)
+        const g = oneofGroups[i]
+        if (g.checkOwn) setSafeProp(obj, g.prop, undefined)
+        else obj[g.prop] = undefined
       }
     }
     return obj
   }
 
-  /**
-   * Look up a compiled field by number in O(1).
-   *
-   * @param {number} fieldNo
-   * @returns {CompiledField | undefined}
-   */
+  /** @param {number} fieldNo @returns {CompiledField | undefined} */
   function lookupField(fieldNo) {
-    if (fieldNo <= DENSE_TABLE_LIMIT) {
-      return denseByNo[fieldNo]
-    }
+    if (fieldNo <= DENSE_TABLE_LIMIT) return denseByNo[fieldNo]
     return sparseByNo === null ? undefined : sparseByNo.get(fieldNo)
   }
 
   /**
-   * Decode a single map entry submessage directly into `container`.
-   *
    * @param {ProtoReader} reader
    * @param {CompiledField} cf
    * @param {Record<string, unknown> | Map<unknown, unknown>} container
@@ -1023,7 +907,7 @@ export function defineMessage(fieldsDef, options) {
         const wt = t & 7
         if (fn === 1) {
           if (wt !== cf.mapKeyWireType) {
-            throw new ProtobufError(
+            fail(
               'invalid-wire-type',
               `Map key wire type mismatch on field ${cf.no}`,
               reader.pos
@@ -1032,7 +916,7 @@ export function defineMessage(fieldsDef, options) {
           key = readScalar(reader, cf.mapKeyTypeId)
         } else if (fn === 2) {
           if (wt !== cf.mapValWireType) {
-            throw new ProtobufError(
+            fail(
               'invalid-wire-type',
               `Map value wire type mismatch on field ${cf.no}`,
               reader.pos
@@ -1087,8 +971,6 @@ export function defineMessage(fieldsDef, options) {
   }
 
   /**
-   * Internal decode loop supporting zero-allocation submessage merging.
-   *
    * @param {ProtoReader} reader
    * @param {Record<string, unknown> | undefined} target
    * @param {DecodeContext} ctx
@@ -1129,11 +1011,7 @@ export function defineMessage(fieldsDef, options) {
 
       if (cf === undefined) {
         if (unknownMode === UNKNOWN_ERROR) {
-          throw new ProtobufError(
-            'unknown-field',
-            `Unknown protobuf field number ${fn}`,
-            tagPos
-          )
+          fail('unknown-field', `Unknown protobuf field number ${fn}`, tagPos)
         }
         if (unknownMode === UNKNOWN_PRESERVE) {
           const data = reader.skipRaw(wt, fn)
@@ -1157,23 +1035,20 @@ export function defineMessage(fieldsDef, options) {
         continue
       }
 
-      if (seenRequired !== null && cf.required) {
-        seenRequired.add(cf.no)
-      }
+      if (seenRequired !== null && cf.required) seenRequired.add(cf.no)
 
-      // Repeated fields (accept BOTH packed wire-type 2 and unpacked wire type).
       if (cf.repeated) {
         const arr = /** @type {unknown[]} */ (out[cf.prop])
         if (cf.typeId === T_MESSAGE) {
           if (wt !== WireType.Bytes) {
-            throw new ProtobufError(
+            fail(
               'invalid-wire-type',
               `Wire type mismatch on repeated message field ${fn}`,
               tagPos
             )
           }
           if (arr.length >= reader.maxRepeatedLength) {
-            throw new ProtobufError(
+            fail(
               'max-repeated',
               `Repeated field exceeds maximum length of ${reader.maxRepeatedLength}`,
               tagPos
@@ -1190,7 +1065,7 @@ export function defineMessage(fieldsDef, options) {
           readPackedScalar(reader, cf.typeId, arr)
         } else if (wt === cf.wireType) {
           if (arr.length >= reader.maxRepeatedLength) {
-            throw new ProtobufError(
+            fail(
               'max-repeated',
               `Repeated field exceeds maximum length of ${reader.maxRepeatedLength}`,
               tagPos
@@ -1198,7 +1073,7 @@ export function defineMessage(fieldsDef, options) {
           }
           arr.push(readScalar(reader, cf.typeId))
         } else {
-          throw new ProtobufError(
+          fail(
             'invalid-wire-type',
             `Wire type mismatch on repeated field ${fn}`,
             tagPos
@@ -1207,16 +1082,14 @@ export function defineMessage(fieldsDef, options) {
         continue
       }
 
-      // Map fields (counts persist across submessage merges via ctx.mapCounts)
       if (cf.typeId === T_MAP) {
         if (wt !== WireType.Bytes) {
-          throw new ProtobufError(
+          fail(
             'invalid-wire-type',
             `Wire type mismatch on map field ${fn}`,
             tagPos
           )
         }
-        const isJsMap = useMaps || cf.mapUseMap
         const container =
           /** @type {Record<string, unknown> | Map<unknown, unknown>} */ (
             out[cf.prop]
@@ -1224,27 +1097,25 @@ export function defineMessage(fieldsDef, options) {
         if (ctx.mapCounts === null) ctx.mapCounts = new Map()
         const c = (ctx.mapCounts.get(container) ?? 0) + 1
         if (c > reader.maxRepeatedLength) {
-          throw new ProtobufError(
+          fail(
             'max-repeated',
             `Map field exceeds maximum entry limit of ${reader.maxRepeatedLength}`,
             tagPos
           )
         }
         ctx.mapCounts.set(container, c)
-        decodeMapEntry(reader, cf, container, isJsMap, ctx)
+        decodeMapEntry(reader, cf, container, useMaps || cf.mapUseMap, ctx)
         continue
       }
 
-      // Wire type check for singular scalar / message / oneof member
       if (wt !== cf.wireType) {
-        throw new ProtobufError(
+        fail(
           'invalid-wire-type',
           `Wire type mismatch on field ${fn}: expected ${cf.wireType}, got ${wt}`,
           tagPos
         )
       }
 
-      // Oneof member
       if (cf.oneofProp !== undefined) {
         const prev = Object.hasOwn(out, cf.oneofProp)
           ? /** @type {{ case: string, value: unknown } | undefined} */ (
@@ -1258,6 +1129,7 @@ export function defineMessage(fieldsDef, options) {
         ) {
           dropTrackedRequired(prev.value, ctx)
         }
+        let oneofVal
         if (cf.typeId === T_MESSAGE) {
           const existing =
             prev !== undefined && prev.case === cf.prop
@@ -1265,23 +1137,18 @@ export function defineMessage(fieldsDef, options) {
               : undefined
           const subCodec = resolveMsgCodec(cf)
           const savedEnd = reader.beginSubmessage()
-          let decoded
           try {
-            decoded = subCodec._decodeInto(reader, existing, ctx)
+            oneofVal = subCodec._decodeInto(reader, existing, ctx)
           } finally {
             reader.endSubmessage(savedEnd)
           }
-          setSafeProp(out, cf.oneofProp, { case: cf.prop, value: decoded })
         } else {
-          setSafeProp(out, cf.oneofProp, {
-            case: cf.prop,
-            value: readScalar(reader, cf.typeId),
-          })
+          oneofVal = readScalar(reader, cf.typeId)
         }
+        setSafeProp(out, cf.oneofProp, { case: cf.prop, value: oneofVal })
         continue
       }
 
-      // Singular nested message (merges if repeated on wire per Protobuf spec)
       if (cf.typeId === T_MESSAGE) {
         const subCodec = resolveMsgCodec(cf)
         const existing = Object.hasOwn(out, cf.prop)
@@ -1289,23 +1156,24 @@ export function defineMessage(fieldsDef, options) {
           : undefined
         const savedEnd = reader.beginSubmessage()
         try {
-          setSafeProp(out, cf.prop, subCodec._decodeInto(reader, existing, ctx))
+          const decoded = subCodec._decodeInto(reader, existing, ctx)
+          if (cf.checkOwn) setSafeProp(out, cf.prop, decoded)
+          else out[cf.prop] = decoded
         } finally {
           reader.endSubmessage(savedEnd)
         }
         continue
       }
 
-      // Singular scalar
-      setSafeProp(out, cf.prop, readScalar(reader, cf.typeId))
+      const scalarVal = readScalar(reader, cf.typeId)
+      if (cf.checkOwn) setSafeProp(out, cf.prop, scalarVal)
+      else out[cf.prop] = scalarVal
     }
 
     return out
   }
 
   /**
-   * Internal encode loop writing directly into `writer` with bounded depth.
-   *
    * @param {Record<string, unknown>} value
    * @param {ProtoWriter} writer
    * @param {number} depth
@@ -1314,14 +1182,14 @@ export function defineMessage(fieldsDef, options) {
    */
   function _encodeInto(value, writer, depth, maxDepth, preserveUnknown) {
     if (depth > maxDepth) {
-      throw new ProtobufError(
+      fail(
         'max-depth',
         `Message encoding exceeds maximum depth of ${maxDepth}`,
         writer.length
       )
     }
     if (!value || typeof value !== 'object') {
-      throw new ProtobufError(
+      fail(
         'invalid-value',
         'Message value to encode must be an object',
         writer.length
@@ -1330,11 +1198,14 @@ export function defineMessage(fieldsDef, options) {
 
     for (let i = 0; i < encodeFields.length; i++) {
       const cf = encodeFields[i]
-      const v = Object.hasOwn(value, cf.prop) ? value[cf.prop] : undefined
+      const v =
+        cf.checkOwn && !Object.hasOwn(value, cf.prop)
+          ? undefined
+          : value[cf.prop]
 
       if (v === undefined || v === null) {
         if (cf.required) {
-          throw new ProtobufError(
+          fail(
             'invalid-value',
             `Missing required protobuf field ${cf.no}`,
             writer.length
@@ -1344,37 +1215,35 @@ export function defineMessage(fieldsDef, options) {
       }
 
       if (cf.repeated) {
-        const arr = /** @type {readonly unknown[]} */ (v)
-        if (!Array.isArray(arr)) {
-          throw new ProtobufError(
+        if (!Array.isArray(v)) {
+          fail(
             'invalid-value',
             `Repeated field ${cf.no} must be an array`,
             writer.length
           )
         }
-        const len = arr.length
+        const len = v.length
         if (len === 0) continue
         if (cf.typeId === T_MESSAGE) {
           const subCodec = resolveMsgCodec(cf)
           for (let j = 0; j < len; j++) {
-            writer.rawTag(cf.encodedTag)
-            const lenPos = writer.beginBytes()
-            subCodec._encodeInto(
-              /** @type {Record<string, unknown>} */ (arr[j]),
+            encodeSubmessage(
               writer,
+              cf.encodedTag,
+              subCodec,
+              v[j],
               depth + 1,
               maxDepth,
               preserveUnknown
             )
-            writer.endBytes(lenPos)
           }
         } else if (cf.packed) {
           writer.rawTag(cf.packedTag)
-          writePackedScalar(writer, cf.typeId, arr)
+          writePackedScalar(writer, cf.typeId, v)
         } else {
           for (let j = 0; j < len; j++) {
             writer.rawTag(cf.encodedTag)
-            writeScalar(writer, cf.typeId, arr[j])
+            writeScalar(writer, cf.typeId, v[j])
           }
         }
         continue
@@ -1385,43 +1254,29 @@ export function defineMessage(fieldsDef, options) {
           cf.mapValTypeId === T_MESSAGE ? resolveMsgCodec(cf) : null
         if (v instanceof Map) {
           if (v.size > 0 && depth >= maxDepth) {
-            throw new ProtobufError(
+            fail(
               'max-depth',
               `Message encoding exceeds maximum depth of ${maxDepth}`,
               writer.length
             )
           }
           for (const [mk, mv] of v.entries()) {
-            writer.rawTag(cf.encodedTag)
-            const lenPos = writer.beginBytes()
-            if (!isDefaultScalar(cf.mapKeyTypeId, mk)) {
-              writer.rawTag(cf.mapKeyTag)
-              writeScalar(writer, cf.mapKeyTypeId, mk)
-            }
-            if (subCodec !== null) {
-              if (mv !== undefined && mv !== null) {
-                writer.rawTag(cf.mapValTag)
-                const vPos = writer.beginBytes()
-                subCodec._encodeInto(
-                  /** @type {Record<string, unknown>} */ (mv),
-                  writer,
-                  depth + 2,
-                  maxDepth,
-                  preserveUnknown
-                )
-                writer.endBytes(vPos)
-              }
-            } else if (!isDefaultScalar(cf.mapValTypeId, mv)) {
-              writer.rawTag(cf.mapValTag)
-              writeScalar(writer, cf.mapValTypeId, mv)
-            }
-            writer.endBytes(lenPos)
+            encodeMapEntry(
+              writer,
+              cf,
+              subCodec,
+              mk,
+              mv,
+              depth,
+              maxDepth,
+              preserveUnknown
+            )
           }
         } else if (typeof v === 'object') {
           const rec = /** @type {Record<string, unknown>} */ (v)
           const keys = Object.keys(rec)
           if (keys.length > 0 && depth >= maxDepth) {
-            throw new ProtobufError(
+            fail(
               'max-depth',
               `Message encoding exceeds maximum depth of ${maxDepth}`,
               writer.length
@@ -1429,35 +1284,19 @@ export function defineMessage(fieldsDef, options) {
           }
           for (let j = 0; j < keys.length; j++) {
             const rawKey = keys[j]
-            const mv = rec[rawKey]
-            const mk = parseMapKey(cf.mapKeyTypeId, rawKey)
-            writer.rawTag(cf.encodedTag)
-            const lenPos = writer.beginBytes()
-            if (!isDefaultScalar(cf.mapKeyTypeId, mk)) {
-              writer.rawTag(cf.mapKeyTag)
-              writeScalar(writer, cf.mapKeyTypeId, mk)
-            }
-            if (subCodec !== null) {
-              if (mv !== undefined && mv !== null) {
-                writer.rawTag(cf.mapValTag)
-                const vPos = writer.beginBytes()
-                subCodec._encodeInto(
-                  /** @type {Record<string, unknown>} */ (mv),
-                  writer,
-                  depth + 2,
-                  maxDepth,
-                  preserveUnknown
-                )
-                writer.endBytes(vPos)
-              }
-            } else if (!isDefaultScalar(cf.mapValTypeId, mv)) {
-              writer.rawTag(cf.mapValTag)
-              writeScalar(writer, cf.mapValTypeId, mv)
-            }
-            writer.endBytes(lenPos)
+            encodeMapEntry(
+              writer,
+              cf,
+              subCodec,
+              parseMapKey(cf.mapKeyTypeId, rawKey),
+              rec[rawKey],
+              depth,
+              maxDepth,
+              preserveUnknown
+            )
           }
         } else {
-          throw new ProtobufError(
+          fail(
             'invalid-value',
             `Map field ${cf.no} must be a plain object or Map`,
             writer.length
@@ -1467,25 +1306,19 @@ export function defineMessage(fieldsDef, options) {
       }
 
       if (cf.typeId === T_MESSAGE) {
-        const subCodec = resolveMsgCodec(cf)
-        writer.rawTag(cf.encodedTag)
-        const lenPos = writer.beginBytes()
-        subCodec._encodeInto(
-          /** @type {Record<string, unknown>} */ (v),
+        encodeSubmessage(
           writer,
+          cf.encodedTag,
+          resolveMsgCodec(cf),
+          v,
           depth + 1,
           maxDepth,
           preserveUnknown
         )
-        writer.endBytes(lenPos)
         continue
       }
 
-      // Singular scalar: omit proto3 implicit-presence zero defaults; always
-      // write explicit-presence fields (`optional`, `required`, proto2).
-      if (!cf.optional && isDefaultScalar(cf.typeId, v)) {
-        continue
-      }
+      if (!cf.optional && isDefaultScalar(cf.typeId, v)) continue
       writer.rawTag(cf.encodedTag)
       writeScalar(writer, cf.typeId, v)
     }
@@ -1493,11 +1326,12 @@ export function defineMessage(fieldsDef, options) {
     if (hasOneofs) {
       for (let i = 0; i < oneofGroups.length; i++) {
         const group = oneofGroups[i]
-        const selected = Object.hasOwn(value, group.prop)
-          ? /** @type {{ case?: string, value?: unknown } | undefined} */ (
-              value[group.prop]
-            )
-          : undefined
+        const selected =
+          group.checkOwn && !Object.hasOwn(value, group.prop)
+            ? undefined
+            : /** @type {{ case?: string, value?: unknown } | undefined} */ (
+                value[group.prop]
+              )
         if (
           selected === undefined ||
           selected === null ||
@@ -1507,26 +1341,23 @@ export function defineMessage(fieldsDef, options) {
         }
         const cf = group.members[selected.case]
         if (cf === undefined) {
-          throw new ProtobufError(
+          fail(
             'invalid-value',
             `Unknown oneof case for "${group.prop}"`,
             writer.length
           )
         }
         if (cf.typeId === T_MESSAGE) {
-          const subCodec = resolveMsgCodec(cf)
-          writer.rawTag(cf.encodedTag)
-          const lenPos = writer.beginBytes()
-          subCodec._encodeInto(
-            /** @type {Record<string, unknown>} */ (selected.value),
+          encodeSubmessage(
             writer,
+            cf.encodedTag,
+            resolveMsgCodec(cf),
+            selected.value,
             depth + 1,
             maxDepth,
             preserveUnknown
           )
-          writer.endBytes(lenPos)
         } else {
-          // Oneof members always have explicit presence.
           writer.rawTag(cf.encodedTag)
           writeScalar(writer, cf.typeId, selected.value)
         }
@@ -1537,13 +1368,24 @@ export function defineMessage(fieldsDef, options) {
       const unknowns = /** @type {UnknownField[] | undefined} */ (
         /** @type {Record<PropertyKey, unknown>} */ (value)[UNKNOWN_FIELDS]
       )
-      if (unknowns !== undefined && unknowns.length > 0) {
+      if (unknowns !== undefined) {
         for (let i = 0; i < unknowns.length; i++) {
-          const u = unknowns[i]
-          writer.tag(u.no, u.wireType)
-          writer.rawBytes(u.data)
+          writer.tag(unknowns[i].no, unknowns[i].wireType)
+          writer.rawBytes(unknowns[i].data)
         }
       }
+    }
+  }
+
+  /** @param {Record<string, unknown>} obj @param {DecodeContext} ctx */
+  function _trackRequired(obj, ctx) {
+    if (!hasRequired) return
+    if (ctx.requiredTracker === null) ctx.requiredTracker = new Map()
+    if (!ctx.requiredTracker.has(obj)) {
+      ctx.requiredTracker.set(obj, {
+        seen: new Set(),
+        required: requiredFields,
+      })
     }
   }
 
@@ -1562,44 +1404,6 @@ export function defineMessage(fieldsDef, options) {
       })
     )
   )
-
-  /**
-   * @param {MessageDecodeFromOptions | undefined} opts
-   * @returns {DecodeContext}
-   */
-  function makeDecodeContext(opts) {
-    const mode = opts?.unknownFields
-    const unknownMode =
-      mode === 'preserve'
-        ? UNKNOWN_PRESERVE
-        : mode === 'error'
-          ? UNKNOWN_ERROR
-          : UNKNOWN_SKIP
-    return {
-      unknownMode,
-      useMaps: opts?.useMaps ?? false,
-      mapCounts: null,
-      requiredTracker: null,
-    }
-  }
-
-  /**
-   * Register `obj` in `ctx.requiredTracker` if this message schema defines any
-   * proto2 `required` fields.
-   *
-   * @param {Record<string, unknown>} obj
-   * @param {DecodeContext} ctx
-   */
-  function _trackRequired(obj, ctx) {
-    if (!hasRequired) return
-    if (ctx.requiredTracker === null) ctx.requiredTracker = new Map()
-    if (!ctx.requiredTracker.has(obj)) {
-      ctx.requiredTracker.set(obj, {
-        seen: new Set(),
-        required: requiredFields,
-      })
-    }
-  }
 
   /** @type {InternalCodec} */
   const codec = {
@@ -1652,23 +1456,17 @@ export function defineMessage(fieldsDef, options) {
     },
 
     encodeTo(value, writer, opts) {
-      const maxDepth = opts?.maxDepth ?? 64
-      const preserveUnknown = opts?.preserveUnknownFields ?? true
       _encodeInto(
         /** @type {Record<string, unknown>} */ (value),
         /** @type {ProtoWriter} */ (writer),
         0,
-        maxDepth,
-        preserveUnknown
+        opts?.maxDepth ?? 64,
+        opts?.preserveUnknownFields ?? true
       )
     },
 
     decode(bytes, opts) {
-      const reader = new ProtoReader(bytes, opts)
-      const ctx = makeDecodeContext(opts)
-      const out = _decodeInto(reader, undefined, ctx)
-      finalizeRequiredChecks(ctx, reader.pos)
-      return out
+      return codec.decodeFrom(new ProtoReader(bytes, opts), opts)
     },
 
     decodeFrom(reader, opts) {
@@ -1681,98 +1479,87 @@ export function defineMessage(fieldsDef, options) {
 
     create(partial) {
       const base = makeDefaults(false)
-      if (partial !== undefined && partial !== null) {
-        const src = /** @type {Record<string, unknown>} */ (partial)
-        for (let i = 0; i < encodeFields.length; i++) {
-          const cf = encodeFields[i]
-          if (!Object.hasOwn(src, cf.prop)) continue
-          const val = src[cf.prop]
-          if (val === undefined) continue
-          if (cf.typeId === T_MESSAGE) {
-            const subCodec = resolveMsgCodec(cf)
-            if (cf.repeated) {
-              const arr = /** @type {readonly unknown[]} */ (val)
-              setSafeProp(
-                base,
-                cf.prop,
-                arr.map((item) => subCodec.create(item))
+      if (partial === undefined || partial === null) return base
+      const src = /** @type {Record<string, unknown>} */ (partial)
+      for (let i = 0; i < encodeFields.length; i++) {
+        const cf = encodeFields[i]
+        if (!Object.hasOwn(src, cf.prop)) continue
+        const val = src[cf.prop]
+        if (val === undefined) continue
+        if (cf.typeId === T_MESSAGE) {
+          const subCodec = resolveMsgCodec(cf)
+          if (cf.repeated) {
+            setSafeProp(
+              base,
+              cf.prop,
+              /** @type {readonly unknown[]} */ (val).map((item) =>
+                subCodec.create(item)
               )
-            } else if (val !== null) {
-              setSafeProp(base, cf.prop, subCodec.create(val))
-            }
-          } else if (cf.typeId === T_MAP) {
-            const subCodec =
-              cf.mapValTypeId === T_MESSAGE ? resolveMsgCodec(cf) : null
-            if (cf.mapUseMap) {
-              const outMap = new Map()
-              if (val instanceof Map) {
-                for (const [mk, mv] of val.entries()) {
-                  outMap.set(mk, subCodec === null ? mv : subCodec.create(mv))
-                }
-              } else if (val !== null && typeof val === 'object') {
-                const rec = /** @type {Record<string, unknown>} */ (val)
-                for (const k of Object.keys(rec)) {
-                  const mk = parseMapKey(cf.mapKeyTypeId, k)
-                  const mv = rec[k]
-                  outMap.set(mk, subCodec === null ? mv : subCodec.create(mv))
-                }
-              }
-              setSafeProp(base, cf.prop, outMap)
-            } else {
-              /** @type {Record<string, unknown>} */
-              const outObj = {}
-              if (val instanceof Map) {
-                for (const [mk, mv] of val.entries()) {
-                  setSafeProp(
-                    outObj,
-                    String(mk),
-                    subCodec === null ? mv : subCodec.create(mv)
-                  )
-                }
-              } else if (val !== null && typeof val === 'object') {
-                const rec = /** @type {Record<string, unknown>} */ (val)
-                for (const k of Object.keys(rec)) {
-                  const mv = rec[k]
-                  setSafeProp(
-                    outObj,
-                    k,
-                    subCodec === null ? mv : subCodec.create(mv)
-                  )
-                }
-              }
-              setSafeProp(base, cf.prop, outObj)
-            }
-          } else {
-            setSafeProp(base, cf.prop, val)
+            )
+          } else if (val !== null) {
+            setSafeProp(base, cf.prop, subCodec.create(val))
           }
-        }
-        if (hasOneofs) {
-          for (let i = 0; i < oneofGroups.length; i++) {
-            const group = oneofGroups[i]
-            if (!Object.hasOwn(src, group.prop)) continue
-            const selected =
-              /** @type {{ case?: string, value?: unknown } | undefined} */ (
-                src[group.prop]
-              )
-            if (selected === undefined || selected === null) continue
-            const member =
-              selected.case === undefined
-                ? undefined
-                : group.members[selected.case]
-            if (
-              member !== undefined &&
-              member.typeId === T_MESSAGE &&
-              selected.value !== undefined &&
-              selected.value !== null
-            ) {
-              const subCodec = resolveMsgCodec(member)
-              setSafeProp(base, group.prop, {
-                case: selected.case,
-                value: subCodec.create(selected.value),
-              })
-            } else {
-              setSafeProp(base, group.prop, selected)
+        } else if (cf.typeId === T_MAP) {
+          const subCodec =
+            cf.mapValTypeId === T_MESSAGE ? resolveMsgCodec(cf) : null
+          const entries =
+            val instanceof Map
+              ? [...val.entries()]
+              : val !== null && typeof val === 'object'
+                ? Object.keys(/** @type {Record<string, unknown>} */ (val)).map(
+                    (k) => [
+                      cf.mapUseMap ? parseMapKey(cf.mapKeyTypeId, k) : k,
+                      /** @type {Record<string, unknown>} */ (val)[k],
+                    ]
+                  )
+                : []
+          if (cf.mapUseMap) {
+            const outMap = new Map()
+            for (const [mk, mv] of entries) {
+              outMap.set(mk, subCodec === null ? mv : subCodec.create(mv))
             }
+            setSafeProp(base, cf.prop, outMap)
+          } else {
+            /** @type {Record<string, unknown>} */
+            const outObj = {}
+            for (const [mk, mv] of entries) {
+              setSafeProp(
+                outObj,
+                String(mk),
+                subCodec === null ? mv : subCodec.create(mv)
+              )
+            }
+            setSafeProp(base, cf.prop, outObj)
+          }
+        } else {
+          setSafeProp(base, cf.prop, val)
+        }
+      }
+      if (hasOneofs) {
+        for (let i = 0; i < oneofGroups.length; i++) {
+          const group = oneofGroups[i]
+          if (!Object.hasOwn(src, group.prop)) continue
+          const selected =
+            /** @type {{ case?: string, value?: unknown } | undefined} */ (
+              src[group.prop]
+            )
+          if (selected === undefined || selected === null) continue
+          const member =
+            selected.case === undefined
+              ? undefined
+              : group.members[selected.case]
+          if (
+            member !== undefined &&
+            member.typeId === T_MESSAGE &&
+            selected.value !== undefined &&
+            selected.value !== null
+          ) {
+            setSafeProp(base, group.prop, {
+              case: selected.case,
+              value: resolveMsgCodec(member).create(selected.value),
+            })
+          } else {
+            setSafeProp(base, group.prop, selected)
           }
         }
       }
@@ -1819,247 +1606,97 @@ export function defineMessage(fieldsDef, options) {
  */
 export const message = defineMessage
 
-/**
- * Helper to create a typed scalar field descriptor.
- *
- * @template {ScalarTypeName} T
- * @template {boolean} [TOpt=false]
- * @template {boolean} [TReq=false]
- * @param {T} type
- * @param {number} no
- * @param {ScalarFieldOptions<T, TOpt, TReq>} [options]
- * @returns {ScalarFieldDescriptor<T, TOpt, TReq>}
- */
-function makeScalar(type, no, options) {
-  /** @type {Record<string, unknown>} */
-  const desc = { kind: 'scalar', no, type }
-  if (options?.optional !== undefined) desc.optional = options.optional
-  if (options?.required !== undefined) desc.required = options.required
-  if (options !== undefined && Object.hasOwn(options, 'default')) {
-    desc.default = options.default
-  }
-  return /** @type {ScalarFieldDescriptor<T, TOpt, TReq>} */ (
-    /** @type {unknown} */ (Object.freeze(desc))
-  )
-}
-
-/**
- * Concise, strongly-typed field builder helpers for {@link message} / {@link defineMessage}.
- */
-export const f = Object.freeze({
+/** @type {Record<string, unknown>} */
+const builders = {
   /**
-   * @template {boolean} [TOpt=false]
-   * @template {boolean} [TReq=false]
    * @param {number} no
-   * @param {ScalarFieldOptions<'double', TOpt, TReq>} [options]
-   */
-  double: (no, options) => makeScalar('double', no, options),
-  /**
-   * @template {boolean} [TOpt=false]
-   * @template {boolean} [TReq=false]
-   * @param {number} no
-   * @param {ScalarFieldOptions<'float', TOpt, TReq>} [options]
-   */
-  float: (no, options) => makeScalar('float', no, options),
-  /**
-   * @template {boolean} [TOpt=false]
-   * @template {boolean} [TReq=false]
-   * @param {number} no
-   * @param {ScalarFieldOptions<'int32', TOpt, TReq>} [options]
-   */
-  int32: (no, options) => makeScalar('int32', no, options),
-  /**
-   * @template {boolean} [TOpt=false]
-   * @template {boolean} [TReq=false]
-   * @param {number} no
-   * @param {ScalarFieldOptions<'int64', TOpt, TReq>} [options]
-   */
-  int64: (no, options) => makeScalar('int64', no, options),
-  /**
-   * @template {boolean} [TOpt=false]
-   * @template {boolean} [TReq=false]
-   * @param {number} no
-   * @param {ScalarFieldOptions<'uint32', TOpt, TReq>} [options]
-   */
-  uint32: (no, options) => makeScalar('uint32', no, options),
-  /**
-   * @template {boolean} [TOpt=false]
-   * @template {boolean} [TReq=false]
-   * @param {number} no
-   * @param {ScalarFieldOptions<'uint64', TOpt, TReq>} [options]
-   */
-  uint64: (no, options) => makeScalar('uint64', no, options),
-  /**
-   * @template {boolean} [TOpt=false]
-   * @template {boolean} [TReq=false]
-   * @param {number} no
-   * @param {ScalarFieldOptions<'sint32', TOpt, TReq>} [options]
-   */
-  sint32: (no, options) => makeScalar('sint32', no, options),
-  /**
-   * @template {boolean} [TOpt=false]
-   * @template {boolean} [TReq=false]
-   * @param {number} no
-   * @param {ScalarFieldOptions<'sint64', TOpt, TReq>} [options]
-   */
-  sint64: (no, options) => makeScalar('sint64', no, options),
-  /**
-   * @template {boolean} [TOpt=false]
-   * @template {boolean} [TReq=false]
-   * @param {number} no
-   * @param {ScalarFieldOptions<'fixed32', TOpt, TReq>} [options]
-   */
-  fixed32: (no, options) => makeScalar('fixed32', no, options),
-  /**
-   * @template {boolean} [TOpt=false]
-   * @template {boolean} [TReq=false]
-   * @param {number} no
-   * @param {ScalarFieldOptions<'fixed64', TOpt, TReq>} [options]
-   */
-  fixed64: (no, options) => makeScalar('fixed64', no, options),
-  /**
-   * @template {boolean} [TOpt=false]
-   * @template {boolean} [TReq=false]
-   * @param {number} no
-   * @param {ScalarFieldOptions<'sfixed32', TOpt, TReq>} [options]
-   */
-  sfixed32: (no, options) => makeScalar('sfixed32', no, options),
-  /**
-   * @template {boolean} [TOpt=false]
-   * @template {boolean} [TReq=false]
-   * @param {number} no
-   * @param {ScalarFieldOptions<'sfixed64', TOpt, TReq>} [options]
-   */
-  sfixed64: (no, options) => makeScalar('sfixed64', no, options),
-  /**
-   * @template {boolean} [TOpt=false]
-   * @template {boolean} [TReq=false]
-   * @param {number} no
-   * @param {ScalarFieldOptions<'bool', TOpt, TReq>} [options]
-   */
-  bool: (no, options) => makeScalar('bool', no, options),
-  /**
-   * @template {boolean} [TOpt=false]
-   * @template {boolean} [TReq=false]
-   * @param {number} no
-   * @param {ScalarFieldOptions<'string', TOpt, TReq>} [options]
-   */
-  string: (no, options) => makeScalar('string', no, options),
-  /**
-   * @template {boolean} [TOpt=false]
-   * @template {boolean} [TReq=false]
-   * @param {number} no
-   * @param {ScalarFieldOptions<'bytes', TOpt, TReq>} [options]
-   */
-  bytes: (no, options) => makeScalar('bytes', no, options),
-  /**
-   * @template {boolean} [TOpt=false]
-   * @template {boolean} [TReq=false]
-   * @param {number} no
-   * @param {ScalarFieldOptions<'enum', TOpt, TReq>} [options]
-   */
-  enum: (no, options) => makeScalar('enum', no, options),
-
-  /**
-   * Define a nested message field (accepts a `MessageCodec` or lazy thunk `() => Codec`).
-   *
-   * @template T
-   * @template [TIn=Partial<T>]
-   * @template {boolean} [TReq=false]
-   * @template [TWithMaps=T]
-   * @param {number} no
-   * @param {MessageRef<T, TIn, TWithMaps>} msgRef
-   * @param {MessageFieldOptions<TReq>} [options]
-   * @returns {MessageFieldDescriptor<T, TIn, TReq, TWithMaps>}
+   * @param {MessageRef<any, any, any>} msgRef
+   * @param {{ required?: boolean }} [options]
    */
   message(no, msgRef, options) {
     /** @type {Record<string, unknown>} */
     const desc = { kind: 'message', no, type: 'message', message: msgRef }
     if (options?.required !== undefined) desc.required = options.required
-    return /** @type {MessageFieldDescriptor<T, TIn, TReq, TWithMaps>} */ (
-      /** @type {unknown} */ (Object.freeze(desc))
-    )
+    return Object.freeze(desc)
   },
-
   /**
-   * Define a repeated scalar or repeated nested message field.
-   *
-   * @type {RepeatedFieldBuilder}
+   * @param {number} no
+   * @param {ScalarTypeName | MessageRef<any, any, any>} element
+   * @param {RepeatedFieldOptions} [options]
    */
-  repeated: /** @type {RepeatedFieldBuilder} */ (
-    /**
-     * @param {number} no
-     * @param {ScalarTypeName | MessageRef<any, any>} element
-     * @param {RepeatedFieldOptions} [options]
-     */
-    (no, element, options) => {
-      if (typeof element === 'string') {
-        /** @type {Record<string, unknown>} */
-        const desc = {
-          kind: 'repeated-scalar',
-          no,
-          type: element,
-          repeated: true,
-        }
-        if (options?.packed !== undefined) desc.packed = options.packed
-        return /** @type {any} */ (Object.freeze(desc))
-      }
-      return /** @type {any} */ (
-        Object.freeze({
-          kind: 'repeated-message',
-          no,
-          type: 'message',
-          message: element,
-          repeated: true,
-        })
-      )
-    }
-  ),
-
-  /**
-   * Define a `map<K, V>` field.
-   *
-   * @type {MapFieldBuilder}
-   */
-  map: /** @type {MapFieldBuilder} */ (
-    /**
-     * @param {number} no
-     * @param {MapKeyTypeName} key
-     * @param {ScalarTypeName | MessageRef<any, any>} value
-     * @param {MapFieldOptions<boolean>} [options]
-     */
-    (no, key, value, options) => {
-      if (typeof value === 'string') {
-        /** @type {Record<string, unknown>} */
-        const desc = { kind: 'map', no, type: 'map', key, value }
-        if (options?.useMap !== undefined) desc.useMap = options.useMap
-        return /** @type {any} */ (Object.freeze(desc))
-      }
+  repeated(no, element, options) {
+    if (typeof element === 'string') {
       /** @type {Record<string, unknown>} */
       const desc = {
-        kind: 'map',
+        kind: 'repeated-scalar',
         no,
-        type: 'map',
-        key,
-        value: 'message',
-        message: value,
+        type: element,
+        repeated: true,
       }
-      if (options?.useMap !== undefined) desc.useMap = options.useMap
-      return /** @type {any} */ (Object.freeze(desc))
+      if (options?.packed !== undefined) desc.packed = options.packed
+      return Object.freeze(desc)
     }
-  ),
-
+    return Object.freeze({
+      kind: 'repeated-message',
+      no,
+      type: 'message',
+      message: element,
+      repeated: true,
+    })
+  },
   /**
-   * Define a `oneof` discriminated union field group.
-   *
-   * @template {Record<string, OneofMemberDescriptor>} TFields
-   * @param {TFields} fields
-   * @returns {OneofFieldDescriptor<TFields>}
+   * @param {number} no
+   * @param {MapKeyTypeName} key
+   * @param {ScalarTypeName | MessageRef<any, any, any>} value
+   * @param {MapFieldOptions<boolean>} [options]
    */
+  map(no, key, value, options) {
+    /** @type {Record<string, unknown>} */
+    const desc =
+      typeof value === 'string'
+        ? { kind: 'map', no, type: 'map', key, value }
+        : {
+            kind: 'map',
+            no,
+            type: 'map',
+            key,
+            value: 'message',
+            message: value,
+          }
+    if (options?.useMap !== undefined) desc.useMap = options.useMap
+    return Object.freeze(desc)
+  },
+  /** @param {Record<string, unknown>} fields */
   oneof(fields) {
     return Object.freeze({ kind: 'oneof', fields })
   },
-})
+}
+
+for (const type of SCALAR_NAMES) {
+  /**
+   * @param {number} no
+   * @param {{ optional?: boolean, required?: boolean, default?: unknown }} [options]
+   */
+  builders[type] = (no, options) => {
+    /** @type {Record<string, unknown>} */
+    const desc = { kind: 'scalar', no, type }
+    if (options?.optional !== undefined) desc.optional = options.optional
+    if (options?.required !== undefined) desc.required = options.required
+    if (options !== undefined && Object.hasOwn(options, 'default')) {
+      desc.default = options.default
+    }
+    return Object.freeze(desc)
+  }
+}
+
+/**
+ * Concise, strongly-typed field builder helpers for {@link message} / {@link defineMessage}.
+ *
+ * @type {FieldBuilders}
+ */
+export const f = /** @type {FieldBuilders} */ (
+  /** @type {unknown} */ (Object.freeze(builders))
+)
 
 /** Alias for {@link f} field builders. */
 export const field = f

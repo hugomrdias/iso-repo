@@ -63,14 +63,15 @@ export function utf8Length(str) {
       bytes += 1
     } else if (c < 0x800) {
       bytes += 2
-    } else if (c >= 0xd800 && c <= 0xdbff && i + 1 < len) {
-      const next = str.charCodeAt(i + 1)
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        bytes += 4
-        i++
-      } else {
-        bytes += 3
-      }
+    } else if (
+      c >= 0xd800 &&
+      c <= 0xdbff &&
+      i + 1 < len &&
+      str.charCodeAt(i + 1) >= 0xdc00 &&
+      str.charCodeAt(i + 1) <= 0xdfff
+    ) {
+      bytes += 4
+      i++
     } else {
       bytes += 3
     }
@@ -87,12 +88,11 @@ export function utf8Length(str) {
  * @returns {number}
  */
 export function writeUtf8(target, offset, str) {
-  const res = textEncoder.encodeInto(str, target.subarray(offset))
-  return res.written
+  return textEncoder.encodeInto(str, target.subarray(offset)).written
 }
 
 /**
- * Fast unrolled single-allocation ASCII decoder for lengths `1..24`.
+ * Fast unrolled single-allocation ASCII decoder for lengths `1..16`.
  * Returns `null` if any byte has bit 7 set (`>= 0x80`).
  *
  * @param {Uint8Array} b
@@ -100,129 +100,76 @@ export function writeUtf8(target, offset, str) {
  * @param {number} len
  * @returns {string | null}
  */
-function decodeShortAscii(b, p, len) {
-  if (len <= 8) {
-    const c0 = b[p]
-    if (len === 1) return c0 & 0x80 ? null : fromCharCode(c0)
-    const c1 = b[p + 1]
-    if (len === 2) return (c0 | c1) & 0x80 ? null : fromCharCode(c0, c1)
-    const c2 = b[p + 2]
-    if (len === 3) {
-      return (c0 | c1 | c2) & 0x80 ? null : fromCharCode(c0, c1, c2)
-    }
-    const c3 = b[p + 3]
-    if (len === 4) {
-      return (c0 | c1 | c2 | c3) & 0x80 ? null : fromCharCode(c0, c1, c2, c3)
-    }
-    const c4 = b[p + 4]
-    if (len === 5) {
-      return (c0 | c1 | c2 | c3 | c4) & 0x80
-        ? null
-        : fromCharCode(c0, c1, c2, c3, c4)
-    }
-    const c5 = b[p + 5]
-    if (len === 6) {
-      return (c0 | c1 | c2 | c3 | c4 | c5) & 0x80
-        ? null
-        : fromCharCode(c0, c1, c2, c3, c4, c5)
-    }
-    const c6 = b[p + 6]
-    if (len === 7) {
-      return (c0 | c1 | c2 | c3 | c4 | c5 | c6) & 0x80
-        ? null
-        : fromCharCode(c0, c1, c2, c3, c4, c5, c6)
-    }
-    const c7 = b[p + 7]
-    return (c0 | c1 | c2 | c3 | c4 | c5 | c6 | c7) & 0x80
-      ? null
-      : fromCharCode(c0, c1, c2, c3, c4, c5, c6, c7)
+function decodeAscii16(b, p, len) {
+  const c0 = b[p]
+  if (len === 1) return c0 & 0x80 ? null : fromCharCode(c0)
+  const c1 = b[p + 1]
+  if (len === 2) return (c0 | c1) & 0x80 ? null : fromCharCode(c0, c1)
+  const c2 = b[p + 2]
+  if (len === 3) return (c0 | c1 | c2) & 0x80 ? null : fromCharCode(c0, c1, c2)
+  const c3 = b[p + 3]
+  if (len === 4) {
+    return (c0 | c1 | c2 | c3) & 0x80 ? null : fromCharCode(c0, c1, c2, c3)
   }
-
-  if (len <= 16) {
-    const c0 = b[p]
-    const c1 = b[p + 1]
-    const c2 = b[p + 2]
-    const c3 = b[p + 3]
-    const c4 = b[p + 4]
-    const c5 = b[p + 5]
-    const c6 = b[p + 6]
-    const c7 = b[p + 7]
-    let hi = c0 | c1 | c2 | c3 | c4 | c5 | c6 | c7
-    if (hi & 0x80) return null
-    const c8 = b[p + 8]
-    if (len === 9) {
-      return c8 & 0x80 ? null : fromCharCode(c0, c1, c2, c3, c4, c5, c6, c7, c8)
-    }
-    const c9 = b[p + 9]
-    if (len === 10) {
-      return (c8 | c9) & 0x80
-        ? null
-        : fromCharCode(c0, c1, c2, c3, c4, c5, c6, c7, c8, c9)
-    }
-    const c10 = b[p + 10]
-    if (len === 11) {
-      return (c8 | c9 | c10) & 0x80
-        ? null
-        : fromCharCode(c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10)
-    }
-    const c11 = b[p + 11]
-    if (len === 12) {
-      return (c8 | c9 | c10 | c11) & 0x80
-        ? null
-        : fromCharCode(c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11)
-    }
-    const c12 = b[p + 12]
-    if (len === 13) {
-      return (c8 | c9 | c10 | c11 | c12) & 0x80
-        ? null
-        : fromCharCode(c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12)
-    }
-    const c13 = b[p + 13]
-    if (len === 14) {
-      return (c8 | c9 | c10 | c11 | c12 | c13) & 0x80
-        ? null
-        : fromCharCode(
-            c0,
-            c1,
-            c2,
-            c3,
-            c4,
-            c5,
-            c6,
-            c7,
-            c8,
-            c9,
-            c10,
-            c11,
-            c12,
-            c13
-          )
-    }
-    const c14 = b[p + 14]
-    if (len === 15) {
-      return (c8 | c9 | c10 | c11 | c12 | c13 | c14) & 0x80
-        ? null
-        : fromCharCode(
-            c0,
-            c1,
-            c2,
-            c3,
-            c4,
-            c5,
-            c6,
-            c7,
-            c8,
-            c9,
-            c10,
-            c11,
-            c12,
-            c13,
-            c14
-          )
-    }
-    const c15 = b[p + 15]
-    hi |= c8 | c9 | c10 | c11 | c12 | c13 | c14 | c15
-    return hi & 0x80
+  const c4 = b[p + 4]
+  if (len === 5) {
+    return (c0 | c1 | c2 | c3 | c4) & 0x80
+      ? null
+      : fromCharCode(c0, c1, c2, c3, c4)
+  }
+  const c5 = b[p + 5]
+  if (len === 6) {
+    return (c0 | c1 | c2 | c3 | c4 | c5) & 0x80
+      ? null
+      : fromCharCode(c0, c1, c2, c3, c4, c5)
+  }
+  const c6 = b[p + 6]
+  if (len === 7) {
+    return (c0 | c1 | c2 | c3 | c4 | c5 | c6) & 0x80
+      ? null
+      : fromCharCode(c0, c1, c2, c3, c4, c5, c6)
+  }
+  const c7 = b[p + 7]
+  const hi8 = c0 | c1 | c2 | c3 | c4 | c5 | c6 | c7
+  if (hi8 & 0x80) return null
+  if (len === 8) return fromCharCode(c0, c1, c2, c3, c4, c5, c6, c7)
+  const c8 = b[p + 8]
+  if (len === 9) {
+    return c8 & 0x80 ? null : fromCharCode(c0, c1, c2, c3, c4, c5, c6, c7, c8)
+  }
+  const c9 = b[p + 9]
+  if (len === 10) {
+    return (c8 | c9) & 0x80
+      ? null
+      : fromCharCode(c0, c1, c2, c3, c4, c5, c6, c7, c8, c9)
+  }
+  const c10 = b[p + 10]
+  if (len === 11) {
+    return (c8 | c9 | c10) & 0x80
+      ? null
+      : fromCharCode(c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10)
+  }
+  const c11 = b[p + 11]
+  if (len === 12) {
+    return (c8 | c9 | c10 | c11) & 0x80
+      ? null
+      : fromCharCode(c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11)
+  }
+  const c12 = b[p + 12]
+  if (len === 13) {
+    return (c8 | c9 | c10 | c11 | c12) & 0x80
+      ? null
+      : fromCharCode(c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12)
+  }
+  const c13 = b[p + 13]
+  if (len === 14) {
+    return (c8 | c9 | c10 | c11 | c12 | c13) & 0x80
+      ? null
+      : fromCharCode(c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13)
+  }
+  const c14 = b[p + 14]
+  if (len === 15) {
+    return (c8 | c9 | c10 | c11 | c12 | c13 | c14) & 0x80
       ? null
       : fromCharCode(
           c0,
@@ -239,22 +186,37 @@ function decodeShortAscii(b, p, len) {
           c11,
           c12,
           c13,
-          c14,
-          c15
+          c14
         )
   }
-
-  const a = decodeShortAscii(b, p, 12)
-  if (a === null) return null
-  const rest = decodeShortAscii(b, p + 12, len - 12)
-  return rest === null ? null : a + rest
+  const c15 = b[p + 15]
+  return (c8 | c9 | c10 | c11 | c12 | c13 | c14 | c15) & 0x80
+    ? null
+    : fromCharCode(
+        c0,
+        c1,
+        c2,
+        c3,
+        c4,
+        c5,
+        c6,
+        c7,
+        c8,
+        c9,
+        c10,
+        c11,
+        c12,
+        c13,
+        c14,
+        c15
+      )
 }
 
 /**
  * Decode UTF-8 bytes in `[start, end)` to a JS string.
  *
- * Uses an unrolled zero-overhead ASCII fast-path for short strings (`<= 72` B)
- * and falls back to strict `TextDecoder` (preserving leading U+FEFF BOM).
+ * Uses an unrolled ASCII fast-path for short strings (`<= 64` B) and falls back
+ * to strict `TextDecoder` (preserving leading U+FEFF BOM).
  *
  * @param {Uint8Array} bytes
  * @param {number} start
@@ -265,30 +227,27 @@ function decodeShortAscii(b, p, len) {
 export function decodeUtf8Range(bytes, start, end, rejectInvalidUtf8) {
   const len = end - start
   if (len === 0) return ''
-  if (len <= 24) {
-    const fast = decodeShortAscii(bytes, start, len)
+  if (len <= 16) {
+    const fast = decodeAscii16(bytes, start, len)
     if (fast !== null) return fast
-  } else if (len <= 72) {
-    const a = decodeShortAscii(bytes, start, 24)
-    if (a !== null) {
-      const rem = len - 24
-      if (rem <= 24) {
-        const b = decodeShortAscii(bytes, start + 24, rem)
-        if (b !== null) return a + b
-      } else {
-        const b = decodeShortAscii(bytes, start + 24, 24)
-        if (b !== null) {
-          const c = decodeShortAscii(bytes, start + 48, rem - 24)
-          if (c !== null) return a + b + c
-        }
+  } else if (len <= 64) {
+    let out = ''
+    let p = start
+    while (p < end) {
+      const step = Math.min(end - p, 16)
+      const chunk = decodeAscii16(bytes, p, step)
+      if (chunk === null) {
+        out = ''
+        break
       }
+      out += chunk
+      p += step
     }
+    if (out.length === len) return out
   }
 
   const slice = bytes.subarray(start, end)
-  if (!rejectInvalidUtf8) {
-    return lenientDecoder.decode(slice)
-  }
+  if (!rejectInvalidUtf8) return lenientDecoder.decode(slice)
   try {
     return fatalDecoder.decode(slice)
   } catch (error) {

@@ -34,3 +34,17 @@ export class ProtobufError extends Error {
     this.offset = offset
   }
 }
+
+/**
+ * Throw a structured {@link ProtobufError}.
+ *
+ * @internal
+ * @param {ProtobufErrorCode} code
+ * @param {string} message
+ * @param {number} [offset=-1]
+ * @param {ErrorOptions} [options]
+ * @returns {never}
+ */
+export function fail(code, message, offset = -1, options = undefined) {
+  throw new ProtobufError(code, message, offset, options)
+}

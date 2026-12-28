@@ -5,7 +5,7 @@
  * @module
  */
 
-import { ProtobufError } from './errors.js'
+import { fail } from './errors.js'
 import { decodeUtf8Range, isUint8Array, toLocalUint8Array } from './utf8.js'
 import { WireType, zigzagDecode32, zigzagDecode64 } from './wire.js'
 
@@ -17,6 +17,81 @@ const DEFAULT_MAX_DEPTH = 64
 const DEFAULT_MAX_BYTES = 16 * 1024 * 1024 // 16 MiB
 const DEFAULT_MAX_FIELDS = 100_000
 const DEFAULT_MAX_REPEATED = 100_000
+
+const PV_INT32 = 0
+const PV_UINT32 = 1
+const PV_SINT32 = 2
+const PV_INT64 = 3
+const PV_UINT64 = 4
+const PV_SINT64 = 5
+const PV_BOOL = 6
+
+const PF_FIXED32 = 0
+const PF_SFIXED32 = 1
+const PF_FLOAT = 2
+const PF_FIXED64 = 3
+const PF_SFIXED64 = 4
+const PF_DOUBLE = 5
+
+let readerHi = 0
+
+/**
+ * Shared multi-byte base-128 varint decoder for {@link ProtoReader}.
+ * Sets `readerHi` (`>>> 0`), advances `reader.pos`, and returns `lo >>> 0`.
+ *
+ * @param {ProtoReader} reader
+ * @returns {number}
+ */
+function readVarintSlow(reader) {
+  const bytes = reader.buf
+  const end = reader.end
+  const start = reader.pos
+  if (start >= end) {
+    fail('truncated', 'Unexpected end of input while reading varint', start)
+  }
+  let pos = start + 1
+  let lo = bytes[start] & 0x7f
+  if (pos >= end) fail('truncated', 'Truncated varint', start)
+  const b1 = bytes[pos++]
+  lo |= (b1 & 0x7f) << 7
+  if (b1 < 0x80) {
+    reader.pos = pos
+    readerHi = 0
+    return lo >>> 0
+  }
+  let hi = 0
+  for (let i = 2; i < 10; i++) {
+    if (pos >= end) fail('truncated', 'Truncated varint', start)
+    const b = bytes[pos++]
+    if (i < 4) {
+      lo |= (b & 0x7f) << (i * 7)
+    } else if (i === 4) {
+      lo |= (b & 0x0f) << 28
+      hi = (b & 0x7f) >>> 4
+    } else if (i < 9) {
+      hi |= (b & 0x7f) << (i * 7 - 32)
+    } else {
+      if (b > 0x01) {
+        fail(
+          'varint-overflow',
+          'Varint exceeds 64-bit (10-byte) maximum length',
+          start
+        )
+      }
+      hi |= b << 31
+    }
+    if (b < 0x80) {
+      reader.pos = pos
+      readerHi = hi >>> 0
+      return lo >>> 0
+    }
+  }
+  fail(
+    'varint-overflow',
+    'Varint exceeds 64-bit (10-byte) maximum length',
+    start
+  )
+}
 
 /**
  * Mutable, zero-allocation Protocol Buffers wire reader over a `Uint8Array`.
@@ -60,10 +135,7 @@ export class ProtoReader {
    */
   constructor(bytes, options, sharedFields) {
     if (!isUint8Array(bytes)) {
-      throw new ProtobufError(
-        'invalid-value',
-        'ProtoReader input must be a Uint8Array'
-      )
+      fail('invalid-value', 'ProtoReader input must be a Uint8Array')
     }
     const local = toLocalUint8Array(bytes)
     const offset = options?.offset ?? 0
@@ -75,16 +147,12 @@ export class ProtoReader {
       end < offset ||
       end > local.length
     ) {
-      throw new ProtobufError(
-        'invalid-value',
-        'Invalid ProtoReader offset/end bounds',
-        offset
-      )
+      fail('invalid-value', 'Invalid ProtoReader offset/end bounds', offset)
     }
 
     const maxBytes = options?.maxBytes ?? DEFAULT_MAX_BYTES
     if (end - offset > maxBytes) {
-      throw new ProtobufError(
+      fail(
         'max-bytes',
         `Protobuf input exceeds maximum byte limit of ${maxBytes}`,
         offset
@@ -131,96 +199,17 @@ export class ProtoReader {
     return this.#view
   }
 
-  /**
-   * Read the next raw unsigned 32-bit varint (advancing `this.pos`), enforcing
-   * the strict 64-bit / 10-byte limit.
-   *
-   * @returns {number} Unsigned 32-bit integer (`>>> 0`).
-   */
+  /** @returns {number} Unsigned 32-bit integer (`>>> 0`). */
   #readVarint32Raw() {
-    const bytes = this.buf
-    const end = this.end
-    let pos = this.pos
-    if (pos >= end) {
-      throw new ProtobufError(
-        'truncated',
-        'Unexpected end of input while reading varint',
-        pos
-      )
-    }
-    let b = bytes[pos++]
-    if (b < 0x80) {
-      this.pos = pos
-      return b
-    }
-
-    const start = pos - 1
-    let lo = b & 0x7f
-
-    if (pos >= end) {
-      throw new ProtobufError('truncated', 'Truncated varint', start)
-    }
-    b = bytes[pos++]
-    lo |= (b & 0x7f) << 7
-    if (b < 0x80) {
-      this.pos = pos
-      return lo >>> 0
-    }
-
-    if (pos >= end) {
-      throw new ProtobufError('truncated', 'Truncated varint', start)
-    }
-    b = bytes[pos++]
-    lo |= (b & 0x7f) << 14
-    if (b < 0x80) {
-      this.pos = pos
-      return lo >>> 0
-    }
-
-    if (pos >= end) {
-      throw new ProtobufError('truncated', 'Truncated varint', start)
-    }
-    b = bytes[pos++]
-    lo |= (b & 0x7f) << 21
-    if (b < 0x80) {
-      this.pos = pos
-      return lo >>> 0
-    }
-
-    if (pos >= end) {
-      throw new ProtobufError('truncated', 'Truncated varint', start)
-    }
-    b = bytes[pos++]
-    lo |= (b & 0x0f) << 28
-    if (b < 0x80) {
-      this.pos = pos
-      return lo >>> 0
-    }
-
-    for (let i = 5; i < 9; i++) {
-      if (pos >= end) {
-        throw new ProtobufError('truncated', 'Truncated varint', start)
-      }
-      b = bytes[pos++]
+    const pos = this.pos
+    if (pos < this.end) {
+      const b = this.buf[pos]
       if (b < 0x80) {
-        this.pos = pos
-        return lo >>> 0
+        this.pos = pos + 1
+        return b
       }
     }
-
-    if (pos >= end) {
-      throw new ProtobufError('truncated', 'Truncated varint', start)
-    }
-    b = bytes[pos++]
-    if (b > 0x01) {
-      throw new ProtobufError(
-        'varint-overflow',
-        'Varint exceeds 64-bit (10-byte) maximum length',
-        start
-      )
-    }
-    this.pos = pos
-    return lo >>> 0
+    return readVarintSlow(this)
   }
 
   /**
@@ -233,118 +222,48 @@ export class ProtoReader {
     const end = this.end
     let pos = this.pos
     if (pos >= end) {
-      throw new ProtobufError(
-        'truncated',
-        'Unexpected end of input while reading varint64',
-        pos
-      )
+      fail('truncated', 'Unexpected end of input while reading varint64', pos)
     }
     let b = bytes[pos++]
     if (b < 0x80) {
       this.pos = pos
       return BigInt(b)
     }
-
     const start = pos - 1
     let lo = b & 0x7f
-
-    if (pos >= end) {
-      throw new ProtobufError('truncated', 'Truncated varint64', start)
+    let hi = 0
+    for (let i = 1; i < 10; i++) {
+      if (pos >= end) fail('truncated', 'Truncated varint64', start)
+      b = bytes[pos++]
+      if (i < 4) {
+        lo |= (b & 0x7f) << (i * 7)
+      } else if (i === 4) {
+        lo |= (b & 0x0f) << 28
+        hi = (b & 0x7f) >>> 4
+      } else if (i < 9) {
+        hi |= (b & 0x7f) << (i * 7 - 32)
+      } else {
+        if (b > 0x01) {
+          fail(
+            'varint-overflow',
+            'Varint exceeds 64-bit (10-byte) maximum length',
+            start
+          )
+        }
+        hi |= b << 31
+      }
+      if (b < 0x80) {
+        this.pos = pos
+        return hi === 0
+          ? BigInt(lo >>> 0)
+          : (BigInt(hi >>> 0) << 32n) | BigInt(lo >>> 0)
+      }
     }
-    b = bytes[pos++]
-    lo |= (b & 0x7f) << 7
-    if (b < 0x80) {
-      this.pos = pos
-      return BigInt(lo >>> 0)
-    }
-
-    if (pos >= end) {
-      throw new ProtobufError('truncated', 'Truncated varint64', start)
-    }
-    b = bytes[pos++]
-    lo |= (b & 0x7f) << 14
-    if (b < 0x80) {
-      this.pos = pos
-      return BigInt(lo >>> 0)
-    }
-
-    if (pos >= end) {
-      throw new ProtobufError('truncated', 'Truncated varint64', start)
-    }
-    b = bytes[pos++]
-    lo |= (b & 0x7f) << 21
-    if (b < 0x80) {
-      this.pos = pos
-      return BigInt(lo >>> 0)
-    }
-
-    if (pos >= end) {
-      throw new ProtobufError('truncated', 'Truncated varint64', start)
-    }
-    b = bytes[pos++]
-    lo |= (b & 0x0f) << 28
-    let hi = (b & 0x7f) >>> 4
-    if (b < 0x80) {
-      this.pos = pos
-      return hi === 0
-        ? BigInt(lo >>> 0)
-        : (BigInt(hi >>> 0) << 32n) | BigInt(lo >>> 0)
-    }
-
-    if (pos >= end) {
-      throw new ProtobufError('truncated', 'Truncated varint64', start)
-    }
-    b = bytes[pos++]
-    hi |= (b & 0x7f) << 3
-    if (b < 0x80) {
-      this.pos = pos
-      return (BigInt(hi >>> 0) << 32n) | BigInt(lo >>> 0)
-    }
-
-    if (pos >= end) {
-      throw new ProtobufError('truncated', 'Truncated varint64', start)
-    }
-    b = bytes[pos++]
-    hi |= (b & 0x7f) << 10
-    if (b < 0x80) {
-      this.pos = pos
-      return (BigInt(hi >>> 0) << 32n) | BigInt(lo >>> 0)
-    }
-
-    if (pos >= end) {
-      throw new ProtobufError('truncated', 'Truncated varint64', start)
-    }
-    b = bytes[pos++]
-    hi |= (b & 0x7f) << 17
-    if (b < 0x80) {
-      this.pos = pos
-      return (BigInt(hi >>> 0) << 32n) | BigInt(lo >>> 0)
-    }
-
-    if (pos >= end) {
-      throw new ProtobufError('truncated', 'Truncated varint64', start)
-    }
-    b = bytes[pos++]
-    hi |= (b & 0x7f) << 24
-    if (b < 0x80) {
-      this.pos = pos
-      return (BigInt(hi >>> 0) << 32n) | BigInt(lo >>> 0)
-    }
-
-    if (pos >= end) {
-      throw new ProtobufError('truncated', 'Truncated varint64', start)
-    }
-    b = bytes[pos++]
-    if (b > 0x01) {
-      throw new ProtobufError(
-        'varint-overflow',
-        'Varint exceeds 64-bit (10-byte) maximum length',
-        start
-      )
-    }
-    hi |= b << 31
-    this.pos = pos
-    return (BigInt(hi >>> 0) << 32n) | BigInt(lo >>> 0)
+    fail(
+      'varint-overflow',
+      'Varint exceeds 64-bit (10-byte) maximum length',
+      start
+    )
   }
 
   /**
@@ -355,124 +274,36 @@ export class ProtoReader {
    * @returns {number}
    */
   #readStrictUint32(kind) {
-    const bytes = this.buf
-    const end = this.end
-    let pos = this.pos
-    if (pos >= end) {
-      throw new ProtobufError(
-        'truncated',
-        `Unexpected end of input while reading ${kind}`,
-        pos
-      )
-    }
-    let b = bytes[pos++]
-    if (b < 0x80) {
-      this.pos = pos
-      return b
-    }
-
-    const start = pos - 1
-    let lo = b & 0x7f
-
-    if (pos >= end) {
-      throw new ProtobufError('truncated', `Truncated ${kind} varint`, start)
-    }
-    b = bytes[pos++]
-    lo |= (b & 0x7f) << 7
-    if (b < 0x80) {
-      this.pos = pos
-      return lo >>> 0
-    }
-
-    if (pos >= end) {
-      throw new ProtobufError('truncated', `Truncated ${kind} varint`, start)
-    }
-    b = bytes[pos++]
-    lo |= (b & 0x7f) << 14
-    if (b < 0x80) {
-      this.pos = pos
-      return lo >>> 0
-    }
-
-    if (pos >= end) {
-      throw new ProtobufError('truncated', `Truncated ${kind} varint`, start)
-    }
-    b = bytes[pos++]
-    lo |= (b & 0x7f) << 21
-    if (b < 0x80) {
-      this.pos = pos
-      return lo >>> 0
-    }
-
-    if (pos >= end) {
-      throw new ProtobufError('truncated', `Truncated ${kind} varint`, start)
-    }
-    b = bytes[pos++]
-    lo |= (b & 0x0f) << 28
-    let hi = (b & 0x7f) >>> 4
-    if (b >= 0x80) {
-      for (let i = 5; i < 9; i++) {
-        if (pos >= end) {
-          throw new ProtobufError(
-            'truncated',
-            `Truncated ${kind} varint`,
-            start
-          )
-        }
-        b = bytes[pos++]
-        hi |= b & 0x7f
-        if (b < 0x80) break
-      }
-      if (b >= 0x80) {
-        if (pos >= end) {
-          throw new ProtobufError(
-            'truncated',
-            `Truncated ${kind} varint`,
-            start
-          )
-        }
-        b = bytes[pos++]
-        if (b > 0x01) {
-          throw new ProtobufError(
-            'varint-overflow',
-            'Varint exceeds 64-bit (10-byte) maximum length',
-            start
-          )
-        }
-        hi |= b
+    const start = this.pos
+    if (start < this.end) {
+      const b = this.buf[start]
+      if (b < 0x80) {
+        this.pos = start + 1
+        return b
       }
     }
-
-    this.pos = pos
-    if (hi !== 0) {
-      if (kind === 'tag') {
-        throw new ProtobufError(
-          'invalid-tag',
-          'Protobuf tag overflows uint32',
-          start
-        )
-      }
-      throw new ProtobufError(
-        'max-bytes',
-        'Length-delimited field length overflows uint32',
+    const lo = readVarintSlow(this)
+    if (readerHi !== 0) {
+      fail(
+        kind === 'tag' ? 'invalid-tag' : 'max-bytes',
+        kind === 'tag'
+          ? 'Protobuf tag overflows uint32'
+          : 'Length-delimited field length overflows uint32',
         start
       )
     }
-    return lo >>> 0
+    return lo
   }
 
   /**
    * Read the next Protocol Buffers field tag `(fieldNumber << 3) | wireType`.
-   *
-   * Enforces `maxFields`, rejects field number `0`, rejects wire types `6`/`7`,
-   * and rejects uint32 tag overflow.
    *
    * @returns {number}
    */
   readTag() {
     const start = this.pos
     if (this.#fields.count >= this.maxFields) {
-      throw new ProtobufError(
+      fail(
         'max-fields',
         `Message exceeds maximum field count of ${this.maxFields}`,
         start
@@ -482,76 +313,50 @@ export class ProtoReader {
 
     const bytes = this.buf
     if (start >= this.end) {
-      throw new ProtobufError(
-        'truncated',
-        'Unexpected end of input while reading tag',
-        start
-      )
+      fail('truncated', 'Unexpected end of input while reading tag', start)
     }
-    const b0 = bytes[start]
-    if (b0 < 0x80) {
-      const wt = b0 & 7
-      if (b0 >>> 3 === 0) {
-        throw new ProtobufError(
-          'invalid-tag',
-          'Protobuf field number cannot be 0',
-          start
-        )
-      }
-      if (wt > 5 || (!this.allowGroups && (wt === 3 || wt === 4))) {
-        throw new ProtobufError(
-          'invalid-wire-type',
-          `Invalid protobuf wire type: ${wt}`,
-          start
-        )
-      }
+    let t = bytes[start]
+    if (t < 0x80) {
       this.pos = start + 1
-      return b0
+    } else {
+      t = this.#readStrictUint32('tag')
     }
-
-    const t = this.#readStrictUint32('tag')
     if (t >>> 3 === 0) {
-      throw new ProtobufError(
-        'invalid-tag',
-        'Protobuf field number cannot be 0',
-        start
-      )
+      fail('invalid-tag', 'Protobuf field number cannot be 0', start)
     }
     const wt = t & 7
     if (wt > 5 || (!this.allowGroups && (wt === 3 || wt === 4))) {
-      throw new ProtobufError(
-        'invalid-wire-type',
-        `Invalid protobuf wire type: ${wt}`,
-        start
-      )
+      fail('invalid-wire-type', `Invalid protobuf wire type: ${wt}`, start)
     }
     return t
   }
 
-  /**
-   * Read a length-delimited byte length prefix with upfront length-bomb checks
-   * against both `maxBytes` and `this.end - this.pos`.
-   *
-   * @returns {number}
-   */
+  /** @returns {number} */
   #readLength() {
     const start = this.pos
     const len = this.#readStrictUint32('length')
     if (len > this.maxBytes) {
-      throw new ProtobufError(
+      fail(
         'max-bytes',
         `Length-delimited field exceeds maximum byte limit of ${this.maxBytes}`,
         start
       )
     }
     if (len > this.end - this.pos) {
-      throw new ProtobufError(
-        'truncated',
-        'Length-delimited field runs past end of input',
-        start
-      )
+      fail('truncated', 'Length-delimited field runs past end of input', start)
     }
     return len
+  }
+
+  /** @returns {number} */
+  #readLe32() {
+    const p = this.pos
+    if (p + 4 > this.end) {
+      fail('truncated', 'Fixed32 field runs past end of input', p)
+    }
+    const b = this.buf
+    this.pos = p + 4
+    return b[p] | (b[p + 1] << 8) | (b[p + 2] << 16) | (b[p + 3] << 24)
   }
 
   /** Read an unsigned 32-bit varint (`uint32`). */
@@ -582,60 +387,32 @@ export class ProtoReader {
   /** Read a protobuf `bool` varint (non-zero 64-bit varint is `true`). */
   bool() {
     const pos = this.pos
-    if (pos >= this.end) {
-      throw new ProtobufError(
-        'truncated',
-        'Unexpected end of input while reading bool',
-        pos
-      )
+    if (pos < this.end) {
+      const b = this.buf[pos]
+      if (b < 0x80) {
+        this.pos = pos + 1
+        return b !== 0
+      }
     }
-    const b0 = this.buf[pos]
-    if (b0 < 0x80) {
-      this.pos = pos + 1
-      return b0 !== 0
-    }
-    return this.uint64() !== 0n
+    const lo = readVarintSlow(this)
+    return (lo | readerHi) !== 0
   }
 
   /** Read a little-endian unsigned 32-bit fixed integer (`fixed32`). */
   fixed32() {
-    const p = this.pos
-    if (p + 4 > this.end) {
-      throw new ProtobufError(
-        'truncated',
-        'Fixed32 field runs past end of input',
-        p
-      )
-    }
-    const b = this.buf
-    this.pos = p + 4
-    return (b[p] | (b[p + 1] << 8) | (b[p + 2] << 16) | (b[p + 3] << 24)) >>> 0
+    return this.#readLe32() >>> 0
   }
 
   /** Read a little-endian signed 32-bit fixed integer (`sfixed32`). */
   sfixed32() {
-    const p = this.pos
-    if (p + 4 > this.end) {
-      throw new ProtobufError(
-        'truncated',
-        'Sfixed32 field runs past end of input',
-        p
-      )
-    }
-    const b = this.buf
-    this.pos = p + 4
-    return b[p] | (b[p + 1] << 8) | (b[p + 2] << 16) | (b[p + 3] << 24)
+    return this.#readLe32()
   }
 
   /** Read a little-endian unsigned 64-bit fixed integer (`fixed64`) as `bigint`. */
   fixed64() {
     const p = this.pos
     if (p + 8 > this.end) {
-      throw new ProtobufError(
-        'truncated',
-        'Fixed64 field runs past end of input',
-        p
-      )
+      fail('truncated', 'Fixed64 field runs past end of input', p)
     }
     const b = this.buf
     const lo =
@@ -655,11 +432,7 @@ export class ProtoReader {
   float() {
     const p = this.pos
     if (p + 4 > this.end) {
-      throw new ProtobufError(
-        'truncated',
-        'Float field runs past end of input',
-        p
-      )
+      fail('truncated', 'Float field runs past end of input', p)
     }
     this.pos = p + 4
     return this.#getView().getFloat32(p, true)
@@ -669,11 +442,7 @@ export class ProtoReader {
   double() {
     const p = this.pos
     if (p + 8 > this.end) {
-      throw new ProtobufError(
-        'truncated',
-        'Double field runs past end of input',
-        p
-      )
+      fail('truncated', 'Double field runs past end of input', p)
     }
     this.pos = p + 8
     return this.#getView().getFloat64(p, true)
@@ -742,15 +511,13 @@ export class ProtoReader {
    */
   beginSubmessage() {
     if (this.depth >= this.maxDepth) {
-      throw new ProtobufError(
+      fail(
         'max-depth',
         `Message nesting exceeds maximum depth of ${this.maxDepth}`,
         this.pos
       )
     }
-    const len = this.#readLength()
-    const savedEnd = this.end
-    this.end = this.pos + len
+    const savedEnd = this.beginFrame()
     this.depth++
     return savedEnd
   }
@@ -761,8 +528,7 @@ export class ProtoReader {
    * @param {number} savedEnd
    */
   endSubmessage(savedEnd) {
-    this.pos = this.end
-    this.end = savedEnd
+    this.endFrame(savedEnd)
     this.depth--
   }
 
@@ -774,7 +540,7 @@ export class ProtoReader {
    */
   submessage() {
     if (this.depth >= this.maxDepth) {
-      throw new ProtobufError(
+      fail(
         'max-depth',
         `Message nesting exceeds maximum depth of ${this.maxDepth}`,
         this.pos
@@ -803,134 +569,87 @@ export class ProtoReader {
     return child
   }
 
+  /** @param {number} wt */
+  #skipScalar(wt) {
+    if (wt === WireType.Varint) {
+      this.#readVarint32Raw()
+      return
+    }
+    if (wt === WireType.Fixed64) {
+      if (this.pos + 8 > this.end) {
+        fail('truncated', 'Fixed64 field runs past end of input', this.pos)
+      }
+      this.pos += 8
+      return
+    }
+    if (wt === WireType.Bytes) {
+      const len = this.#readLength()
+      this.pos += len
+      return
+    }
+    if (wt === WireType.Fixed32) {
+      if (this.pos + 4 > this.end) {
+        fail('truncated', 'Fixed32 field runs past end of input', this.pos)
+      }
+      this.pos += 4
+      return
+    }
+    fail('invalid-wire-type', `Invalid protobuf wire type: ${wt}`, this.pos)
+  }
+
   /**
    * Skip a field value of wire type `wt` starting at the current cursor.
-   *
-   * Handles iterative, bounded `StartGroup` skipping (sharing `maxDepth` and
-   * `maxFields`), upfront length-bomb checks, and rejects invalid wire types.
    *
    * @param {number} wt
    * @param {number} [expectedFieldNo=0]
    */
   skip(wt, expectedFieldNo = 0) {
-    switch (wt) {
-      case WireType.Varint: {
-        this.#readVarint32Raw()
-        return
+    if (wt === WireType.EndGroup) {
+      fail('invalid-wire-type', 'Unexpected EndGroup wire type', this.pos)
+    }
+    if (wt !== WireType.StartGroup) {
+      this.#skipScalar(wt)
+      return
+    }
+    if (!this.allowGroups) {
+      fail('invalid-wire-type', 'Protobuf groups are disallowed', this.pos)
+    }
+    if (this.depth >= this.maxDepth) {
+      fail(
+        'max-depth',
+        `Group nesting exceeds maximum depth of ${this.maxDepth}`,
+        this.pos
+      )
+    }
+    /** @type {number[]} */
+    const groupStack = [expectedFieldNo]
+    while (groupStack.length > 0) {
+      if (this.pos >= this.end) {
+        fail('truncated', 'Unterminated protobuf group', this.pos)
       }
-      case WireType.Fixed64: {
-        if (this.pos + 8 > this.end) {
-          throw new ProtobufError(
-            'truncated',
-            'Fixed64 field runs past end of input',
-            this.pos
-          )
-        }
-        this.pos += 8
-        return
-      }
-      case WireType.Bytes: {
-        const len = this.#readLength()
-        this.pos += len
-        return
-      }
-      case WireType.Fixed32: {
-        if (this.pos + 4 > this.end) {
-          throw new ProtobufError(
-            'truncated',
-            'Fixed32 field runs past end of input',
-            this.pos
-          )
-        }
-        this.pos += 4
-        return
-      }
-      case WireType.StartGroup: {
-        if (!this.allowGroups) {
-          throw new ProtobufError(
+      const t = this.readTag()
+      const fn = t >>> 3
+      const innerWt = t & 7
+      if (innerWt === WireType.EndGroup) {
+        const expected = groupStack.pop()
+        if (expected !== 0 && fn !== expected) {
+          fail(
             'invalid-wire-type',
-            'Protobuf groups are disallowed',
+            'Mismatched EndGroup field number',
             this.pos
           )
         }
-        if (this.depth >= this.maxDepth) {
-          throw new ProtobufError(
+      } else if (innerWt === WireType.StartGroup) {
+        if (this.depth + groupStack.length >= this.maxDepth) {
+          fail(
             'max-depth',
             `Group nesting exceeds maximum depth of ${this.maxDepth}`,
             this.pos
           )
         }
-        /** @type {number[]} */
-        const groupStack = [expectedFieldNo]
-        while (groupStack.length > 0) {
-          if (this.pos >= this.end) {
-            throw new ProtobufError(
-              'truncated',
-              'Unterminated protobuf group',
-              this.pos
-            )
-          }
-          const t = this.readTag()
-          const fn = t >>> 3
-          const innerWt = t & 7
-          if (innerWt === WireType.EndGroup) {
-            const expected = groupStack.pop()
-            if (expected !== 0 && fn !== expected) {
-              throw new ProtobufError(
-                'invalid-wire-type',
-                'Mismatched EndGroup field number',
-                this.pos
-              )
-            }
-          } else if (innerWt === WireType.StartGroup) {
-            if (this.depth + groupStack.length >= this.maxDepth) {
-              throw new ProtobufError(
-                'max-depth',
-                `Group nesting exceeds maximum depth of ${this.maxDepth}`,
-                this.pos
-              )
-            }
-            groupStack.push(fn)
-          } else if (innerWt === WireType.Varint) {
-            this.#readVarint32Raw()
-          } else if (innerWt === WireType.Fixed64) {
-            if (this.pos + 8 > this.end) {
-              throw new ProtobufError(
-                'truncated',
-                'Fixed64 field runs past end of input',
-                this.pos
-              )
-            }
-            this.pos += 8
-          } else if (innerWt === WireType.Bytes) {
-            const len = this.#readLength()
-            this.pos += len
-          } else if (innerWt === WireType.Fixed32) {
-            if (this.pos + 4 > this.end) {
-              throw new ProtobufError(
-                'truncated',
-                'Fixed32 field runs past end of input',
-                this.pos
-              )
-            }
-            this.pos += 4
-          }
-        }
-        return
-      }
-      case WireType.EndGroup: {
-        throw new ProtobufError(
-          'invalid-wire-type',
-          'Unexpected EndGroup wire type',
-          this.pos
-        )
-      }
-      default: {
-        throw new ProtobufError(
-          'invalid-wire-type',
-          `Invalid protobuf wire type: ${wt}`,
-          this.pos
-        )
+        groupStack.push(fn)
+      } else {
+        this.#skipScalar(innerWt)
       }
     }
   }
@@ -951,404 +670,169 @@ export class ProtoReader {
       : this.buf.subarray(start, this.pos)
   }
 
-  /**
-   * Decode a packed `int32` repeated field into `out`.
-   *
-   * @param {number[]} [out=[]]
-   * @returns {number[]}
-   */
+  /** @param {unknown[]} out @param {number} mode */
+  #readPackedVarint(out, mode) {
+    const len = this.#readLength()
+    const targetEnd = this.pos + len
+    const savedEnd = this.end
+    this.end = targetEnd
+    const limit = this.maxRepeatedLength
+    try {
+      while (this.pos < targetEnd) {
+        if (out.length >= limit) {
+          fail(
+            'max-repeated',
+            `Repeated field exceeds maximum length of ${limit}`,
+            this.pos
+          )
+        }
+        switch (mode) {
+          case PV_INT32:
+            out.push(this.#readVarint32Raw() | 0)
+            break
+          case PV_UINT32:
+            out.push(this.#readVarint32Raw())
+            break
+          case PV_SINT32:
+            out.push(zigzagDecode32(this.#readVarint32Raw()))
+            break
+          case PV_INT64:
+            out.push(BigInt.asIntN(64, this.uint64()))
+            break
+          case PV_UINT64:
+            out.push(this.uint64())
+            break
+          case PV_SINT64:
+            out.push(zigzagDecode64(this.uint64()))
+            break
+          case PV_BOOL:
+            out.push(this.bool())
+            break
+        }
+      }
+    } finally {
+      this.end = savedEnd
+    }
+  }
+
+  /** @param {unknown[]} out @param {4 | 8} stride @param {number} mode */
+  #readPackedFixed(out, stride, mode) {
+    const len = this.#readLength()
+    if ((len & (stride - 1)) !== 0) {
+      fail(
+        'truncated',
+        `Packed fixed field byte length is not a multiple of ${stride}`,
+        this.pos
+      )
+    }
+    const count = stride === 4 ? len >>> 2 : len >>> 3
+    if (out.length + count > this.maxRepeatedLength) {
+      fail(
+        'max-repeated',
+        `Repeated field exceeds maximum length of ${this.maxRepeatedLength}`,
+        this.pos
+      )
+    }
+    const targetEnd = this.pos + len
+    if (mode === PF_FLOAT || mode === PF_DOUBLE) {
+      const view = this.#getView()
+      let p = this.pos
+      if (mode === PF_FLOAT) {
+        while (p < targetEnd) {
+          out.push(view.getFloat32(p, true))
+          p += 4
+        }
+      } else {
+        while (p < targetEnd) {
+          out.push(view.getFloat64(p, true))
+          p += 8
+        }
+      }
+      this.pos = targetEnd
+      return
+    }
+    if (mode === PF_FIXED32 || mode === PF_SFIXED32) {
+      const b = this.buf
+      let p = this.pos
+      const unsigned = mode === PF_FIXED32
+      while (p < targetEnd) {
+        const w = b[p] | (b[p + 1] << 8) | (b[p + 2] << 16) | (b[p + 3] << 24)
+        out.push(unsigned ? w >>> 0 : w)
+        p += 4
+      }
+      this.pos = targetEnd
+      return
+    }
+    const signed = mode === PF_SFIXED64
+    while (this.pos < targetEnd) {
+      const v = this.fixed64()
+      out.push(signed ? BigInt.asIntN(64, v) : v)
+    }
+  }
+
+  /** @param {number[]} [out=[]] @returns {number[]} */
   packedInt32(out = []) {
-    const len = this.#readLength()
-    const targetEnd = this.pos + len
-    const savedEnd = this.end
-    this.end = targetEnd
-    const limit = this.maxRepeatedLength
-    try {
-      while (this.pos < targetEnd) {
-        if (out.length >= limit) {
-          throw new ProtobufError(
-            'max-repeated',
-            `Repeated field exceeds maximum length of ${limit}`,
-            this.pos
-          )
-        }
-        out.push(this.#readVarint32Raw() | 0)
-      }
-    } finally {
-      this.end = savedEnd
-    }
+    this.#readPackedVarint(out, PV_INT32)
     return out
   }
-
-  /**
-   * Decode a packed `uint32` repeated field into `out`.
-   *
-   * @param {number[]} [out=[]]
-   * @returns {number[]}
-   */
+  /** @param {number[]} [out=[]] @returns {number[]} */
   packedUint32(out = []) {
-    const len = this.#readLength()
-    const targetEnd = this.pos + len
-    const savedEnd = this.end
-    this.end = targetEnd
-    const limit = this.maxRepeatedLength
-    try {
-      while (this.pos < targetEnd) {
-        if (out.length >= limit) {
-          throw new ProtobufError(
-            'max-repeated',
-            `Repeated field exceeds maximum length of ${limit}`,
-            this.pos
-          )
-        }
-        out.push(this.#readVarint32Raw())
-      }
-    } finally {
-      this.end = savedEnd
-    }
+    this.#readPackedVarint(out, PV_UINT32)
     return out
   }
-
-  /**
-   * Decode a packed `sint32` repeated field into `out`.
-   *
-   * @param {number[]} [out=[]]
-   * @returns {number[]}
-   */
+  /** @param {number[]} [out=[]] @returns {number[]} */
   packedSint32(out = []) {
-    const len = this.#readLength()
-    const targetEnd = this.pos + len
-    const savedEnd = this.end
-    this.end = targetEnd
-    const limit = this.maxRepeatedLength
-    try {
-      while (this.pos < targetEnd) {
-        if (out.length >= limit) {
-          throw new ProtobufError(
-            'max-repeated',
-            `Repeated field exceeds maximum length of ${limit}`,
-            this.pos
-          )
-        }
-        out.push(zigzagDecode32(this.#readVarint32Raw()))
-      }
-    } finally {
-      this.end = savedEnd
-    }
+    this.#readPackedVarint(out, PV_SINT32)
     return out
   }
-
-  /**
-   * Decode a packed `int64` repeated field into `out`.
-   *
-   * @param {bigint[]} [out=[]]
-   * @returns {bigint[]}
-   */
+  /** @param {bigint[]} [out=[]] @returns {bigint[]} */
   packedInt64(out = []) {
-    const len = this.#readLength()
-    const targetEnd = this.pos + len
-    const savedEnd = this.end
-    this.end = targetEnd
-    const limit = this.maxRepeatedLength
-    try {
-      while (this.pos < targetEnd) {
-        if (out.length >= limit) {
-          throw new ProtobufError(
-            'max-repeated',
-            `Repeated field exceeds maximum length of ${limit}`,
-            this.pos
-          )
-        }
-        out.push(BigInt.asIntN(64, this.uint64()))
-      }
-    } finally {
-      this.end = savedEnd
-    }
+    this.#readPackedVarint(out, PV_INT64)
     return out
   }
-
-  /**
-   * Decode a packed `uint64` repeated field into `out`.
-   *
-   * @param {bigint[]} [out=[]]
-   * @returns {bigint[]}
-   */
+  /** @param {bigint[]} [out=[]] @returns {bigint[]} */
   packedUint64(out = []) {
-    const len = this.#readLength()
-    const targetEnd = this.pos + len
-    const savedEnd = this.end
-    this.end = targetEnd
-    const limit = this.maxRepeatedLength
-    try {
-      while (this.pos < targetEnd) {
-        if (out.length >= limit) {
-          throw new ProtobufError(
-            'max-repeated',
-            `Repeated field exceeds maximum length of ${limit}`,
-            this.pos
-          )
-        }
-        out.push(this.uint64())
-      }
-    } finally {
-      this.end = savedEnd
-    }
+    this.#readPackedVarint(out, PV_UINT64)
     return out
   }
-
-  /**
-   * Decode a packed `sint64` repeated field into `out`.
-   *
-   * @param {bigint[]} [out=[]]
-   * @returns {bigint[]}
-   */
+  /** @param {bigint[]} [out=[]] @returns {bigint[]} */
   packedSint64(out = []) {
-    const len = this.#readLength()
-    const targetEnd = this.pos + len
-    const savedEnd = this.end
-    this.end = targetEnd
-    const limit = this.maxRepeatedLength
-    try {
-      while (this.pos < targetEnd) {
-        if (out.length >= limit) {
-          throw new ProtobufError(
-            'max-repeated',
-            `Repeated field exceeds maximum length of ${limit}`,
-            this.pos
-          )
-        }
-        out.push(zigzagDecode64(this.uint64()))
-      }
-    } finally {
-      this.end = savedEnd
-    }
+    this.#readPackedVarint(out, PV_SINT64)
     return out
   }
-
-  /**
-   * Decode a packed `bool` repeated field into `out`.
-   *
-   * @param {boolean[]} [out=[]]
-   * @returns {boolean[]}
-   */
+  /** @param {boolean[]} [out=[]] @returns {boolean[]} */
   packedBool(out = []) {
-    const len = this.#readLength()
-    const targetEnd = this.pos + len
-    const savedEnd = this.end
-    this.end = targetEnd
-    const limit = this.maxRepeatedLength
-    try {
-      while (this.pos < targetEnd) {
-        if (out.length >= limit) {
-          throw new ProtobufError(
-            'max-repeated',
-            `Repeated field exceeds maximum length of ${limit}`,
-            this.pos
-          )
-        }
-        out.push(this.bool())
-      }
-    } finally {
-      this.end = savedEnd
-    }
+    this.#readPackedVarint(out, PV_BOOL)
     return out
   }
-
-  /**
-   * Decode a packed `fixed32` repeated field into `out`.
-   *
-   * @param {number[]} [out=[]]
-   * @returns {number[]}
-   */
+  /** @param {number[]} [out=[]] @returns {number[]} */
   packedFixed32(out = []) {
-    const len = this.#readLength()
-    if ((len & 3) !== 0) {
-      throw new ProtobufError(
-        'truncated',
-        'Packed fixed32 byte length is not a multiple of 4',
-        this.pos
-      )
-    }
-    const count = len >>> 2
-    if (out.length + count > this.maxRepeatedLength) {
-      throw new ProtobufError(
-        'max-repeated',
-        `Repeated field exceeds maximum length of ${this.maxRepeatedLength}`,
-        this.pos
-      )
-    }
-    const b = this.buf
-    let p = this.pos
-    const targetEnd = p + len
-    while (p < targetEnd) {
-      out.push(
-        (b[p] | (b[p + 1] << 8) | (b[p + 2] << 16) | (b[p + 3] << 24)) >>> 0
-      )
-      p += 4
-    }
-    this.pos = targetEnd
+    this.#readPackedFixed(out, 4, PF_FIXED32)
     return out
   }
-
-  /**
-   * Decode a packed `sfixed32` repeated field into `out`.
-   *
-   * @param {number[]} [out=[]]
-   * @returns {number[]}
-   */
+  /** @param {number[]} [out=[]] @returns {number[]} */
   packedSfixed32(out = []) {
-    const len = this.#readLength()
-    if ((len & 3) !== 0) {
-      throw new ProtobufError(
-        'truncated',
-        'Packed sfixed32 byte length is not a multiple of 4',
-        this.pos
-      )
-    }
-    const count = len >>> 2
-    if (out.length + count > this.maxRepeatedLength) {
-      throw new ProtobufError(
-        'max-repeated',
-        `Repeated field exceeds maximum length of ${this.maxRepeatedLength}`,
-        this.pos
-      )
-    }
-    const b = this.buf
-    let p = this.pos
-    const targetEnd = p + len
-    while (p < targetEnd) {
-      out.push(b[p] | (b[p + 1] << 8) | (b[p + 2] << 16) | (b[p + 3] << 24))
-      p += 4
-    }
-    this.pos = targetEnd
+    this.#readPackedFixed(out, 4, PF_SFIXED32)
     return out
   }
-
-  /**
-   * Decode a packed `fixed64` repeated field into `out`.
-   *
-   * @param {bigint[]} [out=[]]
-   * @returns {bigint[]}
-   */
+  /** @param {bigint[]} [out=[]] @returns {bigint[]} */
   packedFixed64(out = []) {
-    const len = this.#readLength()
-    if ((len & 7) !== 0) {
-      throw new ProtobufError(
-        'truncated',
-        'Packed fixed64 byte length is not a multiple of 8',
-        this.pos
-      )
-    }
-    const count = len >>> 3
-    if (out.length + count > this.maxRepeatedLength) {
-      throw new ProtobufError(
-        'max-repeated',
-        `Repeated field exceeds maximum length of ${this.maxRepeatedLength}`,
-        this.pos
-      )
-    }
-    const targetEnd = this.pos + len
-    while (this.pos < targetEnd) {
-      out.push(this.fixed64())
-    }
+    this.#readPackedFixed(out, 8, PF_FIXED64)
     return out
   }
-
-  /**
-   * Decode a packed `sfixed64` repeated field into `out`.
-   *
-   * @param {bigint[]} [out=[]]
-   * @returns {bigint[]}
-   */
+  /** @param {bigint[]} [out=[]] @returns {bigint[]} */
   packedSfixed64(out = []) {
-    const len = this.#readLength()
-    if ((len & 7) !== 0) {
-      throw new ProtobufError(
-        'truncated',
-        'Packed sfixed64 byte length is not a multiple of 8',
-        this.pos
-      )
-    }
-    const count = len >>> 3
-    if (out.length + count > this.maxRepeatedLength) {
-      throw new ProtobufError(
-        'max-repeated',
-        `Repeated field exceeds maximum length of ${this.maxRepeatedLength}`,
-        this.pos
-      )
-    }
-    const targetEnd = this.pos + len
-    while (this.pos < targetEnd) {
-      out.push(BigInt.asIntN(64, this.fixed64()))
-    }
+    this.#readPackedFixed(out, 8, PF_SFIXED64)
     return out
   }
-
-  /**
-   * Decode a packed `float` repeated field into `out`.
-   *
-   * @param {number[]} [out=[]]
-   * @returns {number[]}
-   */
+  /** @param {number[]} [out=[]] @returns {number[]} */
   packedFloat(out = []) {
-    const len = this.#readLength()
-    if ((len & 3) !== 0) {
-      throw new ProtobufError(
-        'truncated',
-        'Packed float byte length is not a multiple of 4',
-        this.pos
-      )
-    }
-    const count = len >>> 2
-    if (out.length + count > this.maxRepeatedLength) {
-      throw new ProtobufError(
-        'max-repeated',
-        `Repeated field exceeds maximum length of ${this.maxRepeatedLength}`,
-        this.pos
-      )
-    }
-    const view = this.#getView()
-    let p = this.pos
-    const targetEnd = p + len
-    while (p < targetEnd) {
-      out.push(view.getFloat32(p, true))
-      p += 4
-    }
-    this.pos = targetEnd
+    this.#readPackedFixed(out, 4, PF_FLOAT)
     return out
   }
-
-  /**
-   * Decode a packed `double` repeated field into `out`.
-   *
-   * @param {number[]} [out=[]]
-   * @returns {number[]}
-   */
+  /** @param {number[]} [out=[]] @returns {number[]} */
   packedDouble(out = []) {
-    const len = this.#readLength()
-    if ((len & 7) !== 0) {
-      throw new ProtobufError(
-        'truncated',
-        'Packed double byte length is not a multiple of 8',
-        this.pos
-      )
-    }
-    const count = len >>> 3
-    if (out.length + count > this.maxRepeatedLength) {
-      throw new ProtobufError(
-        'max-repeated',
-        `Repeated field exceeds maximum length of ${this.maxRepeatedLength}`,
-        this.pos
-      )
-    }
-    const view = this.#getView()
-    let p = this.pos
-    const targetEnd = p + len
-    while (p < targetEnd) {
-      out.push(view.getFloat64(p, true))
-      p += 8
-    }
-    this.pos = targetEnd
+    this.#readPackedFixed(out, 8, PF_DOUBLE)
     return out
   }
 }

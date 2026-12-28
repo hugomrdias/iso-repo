@@ -89,33 +89,33 @@ for await (const frame of readDelimited(byteStream, {
 
 ## Benchmarks
 
-Measured on Node.js `v26.13.1` (Apple Silicon) via [`bench/bench.js`](./bench/bench.js); sizes are `esbuild --minify` + `gzip -9`, and `iso-protobuf` keeps all default security guards enabled.
+Measured on Node.js `v26.15.1` (Apple Silicon) via [`bench/bench.js`](./bench/bench.js); sizes are `esbuild --minify` + `gzip -9`, and `iso-protobuf` keeps all default security guards enabled.
 
 ### Overview — Decode Medium Nested Order (539 B)
 
 | Library                     |    Throughput |         Memory | Size (gzip) |  Deps |
 | :-------------------------- | ------------: | -------------: | ----------: | ----: |
-| **`iso-protobuf`** (wire)   | **238 MiB/s** |     3.35 KB/op |      5.1 KB | **0** |
-| **`iso-protobuf`** (schema) |     139 MiB/s |     3.84 KB/op |     10.8 KB | **0** |
-| `protobufjs`                |     114 MiB/s | **1.58 KB/op** |     29.8 KB |    11 |
-| `@bufbuild/protobuf`        |     105 MiB/s |    15.09 KB/op |     28.6 KB | **0** |
-| `pbf`                       |     102 MiB/s |     7.99 KB/op |  **2.3 KB** |     1 |
+| **`iso-protobuf`** (wire)   | **244 MiB/s** |     3.46 KB/op |      5.3 KB | **0** |
+| **`iso-protobuf`** (schema) |     139 MiB/s |     3.95 KB/op |     11.3 KB | **0** |
+| `protobufjs`                |     117 MiB/s | **2.09 KB/op** |     29.8 KB |    11 |
+| `@bufbuild/protobuf`        |     109 MiB/s |    14.98 KB/op |     28.6 KB | **0** |
+| `pbf`                       |     102 MiB/s |     8.01 KB/op |  **2.3 KB** |     1 |
 
 ### Workloads (MiB/s)
 
 | Workload                         | `iso-protobuf` (wire) | `iso-protobuf` (schema) | `pbf` | `protobufjs` | `@bufbuild/protobuf` |
 | :------------------------------- | --------------------: | ----------------------: | ----: | -----------: | -------------------: |
-| Decode: Small RPC (154 B)        |               **529** |                     370 |   399 |          290 |                  272 |
-| Encode: Small RPC (154 B)        |                   261 |                     290 |   155 |      **394** |                  209 |
-| Decode: Medium Order (539 B)     |               **238** |                     139 |   102 |          114 |                  105 |
-| Encode: Medium Order (539 B)     |               **222** |                     157 |   147 |         96.9 |                  133 |
-| Decode: DAG-PB 32 links (1.9 KB) |               **543** |                     324 |   311 |          308 |                  226 |
-| Encode: DAG-PB 32 links (1.9 KB) |               **491** |                     344 |   310 |          285 |                  311 |
-| Decode: Large Batch (24.6 KB)    |               **479** |                     271 |   266 |          207 |                  188 |
-| Encode: Large Batch (24.6 KB)    |               **448** |                     327 |   375 |          188 |                  310 |
+| Decode: Small RPC (154 B)        |               **542** |                     376 |   403 |          288 |                  269 |
+| Encode: Small RPC (154 B)        |                   247 |                     266 |   152 |      **401** |                  199 |
+| Decode: Medium Order (539 B)     |               **244** |                     139 |   102 |          117 |                  109 |
+| Encode: Medium Order (539 B)     |               **221** |                     155 |   143 |          105 |                  132 |
+| Decode: DAG-PB 32 links (1.9 KB) |               **517** |                     316 |   322 |          313 |                  252 |
+| Encode: DAG-PB 32 links (1.9 KB) |               **492** |                     341 |   317 |          305 |                  318 |
+| Decode: Large Batch (24.6 KB)    |               **489** |                     260 |   290 |          209 |                  207 |
+| Encode: Large Batch (24.6 KB)    |               **446** |                     314 |   377 |          201 |                  321 |
 
 - **Zero `eval` / `new Function`**: Unlike `protobufjs` (which uses `@protobufjs/codegen` `new Function` JIT and `long`), `iso-protobuf` runs natively under strict CSP and Cloudflare Workers with full 64-bit `BigInt` precision.
-- **Tree-shaken subpaths**: `iso-protobuf/wire` is `2.1 KB` gzip, `iso-protobuf/scanner` is `2.6 KB` gzip, tree-shaken `ProtoReader`/`ProtoWriter` is `5.1 KB` gzip, and full `iso-protobuf` root (including declarative `message()`) is `10.8 KB` gzip (`0` runtime dependencies).
+- **Tree-shaken subpaths**: `iso-protobuf/wire` is `1.9 KB` gzip, `iso-protobuf/scanner` is `2.7 KB` gzip, tree-shaken `ProtoReader`/`ProtoWriter` is `5.3 KB` gzip, and full `iso-protobuf` root (including declarative `message()`) is `11.3 KB` gzip (`0` runtime dependencies).
 
 Run locally:
 

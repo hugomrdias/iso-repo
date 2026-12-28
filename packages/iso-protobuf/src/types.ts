@@ -417,6 +417,54 @@ export interface MapFieldBuilder {
 }
 
 /**
+ * Strongly-typed scalar field builder function for a given scalar type.
+ */
+export type ScalarFieldBuilder<T extends ScalarTypeName> = <
+  const TOpt extends boolean = false,
+  const TReq extends boolean = false,
+>(
+  no: number,
+  options?: ScalarFieldOptions<T, TOpt, TReq>
+) => ScalarFieldDescriptor<T, TOpt, TReq>
+
+/**
+ * Concise, strongly-typed field builder namespace exported as `f` / `field`.
+ */
+export interface FieldBuilders {
+  readonly double: ScalarFieldBuilder<'double'>
+  readonly float: ScalarFieldBuilder<'float'>
+  readonly int32: ScalarFieldBuilder<'int32'>
+  readonly int64: ScalarFieldBuilder<'int64'>
+  readonly uint32: ScalarFieldBuilder<'uint32'>
+  readonly uint64: ScalarFieldBuilder<'uint64'>
+  readonly sint32: ScalarFieldBuilder<'sint32'>
+  readonly sint64: ScalarFieldBuilder<'sint64'>
+  readonly fixed32: ScalarFieldBuilder<'fixed32'>
+  readonly fixed64: ScalarFieldBuilder<'fixed64'>
+  readonly sfixed32: ScalarFieldBuilder<'sfixed32'>
+  readonly sfixed64: ScalarFieldBuilder<'sfixed64'>
+  readonly bool: ScalarFieldBuilder<'bool'>
+  readonly string: ScalarFieldBuilder<'string'>
+  readonly bytes: ScalarFieldBuilder<'bytes'>
+  readonly enum: ScalarFieldBuilder<'enum'>
+  message<
+    T,
+    TIn = Partial<T>,
+    const TReq extends boolean = false,
+    TWithMaps = T,
+  >(
+    no: number,
+    msgRef: MessageRef<T, TIn, TWithMaps>,
+    options?: MessageFieldOptions<TReq>
+  ): MessageFieldDescriptor<T, TIn, TReq, TWithMaps>
+  readonly repeated: RepeatedFieldBuilder
+  readonly map: MapFieldBuilder
+  oneof<TFields extends Record<string, OneofMemberDescriptor>>(
+    fields: TFields
+  ): OneofFieldDescriptor<TFields>
+}
+
+/**
  * Any field descriptor accepted inside a message definition.
  */
 export type FieldDescriptor =

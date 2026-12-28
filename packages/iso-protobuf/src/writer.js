@@ -6,10 +6,11 @@
  * @module
  */
 
-import { ProtobufError } from './errors.js'
+import { fail } from './errors.js'
 import { isUint8Array, utf8Length, writeUtf8 } from './utf8.js'
 import {
   tag as encodeTag,
+  varintLengthHi32,
   varintLengthUint32,
   zigzagEncode32,
   zigzagEncode64,
@@ -25,8 +26,37 @@ const MAX_UINT32 = 0xffff_ffff
 const MIN_INT64 = -0x8000_0000_0000_0000n
 const MAX_INT64 = 0x7fff_ffff_ffff_ffffn
 const MAX_UINT64 = 0xffff_ffff_ffff_ffffn
-
 const DEFAULT_INITIAL_CAPACITY = 256
+
+/**
+ * @param {number} value
+ * @param {number} min
+ * @param {number} max
+ * @param {string} label
+ * @param {number} pos
+ */
+function assertIntRange(value, min, max, label, pos) {
+  if (!Number.isInteger(value) || value < min || value > max) {
+    fail('invalid-value', `${label} value out of valid range`, pos)
+  }
+}
+
+/**
+ * @param {bigint} value
+ * @param {bigint} min
+ * @param {bigint} max
+ * @param {string} label
+ * @param {number} pos
+ */
+function assertBigIntRange(value, min, max, label, pos) {
+  if (typeof value !== 'bigint' || value < min || value > max) {
+    fail(
+      'invalid-value',
+      `${label} value must be a 64-bit bigint in valid range`,
+      pos
+    )
+  }
+}
 
 /**
  * Direct-buffer Protocol Buffers wire writer.
@@ -51,7 +81,7 @@ export class ProtoWriter {
   constructor(options) {
     const initial = options?.initialCapacity ?? DEFAULT_INITIAL_CAPACITY
     if (!Number.isInteger(initial) || initial < 1) {
-      throw new ProtobufError(
+      fail(
         'invalid-value',
         'ProtoWriter initialCapacity must be a positive integer'
       )
@@ -62,7 +92,7 @@ export class ProtoWriter {
       Number.isNaN(maxBytes) ||
       maxBytes < 0
     ) {
-      throw new ProtobufError(
+      fail(
         'invalid-value',
         'ProtoWriter maxBytes must be a non-negative number'
       )
@@ -94,7 +124,7 @@ export class ProtoWriter {
   #ensure(extra) {
     const needed = this.#pos + extra
     if (needed > this.#maxBytes) {
-      throw new ProtobufError(
+      fail(
         'max-bytes',
         `Encoded message exceeds maximum byte limit of ${this.#maxBytes}`,
         this.#pos
@@ -103,9 +133,7 @@ export class ProtoWriter {
     if (needed <= this.#buf.length) return
     let nextCap =
       this.#buf.length === 0 ? Math.max(16, needed) : this.#buf.length * 2
-    while (nextCap < needed) {
-      nextCap *= 2
-    }
+    while (nextCap < needed) nextCap *= 2
     if (nextCap > this.#maxBytes && Number.isFinite(this.#maxBytes)) {
       nextCap = this.#maxBytes
     }
@@ -160,13 +188,7 @@ export class ProtoWriter {
       return
     }
     if (this.#pos + 10 > this.#buf.length) {
-      let exact = 5
-      if (hi >= 0x8000_0000) exact = 10
-      else if (hi >= 0x100_0000) exact = 9
-      else if (hi >= 0x2_0000) exact = 8
-      else if (hi >= 0x400) exact = 7
-      else if (hi >= 0x8) exact = 6
-      this.#ensure(exact)
+      this.#ensure(varintLengthHi32(hi))
     }
     const buf = this.#buf
     let p = this.#pos
@@ -188,6 +210,36 @@ export class ProtoWriter {
     }
     buf[p++] = h
     this.#pos = p
+  }
+
+  /** @param {number} value */
+  #writeLe32(value) {
+    this.#ensure(4)
+    const buf = this.#buf
+    const p = this.#pos
+    buf[p] = value & 0xff
+    buf[p + 1] = (value >>> 8) & 0xff
+    buf[p + 2] = (value >>> 16) & 0xff
+    buf[p + 3] = (value >>> 24) & 0xff
+    this.#pos = p + 4
+  }
+
+  /** @param {bigint} value */
+  #writeLe64(value) {
+    this.#ensure(8)
+    const lo = Number(value & 0xffff_ffffn)
+    const hi = Number(value >> 32n)
+    const buf = this.#buf
+    const p = this.#pos
+    buf[p] = lo & 0xff
+    buf[p + 1] = (lo >>> 8) & 0xff
+    buf[p + 2] = (lo >>> 16) & 0xff
+    buf[p + 3] = (lo >>> 24) & 0xff
+    buf[p + 4] = hi & 0xff
+    buf[p + 5] = (hi >>> 8) & 0xff
+    buf[p + 6] = (hi >>> 16) & 0xff
+    buf[p + 7] = (hi >>> 24) & 0xff
+    this.#pos = p + 8
   }
 
   /**
@@ -217,237 +269,91 @@ export class ProtoWriter {
     return this.rawTag(encodeTag(fieldNumber, wt))
   }
 
-  /**
-   * Write an unsigned 32-bit varint (`uint32`).
-   *
-   * @param {number} value
-   * @returns {this}
-   */
+  /** @param {number} value @returns {this} */
   uint32(value) {
-    if (!Number.isInteger(value) || value < 0 || value > MAX_UINT32) {
-      throw new ProtobufError(
-        'invalid-value',
-        'uint32 value must be an integer in 0..4294967295',
-        this.#pos
-      )
-    }
+    assertIntRange(value, 0, MAX_UINT32, 'uint32', this.#pos)
     this.#writeU32(value)
     return this
   }
 
-  /**
-   * Write a signed 32-bit varint (`int32`). Negative values are sign-extended
-   * to 10-byte 64-bit two's complement per the Protobuf wire specification.
-   *
-   * @param {number} value
-   * @returns {this}
-   */
+  /** @param {number} value @returns {this} */
   int32(value) {
-    if (!Number.isInteger(value) || value < MIN_INT32 || value > MAX_INT32) {
-      throw new ProtobufError(
-        'invalid-value',
-        'int32 value must be a signed 32-bit integer',
-        this.#pos
-      )
-    }
-    if (value >= 0) {
-      this.#writeU32(value)
-      return this
-    }
-    this.#writeU64Parts(value >>> 0, 0xffff_ffff)
+    assertIntRange(value, MIN_INT32, MAX_INT32, 'int32', this.#pos)
+    if (value >= 0) this.#writeU32(value)
+    else this.#writeU64Parts(value >>> 0, 0xffff_ffff)
     return this
   }
 
-  /**
-   * Write a ZigZag-encoded signed 32-bit varint (`sint32`).
-   *
-   * @param {number} value
-   * @returns {this}
-   */
+  /** @param {number} value @returns {this} */
   sint32(value) {
     this.#writeU32(zigzagEncode32(value))
     return this
   }
 
-  /**
-   * Write an unsigned 64-bit `bigint` varint (`uint64`).
-   *
-   * @param {bigint} value
-   * @returns {this}
-   */
+  /** @param {bigint} value @returns {this} */
   uint64(value) {
-    if (typeof value !== 'bigint' || value < 0n || value > MAX_UINT64) {
-      throw new ProtobufError(
-        'invalid-value',
-        'uint64 value must be a bigint in 0n..2^64-1',
-        this.#pos
-      )
-    }
+    assertBigIntRange(value, 0n, MAX_UINT64, 'uint64', this.#pos)
     this.#writeU64Parts(Number(value & 0xffff_ffffn), Number(value >> 32n))
     return this
   }
 
-  /**
-   * Write a signed 64-bit `bigint` varint (`int64`).
-   *
-   * @param {bigint} value
-   * @returns {this}
-   */
+  /** @param {bigint} value @returns {this} */
   int64(value) {
-    if (typeof value !== 'bigint' || value < MIN_INT64 || value > MAX_INT64) {
-      throw new ProtobufError(
-        'invalid-value',
-        'int64 value must be a signed 64-bit bigint',
-        this.#pos
-      )
-    }
+    assertBigIntRange(value, MIN_INT64, MAX_INT64, 'int64', this.#pos)
     const u = value < 0n ? BigInt.asUintN(64, value) : value
     this.#writeU64Parts(Number(u & 0xffff_ffffn), Number(u >> 32n))
     return this
   }
 
-  /**
-   * Write a ZigZag-encoded signed 64-bit `bigint` varint (`sint64`).
-   *
-   * @param {bigint} value
-   * @returns {this}
-   */
+  /** @param {bigint} value @returns {this} */
   sint64(value) {
     const u = zigzagEncode64(value)
     this.#writeU64Parts(Number(u & 0xffff_ffffn), Number(u >> 32n))
     return this
   }
 
-  /**
-   * Write a `bool` varint (`0` or `1`).
-   *
-   * @param {boolean} value
-   * @returns {this}
-   */
+  /** @param {boolean} value @returns {this} */
   bool(value) {
     if (typeof value !== 'boolean') {
-      throw new ProtobufError(
-        'invalid-value',
-        'bool value must be a boolean',
-        this.#pos
-      )
+      fail('invalid-value', 'bool value must be a boolean', this.#pos)
     }
     this.#ensure(1)
     this.#buf[this.#pos++] = value ? 1 : 0
     return this
   }
 
-  /**
-   * Write a little-endian unsigned 32-bit fixed integer (`fixed32`).
-   *
-   * @param {number} value
-   * @returns {this}
-   */
+  /** @param {number} value @returns {this} */
   fixed32(value) {
-    if (!Number.isInteger(value) || value < 0 || value > MAX_UINT32) {
-      throw new ProtobufError(
-        'invalid-value',
-        'fixed32 value must be an unsigned 32-bit integer',
-        this.#pos
-      )
-    }
-    this.#ensure(4)
-    const buf = this.#buf
-    const p = this.#pos
-    buf[p] = value & 0xff
-    buf[p + 1] = (value >>> 8) & 0xff
-    buf[p + 2] = (value >>> 16) & 0xff
-    buf[p + 3] = (value >>> 24) & 0xff
-    this.#pos = p + 4
+    assertIntRange(value, 0, MAX_UINT32, 'fixed32', this.#pos)
+    this.#writeLe32(value)
     return this
   }
 
-  /**
-   * Write a little-endian signed 32-bit fixed integer (`sfixed32`).
-   *
-   * @param {number} value
-   * @returns {this}
-   */
+  /** @param {number} value @returns {this} */
   sfixed32(value) {
-    if (!Number.isInteger(value) || value < MIN_INT32 || value > MAX_INT32) {
-      throw new ProtobufError(
-        'invalid-value',
-        'sfixed32 value must be a signed 32-bit integer',
-        this.#pos
-      )
-    }
-    this.#ensure(4)
-    const buf = this.#buf
-    const p = this.#pos
-    buf[p] = value & 0xff
-    buf[p + 1] = (value >>> 8) & 0xff
-    buf[p + 2] = (value >>> 16) & 0xff
-    buf[p + 3] = (value >>> 24) & 0xff
-    this.#pos = p + 4
+    assertIntRange(value, MIN_INT32, MAX_INT32, 'sfixed32', this.#pos)
+    this.#writeLe32(value)
     return this
   }
 
-  /**
-   * Write a little-endian unsigned 64-bit `bigint` (`fixed64`).
-   *
-   * @param {bigint} value
-   * @returns {this}
-   */
+  /** @param {bigint} value @returns {this} */
   fixed64(value) {
-    if (typeof value !== 'bigint' || value < 0n || value > MAX_UINT64) {
-      throw new ProtobufError(
-        'invalid-value',
-        'fixed64 value must be an unsigned 64-bit bigint',
-        this.#pos
-      )
-    }
-    this.#ensure(8)
-    const lo = Number(value & 0xffff_ffffn)
-    const hi = Number(value >> 32n)
-    const buf = this.#buf
-    const p = this.#pos
-    buf[p] = lo & 0xff
-    buf[p + 1] = (lo >>> 8) & 0xff
-    buf[p + 2] = (lo >>> 16) & 0xff
-    buf[p + 3] = (lo >>> 24) & 0xff
-    buf[p + 4] = hi & 0xff
-    buf[p + 5] = (hi >>> 8) & 0xff
-    buf[p + 6] = (hi >>> 16) & 0xff
-    buf[p + 7] = (hi >>> 24) & 0xff
-    this.#pos = p + 8
+    assertBigIntRange(value, 0n, MAX_UINT64, 'fixed64', this.#pos)
+    this.#writeLe64(value)
     return this
   }
 
-  /**
-   * Write a little-endian signed 64-bit `bigint` (`sfixed64`).
-   *
-   * @param {bigint} value
-   * @returns {this}
-   */
+  /** @param {bigint} value @returns {this} */
   sfixed64(value) {
-    if (typeof value !== 'bigint' || value < MIN_INT64 || value > MAX_INT64) {
-      throw new ProtobufError(
-        'invalid-value',
-        'sfixed64 value must be a signed 64-bit bigint',
-        this.#pos
-      )
-    }
-    return this.fixed64(value < 0n ? BigInt.asUintN(64, value) : value)
+    assertBigIntRange(value, MIN_INT64, MAX_INT64, 'sfixed64', this.#pos)
+    this.#writeLe64(value < 0n ? BigInt.asUintN(64, value) : value)
+    return this
   }
 
-  /**
-   * Write a little-endian IEEE 754 32-bit float (`float`).
-   *
-   * @param {number} value
-   * @returns {this}
-   */
+  /** @param {number} value @returns {this} */
   float(value) {
     if (typeof value !== 'number') {
-      throw new ProtobufError(
-        'invalid-value',
-        'float value must be a number',
-        this.#pos
-      )
+      fail('invalid-value', 'float value must be a number', this.#pos)
     }
     this.#ensure(4)
     this.#getView().setFloat32(this.#pos, value, true)
@@ -455,19 +361,10 @@ export class ProtoWriter {
     return this
   }
 
-  /**
-   * Write a little-endian IEEE 754 64-bit double (`double`).
-   *
-   * @param {number} value
-   * @returns {this}
-   */
+  /** @param {number} value @returns {this} */
   double(value) {
     if (typeof value !== 'number') {
-      throw new ProtobufError(
-        'invalid-value',
-        'double value must be a number',
-        this.#pos
-      )
+      fail('invalid-value', 'double value must be a number', this.#pos)
     }
     this.#ensure(8)
     this.#getView().setFloat64(this.#pos, value, true)
@@ -483,20 +380,10 @@ export class ProtoWriter {
    */
   bytes(value) {
     if (!isUint8Array(value)) {
-      throw new ProtobufError(
-        'invalid-value',
-        'bytes field value must be a Uint8Array',
-        this.#pos
-      )
+      fail('invalid-value', 'bytes field value must be a Uint8Array', this.#pos)
     }
-    const len = value.length
-    this.#writeU32(len)
-    if (len > 0) {
-      this.#ensure(len)
-      this.#buf.set(value, this.#pos)
-      this.#pos += len
-    }
-    return this
+    this.#writeU32(value.length)
+    return this.rawBytes(value)
   }
 
   /**
@@ -526,11 +413,7 @@ export class ProtoWriter {
    */
   string(value) {
     if (typeof value !== 'string') {
-      throw new ProtobufError(
-        'invalid-value',
-        'string field value must be a string',
-        this.#pos
-      )
+      fail('invalid-value', 'string field value must be a string', this.#pos)
     }
     const strLen = value.length
     if (strLen === 0) {
@@ -539,9 +422,6 @@ export class ProtoWriter {
       return this
     }
 
-    // Fast path: strings < 42 UTF-16 code units are guaranteed < 128 UTF-8 bytes
-    // (1-byte length prefix), so we write in a single pass when worst-case space
-    // fits within maxBytes. Otherwise fall through to exact utf8Length().
     if (strLen < 42 && this.#pos + 1 + strLen * 3 <= this.#maxBytes) {
       this.#ensure(1 + strLen * 3)
       const buf = this.#buf
@@ -570,9 +450,7 @@ export class ProtoWriter {
     if (byteLen === strLen) {
       const buf = this.#buf
       let p = this.#pos
-      for (let i = 0; i < strLen; i++) {
-        buf[p++] = value.charCodeAt(i)
-      }
+      for (let i = 0; i < strLen; i++) buf[p++] = value.charCodeAt(i)
       this.#pos = p
     } else {
       this.#pos += writeUtf8(this.#buf, this.#pos, value)
@@ -622,96 +500,74 @@ export class ProtoWriter {
     return this
   }
 
-  /**
-   * Write a packed `int32` repeated field (length prefix + varints).
-   *
-   * @param {readonly number[]} values
-   * @returns {this}
-   */
+  /** @param {readonly number[]} values @returns {this} */
   packedInt32(values) {
-    const lenPos = this.beginBytes()
-    for (let i = 0; i < values.length; i++) {
-      this.int32(values[i])
-    }
-    return this.endBytes(lenPos)
+    const tok = this.beginBytes()
+    for (let i = 0; i < values.length; i++) this.int32(values[i])
+    return this.endBytes(tok)
   }
 
-  /**
-   * Write a packed `uint32` repeated field.
-   *
-   * @param {readonly number[]} values
-   * @returns {this}
-   */
+  /** @param {readonly number[]} values @returns {this} */
   packedUint32(values) {
-    const lenPos = this.beginBytes()
-    for (let i = 0; i < values.length; i++) {
-      this.uint32(values[i])
-    }
-    return this.endBytes(lenPos)
+    const tok = this.beginBytes()
+    for (let i = 0; i < values.length; i++) this.uint32(values[i])
+    return this.endBytes(tok)
   }
 
-  /**
-   * Write a packed `sint32` repeated field.
-   *
-   * @param {readonly number[]} values
-   * @returns {this}
-   */
+  /** @param {readonly number[]} values @returns {this} */
   packedSint32(values) {
-    const lenPos = this.beginBytes()
-    for (let i = 0; i < values.length; i++) {
-      this.sint32(values[i])
-    }
-    return this.endBytes(lenPos)
+    const tok = this.beginBytes()
+    for (let i = 0; i < values.length; i++) this.sint32(values[i])
+    return this.endBytes(tok)
   }
 
-  /**
-   * Write a packed `int64` repeated field.
-   *
-   * @param {readonly bigint[]} values
-   * @returns {this}
-   */
+  /** @param {readonly bigint[]} values @returns {this} */
   packedInt64(values) {
-    const lenPos = this.beginBytes()
-    for (let i = 0; i < values.length; i++) {
-      this.int64(values[i])
-    }
-    return this.endBytes(lenPos)
+    const tok = this.beginBytes()
+    for (let i = 0; i < values.length; i++) this.int64(values[i])
+    return this.endBytes(tok)
   }
 
-  /**
-   * Write a packed `uint64` repeated field.
-   *
-   * @param {readonly bigint[]} values
-   * @returns {this}
-   */
+  /** @param {readonly bigint[]} values @returns {this} */
   packedUint64(values) {
-    const lenPos = this.beginBytes()
-    for (let i = 0; i < values.length; i++) {
-      this.uint64(values[i])
-    }
-    return this.endBytes(lenPos)
+    const tok = this.beginBytes()
+    for (let i = 0; i < values.length; i++) this.uint64(values[i])
+    return this.endBytes(tok)
   }
 
-  /**
-   * Write a packed `sint64` repeated field.
-   *
-   * @param {readonly bigint[]} values
-   * @returns {this}
-   */
+  /** @param {readonly bigint[]} values @returns {this} */
   packedSint64(values) {
-    const lenPos = this.beginBytes()
-    for (let i = 0; i < values.length; i++) {
-      this.sint64(values[i])
-    }
-    return this.endBytes(lenPos)
+    const tok = this.beginBytes()
+    for (let i = 0; i < values.length; i++) this.sint64(values[i])
+    return this.endBytes(tok)
   }
 
-  /**
-   * Write a packed `bool` repeated field.
-   *
-   * @param {readonly boolean[]} values
-   * @returns {this}
-   */
+  /** @param {readonly number[]} values @param {boolean} isDouble @returns {this} */
+  #packedIEEE(values, isDouble) {
+    const stride = isDouble ? 8 : 4
+    const byteLen = values.length * stride
+    this.#writeU32(byteLen)
+    this.#ensure(byteLen)
+    const view = this.#getView()
+    let p = this.#pos
+    for (let i = 0; i < values.length; i++) {
+      const v = values[i]
+      if (typeof v !== 'number') {
+        fail(
+          'invalid-value',
+          `${isDouble ? 'double' : 'float'} value must be a number`,
+          p
+        )
+      }
+      if (isDouble) view.setFloat64(p, v, true)
+      else view.setFloat32(p, v, true)
+      p += stride
+    }
+    this.#pos = p
+    return this
+  }
+
+  /** @param {readonly boolean[]} values @returns {this} */
   packedBool(values) {
     const len = values.length
     this.#writeU32(len)
@@ -721,11 +577,7 @@ export class ProtoWriter {
     for (let i = 0; i < len; i++) {
       const v = values[i]
       if (typeof v !== 'boolean') {
-        throw new ProtobufError(
-          'invalid-value',
-          'bool value must be a boolean',
-          p
-        )
+        fail('invalid-value', 'bool value must be a boolean', p)
       }
       buf[p++] = v ? 1 : 0
     }
@@ -733,124 +585,46 @@ export class ProtoWriter {
     return this
   }
 
-  /**
-   * Write a packed `fixed32` repeated field.
-   *
-   * @param {readonly number[]} values
-   * @returns {this}
-   */
+  /** @param {readonly number[]} values @returns {this} */
   packedFixed32(values) {
-    const byteLen = values.length * 4
-    this.#writeU32(byteLen)
-    this.#ensure(byteLen)
-    for (let i = 0; i < values.length; i++) {
-      this.fixed32(values[i])
-    }
+    this.#writeU32(values.length * 4)
+    this.#ensure(values.length * 4)
+    for (let i = 0; i < values.length; i++) this.fixed32(values[i])
     return this
   }
 
-  /**
-   * Write a packed `sfixed32` repeated field.
-   *
-   * @param {readonly number[]} values
-   * @returns {this}
-   */
+  /** @param {readonly number[]} values @returns {this} */
   packedSfixed32(values) {
-    const byteLen = values.length * 4
-    this.#writeU32(byteLen)
-    this.#ensure(byteLen)
-    for (let i = 0; i < values.length; i++) {
-      this.sfixed32(values[i])
-    }
+    this.#writeU32(values.length * 4)
+    this.#ensure(values.length * 4)
+    for (let i = 0; i < values.length; i++) this.sfixed32(values[i])
     return this
   }
 
-  /**
-   * Write a packed `fixed64` repeated field.
-   *
-   * @param {readonly bigint[]} values
-   * @returns {this}
-   */
+  /** @param {readonly bigint[]} values @returns {this} */
   packedFixed64(values) {
-    const byteLen = values.length * 8
-    this.#writeU32(byteLen)
-    this.#ensure(byteLen)
-    for (let i = 0; i < values.length; i++) {
-      this.fixed64(values[i])
-    }
+    this.#writeU32(values.length * 8)
+    this.#ensure(values.length * 8)
+    for (let i = 0; i < values.length; i++) this.fixed64(values[i])
     return this
   }
 
-  /**
-   * Write a packed `sfixed64` repeated field.
-   *
-   * @param {readonly bigint[]} values
-   * @returns {this}
-   */
+  /** @param {readonly bigint[]} values @returns {this} */
   packedSfixed64(values) {
-    const byteLen = values.length * 8
-    this.#writeU32(byteLen)
-    this.#ensure(byteLen)
-    for (let i = 0; i < values.length; i++) {
-      this.sfixed64(values[i])
-    }
+    this.#writeU32(values.length * 8)
+    this.#ensure(values.length * 8)
+    for (let i = 0; i < values.length; i++) this.sfixed64(values[i])
     return this
   }
 
-  /**
-   * Write a packed `float` repeated field.
-   *
-   * @param {readonly number[]} values
-   * @returns {this}
-   */
+  /** @param {readonly number[]} values @returns {this} */
   packedFloat(values) {
-    const byteLen = values.length * 4
-    this.#writeU32(byteLen)
-    this.#ensure(byteLen)
-    const view = this.#getView()
-    let p = this.#pos
-    for (let i = 0; i < values.length; i++) {
-      const v = values[i]
-      if (typeof v !== 'number') {
-        throw new ProtobufError(
-          'invalid-value',
-          'float value must be a number',
-          p
-        )
-      }
-      view.setFloat32(p, v, true)
-      p += 4
-    }
-    this.#pos = p
-    return this
+    return this.#packedIEEE(values, false)
   }
 
-  /**
-   * Write a packed `double` repeated field.
-   *
-   * @param {readonly number[]} values
-   * @returns {this}
-   */
+  /** @param {readonly number[]} values @returns {this} */
   packedDouble(values) {
-    const byteLen = values.length * 8
-    this.#writeU32(byteLen)
-    this.#ensure(byteLen)
-    const view = this.#getView()
-    let p = this.#pos
-    for (let i = 0; i < values.length; i++) {
-      const v = values[i]
-      if (typeof v !== 'number') {
-        throw new ProtobufError(
-          'invalid-value',
-          'double value must be a number',
-          p
-        )
-      }
-      view.setFloat64(p, v, true)
-      p += 8
-    }
-    this.#pos = p
-    return this
+    return this.#packedIEEE(values, true)
   }
 
   /**
