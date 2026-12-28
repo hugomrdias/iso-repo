@@ -4,6 +4,7 @@
 
 ## Packages
 
+- [iso-asn1](https://github.com/hugomrdias/iso-repo/tree/main/packages/iso-asn1) - Fast, strict, zero-dependency isomorphic ASN.1 DER/BER TLV codec, PEM framing codec, and SPKI / PKCS#8 / ECDSA / X.509 certificate & CSR primitives.
 - [iso-base](https://github.com/hugomrdias/iso-repo/tree/main/packages/iso-base) - Isomorphic utilities for webcrypto, rfc4648 encoding, leb128 encoding, utf8 encoding and buffer sources.
 - [iso-cbor](https://github.com/hugomrdias/iso-repo/tree/main/packages/iso-cbor) - Fast, strict, zero-dependency isomorphic CBOR (RFC 8949), CDE, COSE, DAG-CBOR, and streaming boundary scanner.
 - [iso-csv-codec](https://github.com/hugomrdias/iso-repo/tree/main/packages/iso-csv-codec) - Fast, strict, zero-dependency isomorphic RFC 4180 CSV & TSV parser, serializer, and Web Streams / async-iterable streaming codec.

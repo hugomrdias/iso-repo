@@ -1,0 +1,92 @@
+{
+  "name": "iso-asn1",
+  "type": "module",
+  "version": "0.1.0",
+  "description": "Fast, strict, zero-dependency isomorphic ASN.1 DER/BER TLV codec, PEM framing codec, and SPKI / PKCS#8 / ECDSA / X.509 certificate & CSR primitives",
+  "author": "Hugo Dias <hugomrdias@gmail.com> (hugodias.me)",
+  "license": "MIT",
+  "homepage": "https://github.com/hugomrdias/iso-repo/tree/main/packages/iso-asn1",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hugomrdias/iso-repo.git",
+    "directory": "packages/iso-asn1"
+  },
+  "bugs": {
+    "url": "https://github.com/hugomrdias/iso-repo/issues"
+  },
+  "keywords": [
+    "asn1",
+    "der",
+    "ber",
+    "pem",
+    "x509",
+    "csr",
+    "spki",
+    "pkcs8",
+    "ecdsa",
+    "oid",
+    "pki",
+    "isomorphic",
+    "zero-dependency"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./src/index.js"
+    },
+    "./pem": {
+      "types": "./dist/src/pem.d.ts",
+      "default": "./src/pem.js"
+    },
+    "./pki": {
+      "types": "./dist/src/pki.d.ts",
+      "default": "./src/pki.js"
+    },
+    "./primitives": {
+      "types": "./dist/src/primitives.d.ts",
+      "default": "./src/primitives.js"
+    },
+    "./types": {
+      "types": "./dist/src/types.d.ts"
+    }
+  },
+  "main": "src/index.js",
+  "types": "dist/src/index.d.ts",
+  "sideEffects": false,
+  "typesVersions": {
+    "*": {
+      "pem": [
+        "dist/src/pem"
+      ],
+      "pki": [
+        "dist/src/pki"
+      ],
+      "primitives": [
+        "dist/src/primitives"
+      ],
+      "types": [
+        "dist/src/types"
+      ]
+    }
+  },
+  "files": [
+    "src",
+    "dist/src/**/*.d.ts",
+    "dist/src/**/*.d.ts.map"
+  ],
+  "scripts": {
+    "lint": "tsc --build && biome check --no-errors-on-unmatched --files-ignore-unknown=true .",
+    "test": "tsc --build && pnpm run test:node && pnpm run test:browser",
+    "test:node": "playwright-test 'test/**/!(*.browser).test.js' --mode node --test-timeout 60000",
+    "test:browser": "playwright-test 'test/**/!(*.node).test.js' --test-timeout 60000"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "playwright-test": "catalog:",
+    "typescript": "catalog:"
+  },
+  "publishConfig": {
+    "provenance": true
+  }
+}
