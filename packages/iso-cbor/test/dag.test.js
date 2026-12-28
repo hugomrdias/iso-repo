@@ -213,5 +213,9 @@ describe('iso-cbor/dag (IPLD DAG-CBOR 0x71)', () => {
       'non-canonical'
     )
     assert.equal(dagCbor.decode(f64Half, { rejectIntegralFloats: true }), 1.5)
+
+    // Plain object with `{ asCID: undefined, bytes }` must not be misidentified as a CID
+    const notCid = { asCID: undefined, bytes: new Uint8Array([1, 2, 3]) }
+    assertCborError(() => dagCbor.encode(notCid), 'unsupported-type')
   })
 })

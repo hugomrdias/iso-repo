@@ -209,6 +209,33 @@ function putHeadNum(state, major, arg) {
  */
 function putBytes(state, bytes) {
   const len = bytes.length
+  if (len >= 4096) {
+    putHeadNum(state, 2, len)
+    if (state.pos > 0) {
+      let piece
+      if (state.usesScratch) {
+        piece = state.buf.slice(0, state.pos)
+      } else {
+        piece = state.buf.subarray(0, state.pos)
+        state.buf = state.buf.subarray(state.pos)
+        state.view = null
+      }
+      if (state.chunks === null) {
+        state.chunks = [piece]
+      } else {
+        state.chunks.push(piece)
+      }
+      state.totalLen += state.pos
+      state.pos = 0
+    }
+    if (state.chunks === null) {
+      state.chunks = [bytes]
+    } else {
+      state.chunks.push(bytes)
+    }
+    state.totalLen += len
+    return
+  }
   if (state.pos + 9 + len > state.buf.length) ensure(state, 9 + len)
   putHeadNum(state, 2, len)
   state.buf.set(bytes, state.pos)
@@ -374,27 +401,28 @@ function putNumber(state, val) {
         'NaN is not permitted by this CBOR profile'
       )
     }
-    ensure(state, 3)
-    state.buf[state.pos++] = 0xf9
-    state.buf[state.pos++] = 0x7e
-    state.buf[state.pos++] = 0x00
-    return
-  }
-  if (!Number.isFinite(val)) {
+    if (cfg.floatEncoding === 'preferred') {
+      ensure(state, 3)
+      state.buf[state.pos++] = 0xf9
+      state.buf[state.pos++] = 0x7e
+      state.buf[state.pos++] = 0x00
+      return
+    }
+  } else if (!Number.isFinite(val)) {
     if (!cfg.allowInfinity) {
       throw new CborError(
         'unsupported-type',
         'Infinity is not permitted by this CBOR profile'
       )
     }
-    ensure(state, 3)
-    state.buf[state.pos++] = 0xf9
-    state.buf[state.pos++] = val > 0 ? 0x7c : 0xfc
-    state.buf[state.pos++] = 0x00
-    return
-  }
-
-  if (cfg.floatEncoding === 'preferred') {
+    if (cfg.floatEncoding === 'preferred') {
+      ensure(state, 3)
+      state.buf[state.pos++] = 0xf9
+      state.buf[state.pos++] = val > 0 ? 0x7c : 0xfc
+      state.buf[state.pos++] = 0x00
+      return
+    }
+  } else if (cfg.floatEncoding === 'preferred') {
     const f16 = numberToFloat16(val)
     if (f16 !== -1) {
       ensure(state, 3)
@@ -630,7 +658,7 @@ function writeValue(state, val, depth) {
         const obj = /** @type {Record<string, unknown>} */ (val)
         const keys = Object.keys(obj)
         const len = keys.length
-        const asciiKeys = cfg.sortKeys !== false && sortObjectKeys(keys)
+        let asciiKeys = cfg.sortKeys !== false && sortObjectKeys(keys)
         if (cfg.sortKeys === false && len > 1) {
           /** @type {Set<string> | null} */
           let seenNonAscii = null
@@ -654,6 +682,7 @@ function writeValue(state, val, depth) {
               }
             }
           }
+          if (seenNonAscii === null) asciiKeys = true
         }
         putHeadNum(state, 5, len)
         const nextDepth = depth + 1

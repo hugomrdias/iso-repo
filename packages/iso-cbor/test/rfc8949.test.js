@@ -283,6 +283,8 @@ describe('RFC 8949 Appendix A test vectors', () => {
 
     const big = (1n << 200n) + 123456789n
     assert.equal(decodeBigIntBytes(encodeBigIntBytes(big)), big)
+    assert.equal(decodeBigIntBytes(encodeBigIntBytes(0x123n)), 0x123n)
     assert.equal(decodeBigIntBytes(encodeBigIntBytes(0n)), 0n)
+    assert.throws(() => encodeBigIntBytes(-1n), RangeError)
   })
 })

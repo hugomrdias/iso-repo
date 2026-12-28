@@ -16,7 +16,7 @@ import {
   numberToFloat16,
   numberToFloat32,
 } from './primitives.js'
-import { decodeShortAscii, decodeUtf8Range } from './utf8.js'
+import { decodeShortAscii, decodeUtf8Range, decodeUtf8Slow } from './utf8.js'
 import { Simple, Tag } from './values.js'
 
 /**
@@ -745,6 +745,7 @@ function decodeCore(input, options, exact) {
   const strictInts = cfg.strictIntegers
   const rejectUtf8 = cfg.rejectInvalidUtf8
   const canonicalOrder = cfg.checkCanonicalOrder
+  const strictObjKeys = strictInts && !cfg.allowIndefinite
   const rejectDup = cfg.rejectDuplicateKeys
   const maxDepth = cfg.maxDepth
   const maxRatio = cfg.maxRetainedBufferRatio
@@ -1015,7 +1016,7 @@ function decodeCore(input, options, exact) {
                 const fast = decodeShortAscii(input, pos, byteLen)
                 value =
                   fast === null
-                    ? decodeUtf8Range(input, pos, pos + byteLen, rejectUtf8)
+                    ? decodeUtf8Slow(input, pos, pos + byteLen, rejectUtf8)
                     : fast
               } else {
                 value = decodeUtf8Range(input, pos, pos + byteLen, rejectUtf8)
@@ -1194,7 +1195,7 @@ function decodeCore(input, options, exact) {
                 const fast = decodeShortAscii(input, pos, kInfo)
                 firstKey =
                   fast === null
-                    ? decodeUtf8Range(input, pos, pos + kInfo, rejectUtf8)
+                    ? decodeUtf8Slow(input, pos, pos + kInfo, rejectUtf8)
                     : fast
               }
               pos += kInfo
@@ -1360,7 +1361,7 @@ function decodeCore(input, options, exact) {
               const fast = decodeShortAscii(input, pos, kInfo)
               nextKey =
                 fast === null
-                  ? decodeUtf8Range(input, pos, pos + kInfo, rejectUtf8)
+                  ? decodeUtf8Slow(input, pos, pos + kInfo, rejectUtf8)
                   : fast
             }
             pos += kInfo
@@ -1370,21 +1371,31 @@ function decodeCore(input, options, exact) {
             pos = slowPos.pos
           }
 
-          // For CBOR text strings (Major Type 3), RFC 8949 bytewise and RFC 7049
-          // length-first orders are identical; compare inline starting at head byte.
           if (canonicalOrder !== false) {
             const pStart = sPrevStart[top]
             const pEnd = sPrevEnd[top]
-            const pLen = pEnd - pStart
-            const kLen = pos - kStart
-            let cmp = input[pStart] - input[kStart]
-            if (cmp === 0) {
-              const minLen = Math.min(pLen, kLen)
-              for (let i = 1; i < minLen; i++) {
-                cmp = input[pStart + i] - input[kStart + i]
-                if (cmp !== 0) break
+            let cmp
+            if (strictObjKeys || canonicalOrder === 'bytewise') {
+              const pLen = pEnd - pStart
+              const kLen = pos - kStart
+              cmp = input[pStart] - input[kStart]
+              if (cmp === 0) {
+                const minLen = Math.min(pLen, kLen)
+                for (let i = 1; i < minLen; i++) {
+                  cmp = input[pStart + i] - input[kStart + i]
+                  if (cmp !== 0) break
+                }
+                if (cmp === 0) cmp = pLen - kLen
               }
-              if (cmp === 0) cmp = pLen - kLen
+            } else {
+              cmp = compareByteRangesLengthFirst(
+                input,
+                pStart,
+                pEnd,
+                input,
+                kStart,
+                pos
+              )
             }
             if (cmp === 0) {
               throw new CborError('duplicate-key', 'Duplicate key in CBOR map')
@@ -1394,6 +1405,11 @@ function decodeCore(input, options, exact) {
                 'non-canonical',
                 'CBOR map keys are not in canonical order'
               )
+            }
+            // Non-minimal or indefinite key encodings can differ in raw bytes
+            // while decoding to the same JS string key.
+            if (!strictObjKeys && rejectDup && Object.hasOwn(obj, nextKey)) {
+              throw new CborError('duplicate-key', 'Duplicate key in CBOR map')
             }
             sPrevStart[top] = kStart
             sPrevEnd[top] = pos

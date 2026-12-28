@@ -472,6 +472,28 @@ export function decodeShortAscii(b, p, len) {
 }
 
 /**
+ * Decode UTF-8 from `bytes[start..end]` directly via `TextDecoder`, skipping
+ * the ASCII fast-path (used when `decodeShortAscii` already detected a byte >= 0x80).
+ *
+ * @param {Uint8Array} bytes
+ * @param {number} start
+ * @param {number} end
+ * @param {boolean} rejectInvalidUtf8
+ * @returns {string}
+ */
+export function decodeUtf8Slow(bytes, start, end, rejectInvalidUtf8) {
+  const slice = bytes.subarray(start, end)
+  if (rejectInvalidUtf8) {
+    try {
+      return fatalDecoder.decode(slice)
+    } catch {
+      throw new CborError('invalid-utf8', 'Invalid UTF-8 in CBOR text string')
+    }
+  }
+  return lenientDecoder.decode(slice)
+}
+
+/**
  * Decode UTF-8 from `bytes[start..end]`, using an unrolled ASCII fast-path for
  * strings up to 64 bytes and `TextDecoder` for longer or non-ASCII strings.
  *
@@ -505,15 +527,7 @@ export function decodeUtf8Range(bytes, start, end, rejectInvalidUtf8) {
     }
   }
 
-  const slice = bytes.subarray(start, end)
-  if (rejectInvalidUtf8) {
-    try {
-      return fatalDecoder.decode(slice)
-    } catch {
-      throw new CborError('invalid-utf8', 'Invalid UTF-8 in CBOR text string')
-    }
-  }
-  return lenientDecoder.decode(slice)
+  return decodeUtf8Slow(bytes, start, end, rejectInvalidUtf8)
 }
 
 /**

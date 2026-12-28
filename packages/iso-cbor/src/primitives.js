@@ -309,6 +309,16 @@ export function numberToFloat32(num) {
 }
 
 /**
+ * Convert an ASCII hex character code (`0-9`, `a-f`) to its nibble value (`0..15`).
+ *
+ * @param {number} code
+ * @returns {number}
+ */
+function hexNibble(code) {
+  return code <= 57 ? code - 48 : code - 87
+}
+
+/**
  * Encode a non-negative `bigint` to its minimal big-endian unsigned byte
  * representation (RFC 8949 §3.4.3 bignum payload, no leading `0x00` bytes).
  *
@@ -316,13 +326,22 @@ export function numberToFloat32(num) {
  * @returns {Uint8Array}
  */
 export function encodeBigIntBytes(value) {
+  if (value < 0n) {
+    throw new RangeError('BigInt magnitude must be non-negative')
+  }
   if (value === 0n) return new Uint8Array(0)
-  let hex = value.toString(16)
-  if ((hex.length & 1) === 1) hex = `0${hex}`
-  const len = hex.length >>> 1
+  const hex = value.toString(16)
+  const odd = hex.length & 1
+  const len = (hex.length + odd) >>> 1
   const out = new Uint8Array(len)
-  for (let i = 0; i < len; i++) {
-    out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16)
+  let hi = 0
+  let outIdx = 0
+  if (odd === 1) {
+    out[outIdx++] = hexNibble(hex.charCodeAt(hi++))
+  }
+  for (; outIdx < len; outIdx++) {
+    out[outIdx] =
+      (hexNibble(hex.charCodeAt(hi++)) << 4) | hexNibble(hex.charCodeAt(hi++))
   }
   return out
 }

@@ -469,4 +469,65 @@ describe('CBOR strictness, determinism, and security', () => {
     assert.equal(decode(fromHex('fb3ff199999999999a'), opts), 1.1)
     assert.equal(decode(fromHex('fb4340000000000000'), opts), 2 ** 53)
   })
+
+  it('encodes NaN and Infinity as float64 when floatEncoding is float64', () => {
+    const encOpts = { floatEncoding: /** @type {const} */ ('float64') }
+    const decOpts = { requireFloat64: true }
+    const nanBytes = encode(Number.NaN, encOpts)
+    assert.equal(nanBytes[0], 0xfb)
+    assert.equal(nanBytes.length, 9)
+    assert.ok(Number.isNaN(decode(nanBytes, decOpts)))
+
+    const posInf = encode(Number.POSITIVE_INFINITY, encOpts)
+    assert.equal(posInf[0], 0xfb)
+    assert.equal(decode(posInf, decOpts), Number.POSITIVE_INFINITY)
+
+    const negInf = encode(Number.NEGATIVE_INFINITY, encOpts)
+    assert.equal(negInf[0], 0xfb)
+    assert.equal(decode(negInf, decOpts), Number.NEGATIVE_INFINITY)
+  })
+
+  it('rejects duplicate object keys and enforces length-first order even when strictIntegers is false', () => {
+    // 6161 ("a", 2B) followed by non-minimal 780161 ("a", 3B) -> duplicate key
+    assertCborError(
+      () =>
+        decode(fromHex('a261610178016102'), {
+          strictIntegers: false,
+          checkCanonicalOrder: 'bytewise',
+        }),
+      'duplicate-key'
+    )
+    // 6461626364 ("abcd", 5B) followed by non-minimal 780161 ("a", 3B) -> length-first out of order
+    assertCborError(
+      () =>
+        decode(fromHex('a264616263640178016102'), {
+          strictIntegers: false,
+          checkCanonicalOrder: 'length-first',
+        }),
+      'non-canonical'
+    )
+  })
+
+  it('round-trips multiple large byte strings across non-scratch chunks without aliasing', () => {
+    const a = new Uint8Array(6000).fill(0xaa)
+    const b = new Uint8Array(6000).fill(0xbb)
+    const c = new Uint8Array(6000).fill(0xcc)
+    // Large prefix pushes writer off sharedScratch before putBytes large path
+    const payload = {
+      pad: 'x'.repeat(9000),
+      a,
+      mid: 42.5,
+      b,
+      tail: 'y'.repeat(100),
+      c,
+    }
+    const bytes = encode(payload)
+    const decoded = /** @type {typeof payload} */ (decode(bytes))
+    assert.equal(decoded.pad, payload.pad)
+    assert.deepEqual(decoded.a, a)
+    assert.equal(decoded.mid, 42.5)
+    assert.deepEqual(decoded.b, b)
+    assert.equal(decoded.tail, payload.tail)
+    assert.deepEqual(decoded.c, c)
+  })
 })

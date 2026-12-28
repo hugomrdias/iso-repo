@@ -82,6 +82,7 @@ function defaultEncodeCid(value) {
     value !== null &&
     'asCID' in value &&
     /** @type {{ asCID?: unknown }} */ (value).asCID !== null &&
+    /** @type {{ asCID?: unknown }} */ (value).asCID !== undefined &&
     'bytes' in value &&
     /** @type {{ bytes?: unknown }} */ (value).bytes instanceof Uint8Array
   ) {
