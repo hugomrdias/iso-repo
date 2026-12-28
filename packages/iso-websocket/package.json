@@ -41,7 +41,7 @@
   "dependencies": {
     "debug": "^4.4.3",
     "retry": "^0.13.1",
-    "typescript-event-target": "^1.1.2"
+    "typescript-event-target": "^1.2.0"
   },
   "devDependencies": {
     "@types/debug": "catalog:",
@@ -53,7 +53,7 @@
     "playwright-test": "catalog:",
     "type-fest": "catalog:",
     "typescript": "catalog:",
-    "ws": "^8.23.0"
+    "ws": "^8.23.4"
   },
   "publishConfig": {
     "provenance": true
