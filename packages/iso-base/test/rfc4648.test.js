@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
+import { rfc4648 } from '../src/bases/rfc4648.js'
 import * as BASES from '../src/rfc4648.js'
 import { utf8 } from '../src/utf8.js'
 
@@ -114,5 +115,41 @@ describe('others', () => {
     const vector = ['foob', 'Zm9vYg==']
 
     assert.deepStrictEqual(BASES.base64url.encode(vector[0], true), vector[1])
+  })
+
+  it('fallback rfc4648 codecs roundtrip and reject invalid input', () => {
+    const payload = new Uint8Array(1027)
+    for (let i = 0; i < payload.length; i++) payload[i] = (i * 31) & 0xff
+
+    for (const [name, pad] of /** @type {Array<[string, boolean]>} */ ([
+      ['base2', false],
+      ['base8', false],
+      ['hex', true],
+      ['base16', false],
+      ['base32', false],
+      ['base32hex', true],
+      ['base64', false],
+      ['base64', true],
+      ['base64url', false],
+    ])) {
+      const codec = rfc4648(name, pad)
+      const encoded = codec.encode(payload)
+      assert.deepStrictEqual(codec.decode(encoded), payload)
+    }
+
+    const fbHex = rfc4648('hex')
+    assert.throws(() => fbHex.decode('abc'), SyntaxError)
+    assert.throws(() => fbHex.decode('zz'), SyntaxError)
+
+    const fbBase16 = rfc4648('base16')
+    assert.throws(() => fbBase16.decode('666f'), SyntaxError)
+
+    const fbBase32 = rfc4648('base32')
+    assert.throws(() => fbBase32.decode('MZXW6YT!'), SyntaxError)
+    assert.throws(() => fbBase32.decode('A'), SyntaxError)
+
+    const fbBase64 = rfc4648('base64')
+    assert.throws(() => fbBase64.decode('Zm9!'), SyntaxError)
+    assert.throws(() => fbBase64.decode('A'), SyntaxError)
   })
 })

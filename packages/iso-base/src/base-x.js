@@ -21,19 +21,20 @@ import { isUint8Array, u8 } from './utils.js'
  */
 export function baseX(base) {
   const [, alphabet] = bases[base]
+  const codec = _baseX(alphabet)
   return {
     encode(input, _pad) {
       if (typeof input === 'string') {
         input = utf8.decode(input)
       }
-      return _baseX(alphabet).encode(u8(input))
+      return codec.encode(u8(input))
     },
     decode(input) {
-      if (isUint8Array(input)) {
+      if (typeof input !== 'string' && isUint8Array(input)) {
         input = utf8.encode(input)
       }
 
-      return _baseX(alphabet).decode(input)
+      return codec.decode(input)
     },
   }
 }

@@ -23,6 +23,7 @@ import * as varint from './varint.js'
 /** @import { ISOBufferInput, ISOBufferOptions } from './types.js' */
 
 const DEFAULT_SIZE = 1024 * 8
+const textEncoder = new TextEncoder()
 
 /**
  * Cross-platform binary buffer with auto-advancing cursor.
@@ -150,36 +151,32 @@ export class ISOBuffer {
    * const buf4 = new ISOBuffer(64, { littleEndian: false })
    * ```
    */
-  constructor(data = DEFAULT_SIZE, options = {}) {
+  constructor(data, options) {
+    if (data === undefined) {
+      data = DEFAULT_SIZE
+    }
     let dataIsGiven = false
     /** @type {ArrayBuffer} */
     let arrayBuffer
+    let dvOffset = options?.offset ? options.offset >>> 0 : 0
 
     if (typeof data === 'number') {
       arrayBuffer = new ArrayBuffer(data)
     } else if (data instanceof ISOBuffer) {
       dataIsGiven = true
       arrayBuffer = /** @type {ArrayBuffer} */ (data.buffer)
+      if (data.byteLength !== arrayBuffer.byteLength) {
+        dvOffset += data.byteOffset
+      }
     } else if (ArrayBuffer.isView(data)) {
       dataIsGiven = true
       arrayBuffer = /** @type {ArrayBuffer} */ (data.buffer)
+      if (data.byteLength !== arrayBuffer.byteLength) {
+        dvOffset += data.byteOffset
+      }
     } else {
       dataIsGiven = true
       arrayBuffer = /** @type {ArrayBuffer} */ (data)
-    }
-
-    const inputOffset = options.offset ? options.offset >>> 0 : 0
-    let dvOffset = inputOffset
-
-    // Handle views that may have their own byteOffset
-    if (ArrayBuffer.isView(data) || data instanceof ISOBuffer) {
-      const view =
-        /** @type {ArrayBufferView & { buffer: ArrayBuffer, byteOffset: number, byteLength: number }} */ (
-          data
-        )
-      if (view.byteLength !== view.buffer.byteLength) {
-        dvOffset = view.byteOffset + inputOffset
-      }
     }
 
     const byteLength = arrayBuffer.byteLength - dvOffset
@@ -189,7 +186,7 @@ export class ISOBuffer {
     this.length = byteLength
     this.byteOffset = dvOffset
     this.offset = 0
-    this.littleEndian = options.littleEndian !== false
+    this.littleEndian = options?.littleEndian !== false
     this._data = new DataView(arrayBuffer, dvOffset, byteLength)
     this._mark = 0
     this._marks = []
@@ -239,7 +236,7 @@ export class ISOBuffer {
    * ```
    */
   ensureAvailable(byteLength = 1) {
-    if (!this.available(byteLength)) {
+    if (this.offset + byteLength > this.length) {
       const requiredLength = this.offset + byteLength
       const newLength = requiredLength * 2
       const newArray = new Uint8Array(newLength)
@@ -247,6 +244,7 @@ export class ISOBuffer {
       this.buffer = newArray.buffer
       this.bytes = newArray
       this.length = newLength
+      this.byteOffset = 0
       this._data = new DataView(this.buffer)
     }
     return this
@@ -404,6 +402,9 @@ export class ISOBuffer {
    * @returns {number}
    */
   readInt8() {
+    if (this.offset < this.length) {
+      return (this.bytes[this.offset++] << 24) >> 24
+    }
     return this._data.getInt8(this.offset++)
   }
 
@@ -413,6 +414,9 @@ export class ISOBuffer {
    * @returns {number}
    */
   readUint8() {
+    if (this.offset < this.length) {
+      return this.bytes[this.offset++]
+    }
     return this._data.getUint8(this.offset++)
   }
 
@@ -561,8 +565,20 @@ export class ISOBuffer {
    * ```
    */
   readVarint() {
-    const [value, bytesRead] = varint.decode(this.bytes, this.offset)
-    this.offset += bytesRead
+    const bytes = this.bytes
+    const pos = this.offset
+    const b0 = bytes[pos]
+    if (b0 < 0x80) {
+      this.offset = pos + 1
+      return b0
+    }
+    const b1 = bytes[pos + 1]
+    if (b1 < 0x80) {
+      this.offset = pos + 2
+      return (b0 & 0x7f) | (b1 << 7)
+    }
+    const [value, bytesRead] = varint.decode(bytes, pos)
+    this.offset = pos + bytesRead
     return value
   }
 
@@ -572,8 +588,31 @@ export class ISOBuffer {
    * @returns {bigint} The decoded value
    */
   readLeb128() {
-    const [value, bytesRead] = leb128.decode(this.bytes, this.offset)
-    this.offset += bytesRead
+    const bytes = this.bytes
+    const pos = this.offset
+    if (pos < this.length) {
+      const b0 = bytes[pos]
+      if (b0 < 0x80) {
+        this.offset = pos + 1
+        return BigInt(b0)
+      }
+      if (pos + 1 < this.length) {
+        const b1 = bytes[pos + 1]
+        if (b1 < 0x80) {
+          this.offset = pos + 2
+          return BigInt((b0 & 0x7f) | (b1 << 7))
+        }
+        if (pos + 2 < this.length) {
+          const b2 = bytes[pos + 2]
+          if (b2 < 0x80) {
+            this.offset = pos + 3
+            return BigInt((b0 & 0x7f) | ((b1 & 0x7f) << 7) | (b2 << 14))
+          }
+        }
+      }
+    }
+    const [value, bytesRead] = leb128.decode(bytes, pos)
+    this.offset = pos + bytesRead
     return value
   }
 
@@ -599,9 +638,16 @@ export class ISOBuffer {
    * @returns {this}
    */
   writeInt8(value) {
-    this.ensureAvailable(1)
-    this._data.setInt8(this.offset++, value)
-    this._updateLastWrittenByte()
+    const pos = this.offset
+    const next = pos + 1
+    if (next > this.length) {
+      this.ensureAvailable(1)
+    }
+    this.bytes[pos] = value
+    this.offset = next
+    if (next > this._lastWrittenByte) {
+      this._lastWrittenByte = next
+    }
     return this
   }
 
@@ -612,9 +658,16 @@ export class ISOBuffer {
    * @returns {this}
    */
   writeUint8(value) {
-    this.ensureAvailable(1)
-    this._data.setUint8(this.offset++, value)
-    this._updateLastWrittenByte()
+    const pos = this.offset
+    const next = pos + 1
+    if (next > this.length) {
+      this.ensureAvailable(1)
+    }
+    this.bytes[pos] = value
+    this.offset = next
+    if (next > this._lastWrittenByte) {
+      this._lastWrittenByte = next
+    }
     return this
   }
 
@@ -625,10 +678,16 @@ export class ISOBuffer {
    * @returns {this}
    */
   writeInt16(value) {
-    this.ensureAvailable(2)
-    this._data.setInt16(this.offset, value, this.littleEndian)
-    this.offset += 2
-    this._updateLastWrittenByte()
+    const pos = this.offset
+    const next = pos + 2
+    if (next > this.length) {
+      this.ensureAvailable(2)
+    }
+    this._data.setInt16(pos, value, this.littleEndian)
+    this.offset = next
+    if (next > this._lastWrittenByte) {
+      this._lastWrittenByte = next
+    }
     return this
   }
 
@@ -639,10 +698,16 @@ export class ISOBuffer {
    * @returns {this}
    */
   writeUint16(value) {
-    this.ensureAvailable(2)
-    this._data.setUint16(this.offset, value, this.littleEndian)
-    this.offset += 2
-    this._updateLastWrittenByte()
+    const pos = this.offset
+    const next = pos + 2
+    if (next > this.length) {
+      this.ensureAvailable(2)
+    }
+    this._data.setUint16(pos, value, this.littleEndian)
+    this.offset = next
+    if (next > this._lastWrittenByte) {
+      this._lastWrittenByte = next
+    }
     return this
   }
 
@@ -653,10 +718,16 @@ export class ISOBuffer {
    * @returns {this}
    */
   writeInt32(value) {
-    this.ensureAvailable(4)
-    this._data.setInt32(this.offset, value, this.littleEndian)
-    this.offset += 4
-    this._updateLastWrittenByte()
+    const pos = this.offset
+    const next = pos + 4
+    if (next > this.length) {
+      this.ensureAvailable(4)
+    }
+    this._data.setInt32(pos, value, this.littleEndian)
+    this.offset = next
+    if (next > this._lastWrittenByte) {
+      this._lastWrittenByte = next
+    }
     return this
   }
 
@@ -667,10 +738,16 @@ export class ISOBuffer {
    * @returns {this}
    */
   writeUint32(value) {
-    this.ensureAvailable(4)
-    this._data.setUint32(this.offset, value, this.littleEndian)
-    this.offset += 4
-    this._updateLastWrittenByte()
+    const pos = this.offset
+    const next = pos + 4
+    if (next > this.length) {
+      this.ensureAvailable(4)
+    }
+    this._data.setUint32(pos, value, this.littleEndian)
+    this.offset = next
+    if (next > this._lastWrittenByte) {
+      this._lastWrittenByte = next
+    }
     return this
   }
 
@@ -681,10 +758,16 @@ export class ISOBuffer {
    * @returns {this}
    */
   writeBigInt64(value) {
-    this.ensureAvailable(8)
-    this._data.setBigInt64(this.offset, value, this.littleEndian)
-    this.offset += 8
-    this._updateLastWrittenByte()
+    const pos = this.offset
+    const next = pos + 8
+    if (next > this.length) {
+      this.ensureAvailable(8)
+    }
+    this._data.setBigInt64(pos, value, this.littleEndian)
+    this.offset = next
+    if (next > this._lastWrittenByte) {
+      this._lastWrittenByte = next
+    }
     return this
   }
 
@@ -695,10 +778,16 @@ export class ISOBuffer {
    * @returns {this}
    */
   writeBigUint64(value) {
-    this.ensureAvailable(8)
-    this._data.setBigUint64(this.offset, value, this.littleEndian)
-    this.offset += 8
-    this._updateLastWrittenByte()
+    const pos = this.offset
+    const next = pos + 8
+    if (next > this.length) {
+      this.ensureAvailable(8)
+    }
+    this._data.setBigUint64(pos, value, this.littleEndian)
+    this.offset = next
+    if (next > this._lastWrittenByte) {
+      this._lastWrittenByte = next
+    }
     return this
   }
 
@@ -713,10 +802,16 @@ export class ISOBuffer {
    * @returns {this}
    */
   writeFloat32(value) {
-    this.ensureAvailable(4)
-    this._data.setFloat32(this.offset, value, this.littleEndian)
-    this.offset += 4
-    this._updateLastWrittenByte()
+    const pos = this.offset
+    const next = pos + 4
+    if (next > this.length) {
+      this.ensureAvailable(4)
+    }
+    this._data.setFloat32(pos, value, this.littleEndian)
+    this.offset = next
+    if (next > this._lastWrittenByte) {
+      this._lastWrittenByte = next
+    }
     return this
   }
 
@@ -727,10 +822,16 @@ export class ISOBuffer {
    * @returns {this}
    */
   writeFloat64(value) {
-    this.ensureAvailable(8)
-    this._data.setFloat64(this.offset, value, this.littleEndian)
-    this.offset += 8
-    this._updateLastWrittenByte()
+    const pos = this.offset
+    const next = pos + 8
+    if (next > this.length) {
+      this.ensureAvailable(8)
+    }
+    this._data.setFloat64(pos, value, this.littleEndian)
+    this.offset = next
+    if (next > this._lastWrittenByte) {
+      this._lastWrittenByte = next
+    }
     return this
   }
 
@@ -746,10 +847,16 @@ export class ISOBuffer {
    */
   writeBytes(bytes) {
     const len = bytes.length
-    this.ensureAvailable(len)
-    this.bytes.set(bytes, this.offset)
-    this.offset += len
-    this._updateLastWrittenByte()
+    const pos = this.offset
+    const next = pos + len
+    if (next > this.length) {
+      this.ensureAvailable(len)
+    }
+    this.bytes.set(bytes, pos)
+    this.offset = next
+    if (next > this._lastWrittenByte) {
+      this._lastWrittenByte = next
+    }
     return this
   }
 
@@ -760,8 +867,42 @@ export class ISOBuffer {
    * @returns {this}
    */
   writeUtf8(str) {
-    const encoded = utf8.decode(str)
-    return this.writeBytes(encoded)
+    const len = str.length
+    if (len === 0) {
+      return this
+    }
+    const pos = this.offset
+    // Fast path for short ASCII strings directly into buffer
+    if (len <= 128 && pos + len <= this.length) {
+      const bytes = this.bytes
+      let i = 0
+      for (; i < len; i++) {
+        const c = str.charCodeAt(i)
+        if (c > 0x7f) {
+          break
+        }
+        bytes[pos + i] = c
+      }
+      if (i === len) {
+        const next = pos + len
+        this.offset = next
+        if (next > this._lastWrittenByte) {
+          this._lastWrittenByte = next
+        }
+        return this
+      }
+    }
+    // Encode directly into buffer without intermediate allocation when worst-case space fits
+    if (pos + len * 3 <= this.length) {
+      const { written } = textEncoder.encodeInto(str, this.bytes.subarray(pos))
+      const next = pos + written
+      this.offset = next
+      if (next > this._lastWrittenByte) {
+        this._lastWrittenByte = next
+      }
+      return this
+    }
+    return this.writeBytes(utf8.decode(str))
   }
 
   /**
@@ -794,11 +935,42 @@ export class ISOBuffer {
    * ```
    */
   writeVarint(value) {
+    const pos = this.offset
+    if (value < 0x80) {
+      const next = pos + 1
+      if (next > this.length) {
+        this.ensureAvailable(1)
+      }
+      this.bytes[pos] = value & 0xff
+      this.offset = next
+      if (next > this._lastWrittenByte) {
+        this._lastWrittenByte = next
+      }
+      return this
+    }
+    if (value < 0x4000) {
+      const next = pos + 2
+      if (next > this.length) {
+        this.ensureAvailable(2)
+      }
+      this.bytes[pos] = (value & 0x7f) | 0x80
+      this.bytes[pos + 1] = value >>> 7
+      this.offset = next
+      if (next > this._lastWrittenByte) {
+        this._lastWrittenByte = next
+      }
+      return this
+    }
     const size = varint.encodingLength(value)
-    this.ensureAvailable(size)
-    varint.encode(value, this.bytes, this.offset)
-    this.offset += size
-    this._updateLastWrittenByte()
+    const next = pos + size
+    if (next > this.length) {
+      this.ensureAvailable(size)
+    }
+    varint.encode(value, this.bytes, pos)
+    this.offset = next
+    if (next > this._lastWrittenByte) {
+      this._lastWrittenByte = next
+    }
     return this
   }
 
@@ -809,8 +981,28 @@ export class ISOBuffer {
    * @returns {this}
    */
   writeLeb128(value) {
-    const encoded = leb128.encode(value)
-    return this.writeBytes(encoded)
+    let n = BigInt(value)
+    if (n < 0n) {
+      throw new Error(`An unsigned number must NOT be negative, ${value} is!`)
+    }
+    let pos = this.offset
+    while (true) {
+      if (pos >= this.length) {
+        this.offset = pos
+        this.ensureAvailable(1)
+      }
+      const byte = Number(n & 0x7fn)
+      n >>= 7n
+      if (n === 0n) {
+        this.bytes[pos++] = byte
+        this.offset = pos
+        if (pos > this._lastWrittenByte) {
+          this._lastWrittenByte = pos
+        }
+        return this
+      }
+      this.bytes[pos++] = byte | 0x80
+    }
   }
 
   // ============================================================
@@ -834,7 +1026,7 @@ export class ISOBuffer {
    * @param {number} [end] - End offset (defaults to length)
    * @returns {Uint8Array}
    */
-  subarray(start = 0, end) {
+  subarray(start, end) {
     return this.bytes.subarray(start, end)
   }
 

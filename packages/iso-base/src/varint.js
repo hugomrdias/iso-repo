@@ -21,8 +21,6 @@ const N4 = 2 ** 28
 const N5 = 2 ** 35
 const N6 = 2 ** 42
 const N7 = 2 ** 49
-// const N8 = Math.pow(2, 56)
-// const N9 = Math.pow(2, 63)
 
 /**
  *
@@ -57,10 +55,7 @@ export function encodingLength(value) {
     return 7
   }
 
-  if (
-    Number.MAX_SAFE_INTEGER !== undefined &&
-    value > Number.MAX_SAFE_INTEGER
-  ) {
+  if (value > Number.MAX_SAFE_INTEGER) {
     throw new RangeError('Could not encode varint')
   }
 
@@ -113,8 +108,7 @@ export function encode(value, buf, offset = 0) {
       value >>>= 7
     }
     case 1: {
-      buf[offset++] = value & 0xff
-      value >>>= 7
+      buf[offset] = value & 0xff
       break
     }
     default: {
@@ -198,9 +192,22 @@ export const varint = {
  * @param {Uint8Array} bytes
  */
 export function tag(code, bytes) {
-  const offset = varint.encodingLength(code)
+  if (code < N1) {
+    const taggedBytes = new Uint8Array(bytes.byteLength + 1)
+    taggedBytes[0] = code & 0xff
+    taggedBytes.set(bytes, 1)
+    return taggedBytes
+  }
+  if (code < N2) {
+    const taggedBytes = new Uint8Array(bytes.byteLength + 2)
+    taggedBytes[0] = (code & REST) | MSB
+    taggedBytes[1] = code >>> 7
+    taggedBytes.set(bytes, 2)
+    return taggedBytes
+  }
+  const offset = encodingLength(code)
   const taggedBytes = new Uint8Array(bytes.byteLength + offset)
-  varint.encode(code, taggedBytes, 0)
+  encode(code, taggedBytes, 0)
   taggedBytes.set(bytes, offset)
 
   return taggedBytes
@@ -213,8 +220,41 @@ export function tag(code, bytes) {
  * @param {Uint8Array} taggedBytes
  */
 export function untag(code, taggedBytes) {
-  const [tag, size] = varint.decode(taggedBytes)
-  if (tag === code) {
+  const b0 = taggedBytes[0]
+  if (b0 < MSB) {
+    if (b0 === code) {
+      return new Uint8Array(
+        taggedBytes.buffer,
+        taggedBytes.byteOffset + 1,
+        taggedBytes.byteLength - 1
+      )
+    }
+    throw new Error(
+      `Expected multiformat with codec 0x${code.toString(
+        16
+      )} tag instead got 0x${b0.toString(16)}`
+    )
+  }
+
+  const b1 = taggedBytes[1]
+  if (b1 < MSB) {
+    const found = (b0 & REST) + ((b1 & REST) << 7)
+    if (found === code) {
+      return new Uint8Array(
+        taggedBytes.buffer,
+        taggedBytes.byteOffset + 2,
+        taggedBytes.byteLength - 2
+      )
+    }
+    throw new Error(
+      `Expected multiformat with codec 0x${code.toString(
+        16
+      )} tag instead got 0x${found.toString(16)}`
+    )
+  }
+
+  const [found, size] = decode(taggedBytes)
+  if (found === code) {
     return new Uint8Array(
       taggedBytes.buffer,
       taggedBytes.byteOffset + size,
@@ -224,6 +264,6 @@ export function untag(code, taggedBytes) {
   throw new Error(
     `Expected multiformat with codec 0x${code.toString(
       16
-    )} tag instead got 0x${tag.toString(16)}`
+    )} tag instead got 0x${found.toString(16)}`
   )
 }

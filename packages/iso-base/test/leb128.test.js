@@ -66,4 +66,37 @@ describe('lib128', () => {
       Uint8Array.from([226, 154, 1])
     )
   })
+
+  it('handles zero, 1-byte, multi-byte, and huge (>512-bit) values', () => {
+    for (const val of [
+      0n,
+      1n,
+      127n,
+      128n,
+      16383n,
+      16384n,
+      (1n << 49n) - 1n,
+      1n << 49n,
+      (1n << 600n) + 123456789n,
+    ]) {
+      const encoded = leb128.unsigned.encode(val)
+      const [decoded, size] = leb128.unsigned.decode(encoded)
+      assert.strictEqual(decoded, val)
+      assert.strictEqual(size, encoded.length)
+      assert.strictEqual(
+        leb128.unsigned.encodingLength(encoded),
+        encoded.length
+      )
+    }
+
+    assert.throws(() => leb128.unsigned.encode(-1), /must NOT be negative/)
+    assert.throws(
+      () => leb128.unsigned.decode(new Uint8Array([0x80, 0x80])),
+      RangeError
+    )
+    assert.throws(
+      () => leb128.unsigned.encodingLength(new Uint8Array([0x80, 0x80])),
+      RangeError
+    )
+  })
 })

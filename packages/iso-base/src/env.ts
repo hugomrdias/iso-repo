@@ -1,6 +1,7 @@
 declare global {
   interface Uint8Array {
     toHex(): string
+    setFromHex(base16: string): { read: number; written: number }
     toBase64(options?: {
       alphabet?: 'base64' | 'base64url'
       omitPadding?: boolean
