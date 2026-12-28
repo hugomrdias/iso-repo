@@ -1,7 +1,7 @@
 {
   "name": "iso-ip-codec",
   "type": "module",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Fast, strict, zero-dependency, SSRF-hardened isomorphic IPv4/IPv6 wire codec, CIDR utility, and O(32)/O(128) prefix-trie matcher",
   "author": "Hugo Dias <hugomrdias@gmail.com> (hugodias.me)",
   "license": "MIT",
