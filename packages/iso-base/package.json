@@ -128,10 +128,10 @@
     "test:browser": "playwright-test 'test/**/!(*.node).test.js' --test-timeout 60000"
   },
   "devDependencies": {
-    "@scure/base": "^2.4.0",
+    "@scure/base": "^2.5.1",
     "@types/node": "catalog:",
     "playwright-test": "catalog:",
-    "tinybench": "^6.2.5",
+    "tinybench": "^6.2.6",
     "typescript": "catalog:"
   },
   "publishConfig": {

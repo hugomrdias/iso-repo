@@ -46,10 +46,7 @@ interface ISOBufferLike {
  * Valid input types for ISOBuffer constructor
  */
 export type ISOBufferInput =
-  | number
-  | ArrayBufferLike
-  | ArrayBufferView
-  | ISOBufferLike
+  number | ArrayBufferLike | ArrayBufferView | ISOBufferLike
 
 /**
  * Options for ISOBuffer constructor
