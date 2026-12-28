@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { parse } from '../src/parse.js'
+import { parse, parseAll } from '../src/parse.js'
 import { scanDocumentEnd, YamlError, YamlScanner } from '../src/scanner.js'
 
 describe('YamlScanner and scanDocumentEnd', () => {
@@ -98,5 +98,44 @@ describe('YamlScanner and scanDocumentEnd', () => {
     assert.deepEqual(parse(bytes.subarray(0, bEnd1)), { a: 1 })
     const bEnd2 = scanDocumentEnd(bytes, bEnd1)
     assert.deepEqual(parse(bytes.subarray(bEnd1, bEnd2)), { b: 2 })
+  })
+
+  it('matches parseAll boundaries for apostrophes, brackets, multiline quotes, and block scalars', () => {
+    const streams = [
+      "a: don't\n---\nb: 1\n",
+      "a: |\n  it's [\n---\nb: 1\n",
+      "a: rock 'n roll\n---\nb: 1\n",
+      'a: foo [bar\n---\nb: 1\n',
+      'a: "x\n  # y"\n---\nb: 1\n',
+    ]
+
+    for (const stream of streams) {
+      const expected = parseAll(stream)
+      assert.equal(expected.length, 2)
+
+      // YamlScanner (string & Uint8Array)
+      const s1 = new YamlScanner()
+      const docs1 = [...s1.update(stream), ...s1.finish()].map((d) => parse(d))
+      assert.deepEqual(docs1, expected)
+
+      const s2 = new YamlScanner()
+      const bytes = new TextEncoder().encode(stream)
+      const docs2 = [...s2.update(bytes), ...s2.finish()].map((d) => parse(d))
+      assert.deepEqual(docs2, expected)
+
+      // scanDocumentEnd (string & Uint8Array)
+      const end1 = scanDocumentEnd(stream, 0)
+      assert.ok(
+        end1 < stream.length,
+        `Expected split before EOF for: ${stream}`
+      )
+      assert.deepEqual(parse(stream.slice(0, end1)), expected[0])
+      assert.deepEqual(parse(stream.slice(end1)), expected[1])
+
+      const bEnd1 = scanDocumentEnd(bytes, 0)
+      assert.ok(bEnd1 < bytes.byteLength)
+      assert.deepEqual(parse(bytes.subarray(0, bEnd1)), expected[0])
+      assert.deepEqual(parse(bytes.subarray(bEnd1)), expected[1])
+    }
   })
 })

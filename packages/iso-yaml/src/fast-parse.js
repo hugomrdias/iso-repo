@@ -598,7 +598,7 @@ function fastFlowMap(minIndent) {
   let produced = expected
   let matched = expected !== null
   let kc = 0
-  let cacheable = true
+  let cacheable = rejectDup
 
   while (true) {
     if (pos < len && src.charCodeAt(pos) <= 0x23) {
@@ -1160,9 +1160,9 @@ function fastBlockMap(mapIndent, firstKey, firstMatched) {
   const obj = nullProto ? Object.create(null) : {}
 
   const expected = keysByDepth[depth]
-  let produced = expected
+  let produced = firstMatched ? expected : null
   let matched = firstMatched
-  let cacheable = true
+  let cacheable = rejectDup
   let kc = 0
   let key = firstKey
   let keyMatched = firstMatched

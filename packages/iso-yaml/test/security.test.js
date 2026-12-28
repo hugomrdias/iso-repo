@@ -177,6 +177,48 @@ describe('YAML security invariants', () => {
     assert.equal(aliasErr.message.includes(secret), false)
   })
 
+  it('rejects duplicate keys and prevents __proto__ mutation across fast-path key prediction misses', () => {
+    // First-key miss on record 2 must never mutate keysByDepth in place
+    assertYamlError(
+      () => parse('- a: 1\n- b: 1\n  a: 2\n- a: 1\n  b: 2\n  a: 3\n'),
+      'duplicate-key'
+    )
+    assertYamlError(
+      () => parse('[{a: 1}, {b: 1, a: 2}, {a: 1, b: 2, a: 3}]'),
+      'duplicate-key'
+    )
+
+    // First-key __proto__ on record 2 must never poison predicted keys for record 3
+    const blockRes = /** @type {any[]} */ (
+      parse(
+        '- a: 1\n- __proto__: {x: 1}\n- a: 1\n  __proto__: {isAdmin: true}\n'
+      )
+    )
+    assert.equal(Object.getPrototypeOf(blockRes[2]), Object.prototype)
+    assert.equal(blockRes[2].isAdmin, undefined)
+    assert.equal(Object.hasOwn(blockRes[2], '__proto__'), true)
+    assert.deepEqual(
+      Object.getOwnPropertyDescriptor(blockRes[2], '__proto__')?.value,
+      { isAdmin: true }
+    )
+
+    const flowRes = /** @type {any[]} */ (
+      parse(
+        '[{"a": 1}, {"__proto__": {"x": 1}}, {"a": 1, "__proto__": {"isAdmin": true}}]'
+      )
+    )
+    assert.equal(Object.getPrototypeOf(flowRes[2]), Object.prototype)
+    assert.equal(flowRes[2].isAdmin, undefined)
+    assert.equal(Object.hasOwn(flowRes[2], '__proto__'), true)
+
+    // Permissive parse with duplicates must never poison subsequent strict parse
+    const perm = parse('- a: 1\n  a: 2\n- a: 1\n  a: 3\n', {
+      rejectDuplicateKeys: false,
+    })
+    assert.deepEqual(perm, [{ a: 2 }, { a: 3 }])
+    assertYamlError(() => parse('- a: 1\n  a: 2\n'), 'duplicate-key')
+  })
+
   it('rejects invalid UTF-8 and disallowed control characters', () => {
     const badUtf8 = new Uint8Array([0x61, 0x3a, 0x20, 0xff, 0xfe])
     assertYamlError(() => parse(badUtf8), 'invalid-utf8')

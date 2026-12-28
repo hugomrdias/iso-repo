@@ -19,10 +19,6 @@ import { utf8ByteLength } from './utf8.js'
  * @import { ScannerOptions } from './types.js'
  */
 
-const QUOTE_NONE = 0
-const QUOTE_SINGLE = 1
-const QUOTE_DOUBLE = 2
-
 /**
  * Check whether `line` (without trailing `\r`/`\n`) is a column-0 YAML
  * document marker (`---` or `...` followed by whitespace or end-of-line).
@@ -100,8 +96,6 @@ export class YamlScanner {
   /** @type {number} */
   #documentCount = 0
   /** @type {number} */
-  #quoteState = QUOTE_NONE
-  /** @type {number} */
   #flowDepth = 0
   /** @type {boolean} */
   #inBlockScalar = false
@@ -143,7 +137,6 @@ export class YamlScanner {
     this.#hasDirectives = false
     this.#hasExplicitStart = false
     this.#documentCount = 0
-    this.#quoteState = QUOTE_NONE
     this.#flowDepth = 0
     this.#inBlockScalar = false
     this.#blockScalarIndent = -1
@@ -302,16 +295,13 @@ export class YamlScanner {
 
     const marker = lineDocMarker(line)
 
-    // In YAML 1.2, column-0 `---` or `...` ends any block scalar and delimits documents
+    // YAML 1.2 §9.1.4 forbids column-0 `---` or `...` markers inside quoted
+    // scalars, flow collections, and block scalars, so every column-0 marker
+    // is a document boundary (malformed unclosed docs still fail in `parse()`).
     if (marker === 1 /* --- */) {
-      if (this.#quoteState !== QUOTE_NONE || this.#flowDepth > 0) {
-        throw new YamlError(
-          'syntax',
-          'Unexpected --- document marker inside quoted string or flow collection'
-        )
-      }
       this.#inBlockScalar = false
       this.#blockScalarIndent = -1
+      this.#flowDepth = 0
 
       // If previous document already had content or an explicit `---`, emit it first
       if (this.#hasContent || this.#hasExplicitStart) {
@@ -330,14 +320,9 @@ export class YamlScanner {
     }
 
     if (marker === 2 /* ... */) {
-      if (this.#quoteState !== QUOTE_NONE || this.#flowDepth > 0) {
-        throw new YamlError(
-          'syntax',
-          'Unexpected ... document marker inside quoted string or flow collection'
-        )
-      }
       this.#inBlockScalar = false
       this.#blockScalarIndent = -1
+      this.#flowDepth = 0
       if (this.#hasContent || this.#hasExplicitStart) {
         this.#appendLine(line, nl)
         this.#emitCurrentDoc(emitted)
@@ -347,7 +332,6 @@ export class YamlScanner {
 
     // Directives at column 0 before `---`
     if (
-      this.#quoteState === QUOTE_NONE &&
       this.#flowDepth === 0 &&
       !this.#inBlockScalar &&
       line.length > 0 &&
@@ -363,7 +347,7 @@ export class YamlScanner {
 
     // Check if inside an indented block scalar
     if (this.#inBlockScalar) {
-      if (isBlankOrCommentLine(line) && line.trim().length === 0) {
+      if (line.trim().length === 0) {
         this.#appendLine(line, nl)
         return
       }
@@ -405,68 +389,57 @@ export class YamlScanner {
   }
 
   /**
-   * Track quote state, flow depth, and block scalar headers (`|` / `>`).
+   * Track flow nesting depth (for `maxDepth` DoS protection) and block scalar
+   * headers (`|` / `>`), ignoring indicator chars inside plain text or quotes.
    *
    * @param {string} line
    * @param {number} lineIndent
    */
   #scanLineSyntax(line, lineIndent) {
     const len = line.length
+    let atValueStart = true
+    let inSingle = false
+    let inDouble = false
+
     for (let i = 0; i < len; i++) {
       const c = line.charCodeAt(i)
-      if (this.#quoteState === QUOTE_SINGLE) {
+      if (inSingle) {
         if (c === 0x27) {
-          if (i + 1 < len && line.charCodeAt(i + 1) === 0x27) {
-            i++
-          } else {
-            this.#quoteState = QUOTE_NONE
-          }
+          if (i + 1 < len && line.charCodeAt(i + 1) === 0x27) i++
+          else inSingle = false
         }
         continue
       }
-      if (this.#quoteState === QUOTE_DOUBLE) {
-        if (c === 0x5c) {
-          i++ // skip escaped char
-        } else if (c === 0x22) {
-          this.#quoteState = QUOTE_NONE
-        }
+      if (inDouble) {
+        if (c === 0x5c) i++
+        else if (c === 0x22) inDouble = false
         continue
       }
 
-      // Unquoted context
+      if (c === 0x20 || c === 0x09) continue
+
       if (c === 0x23 /* # */) {
         if (
           i === 0 ||
           line.charCodeAt(i - 1) === 0x20 ||
           line.charCodeAt(i - 1) === 0x09
         ) {
-          break // rest of line is comment
+          break
         }
-      } else if (c === 0x27 /* ' */) {
-        if (
-          i === 0 ||
-          line.charCodeAt(i - 1) === 0x20 ||
-          line.charCodeAt(i - 1) === 0x09 ||
-          line.charCodeAt(i - 1) === 0x5b ||
-          line.charCodeAt(i - 1) === 0x7b ||
-          line.charCodeAt(i - 1) === 0x2c ||
-          line.charCodeAt(i - 1) === 0x3a
-        ) {
-          this.#quoteState = QUOTE_SINGLE
-        }
-      } else if (c === 0x22 /* " */) {
-        if (
-          i === 0 ||
-          line.charCodeAt(i - 1) === 0x20 ||
-          line.charCodeAt(i - 1) === 0x09 ||
-          line.charCodeAt(i - 1) === 0x5b ||
-          line.charCodeAt(i - 1) === 0x7b ||
-          line.charCodeAt(i - 1) === 0x2c ||
-          line.charCodeAt(i - 1) === 0x3a
-        ) {
-          this.#quoteState = QUOTE_DOUBLE
-        }
-      } else if (c === 0x5b || c === 0x7b) {
+      }
+
+      if (atValueStart && c === 0x27 /* ' */) {
+        inSingle = true
+        atValueStart = false
+        continue
+      }
+      if (atValueStart && c === 0x22 /* " */) {
+        inDouble = true
+        atValueStart = false
+        continue
+      }
+
+      if ((atValueStart || this.#flowDepth > 0) && (c === 0x5b || c === 0x7b)) {
         this.#flowDepth++
         if (this.#flowDepth > this.#maxDepth) {
           throw new YamlError(
@@ -474,16 +447,26 @@ export class YamlScanner {
             `YAML nesting exceeds maxDepth (${this.#maxDepth})`
           )
         }
-      } else if (c === 0x5d || c === 0x7d) {
-        if (this.#flowDepth > 0) this.#flowDepth--
-      } else if (
+        atValueStart = true
+        continue
+      }
+
+      if (this.#flowDepth > 0 && (c === 0x5d || c === 0x7d)) {
+        this.#flowDepth--
+        atValueStart = false
+        continue
+      }
+
+      if (this.#flowDepth > 0 && c === 0x2c /* , */) {
+        atValueStart = true
+        continue
+      }
+
+      if (
         this.#flowDepth === 0 &&
-        (c === 0x7c /* | */ || c === 0x3e) /* > */ &&
-        (i === 0 ||
-          line.charCodeAt(i - 1) === 0x20 ||
-          line.charCodeAt(i - 1) === 0x09)
+        atValueStart &&
+        (c === 0x7c /* | */ || c === 0x3e) /* > */
       ) {
-        // Check if rest of line is a valid block scalar header
         let j = i + 1
         while (j < len) {
           const hc = line.charCodeAt(j)
@@ -496,6 +479,18 @@ export class YamlScanner {
           break
         }
       }
+
+      if (
+        (c === 0x3a || (atValueStart && (c === 0x2d || c === 0x3f))) &&
+        (i + 1 >= len ||
+          line.charCodeAt(i + 1) === 0x20 ||
+          line.charCodeAt(i + 1) === 0x09)
+      ) {
+        atValueStart = true
+        continue
+      }
+
+      atValueStart = false
     }
   }
 
@@ -534,7 +529,6 @@ export class YamlScanner {
     this.#hasContent = false
     this.#hasDirectives = false
     this.#hasExplicitStart = false
-    this.#quoteState = QUOTE_NONE
     this.#flowDepth = 0
     this.#inBlockScalar = false
     this.#blockScalarIndent = -1
@@ -563,18 +557,10 @@ export function scanDocumentEnd(input, offset = 0, options = undefined) {
     let pos = offset
     let hasContent = false
     let hasExplicitStart = false
-    let quote = QUOTE_NONE
     let flowDepth = 0
 
     while (pos < len) {
-      if (pos - offset > maxBytes) {
-        throw new YamlError(
-          'max-bytes',
-          `Document exceeds maximum byte length (${maxBytes})`
-        )
-      }
       const lineStart = pos
-      // Find line end
       let lineEnd = pos
       while (
         lineEnd < len &&
@@ -596,7 +582,7 @@ export function scanDocumentEnd(input, offset = 0, options = undefined) {
         }
       }
 
-      // Check col-0 marker (`---` or `...`)
+      // Column-0 `---` or `...` always delimits documents per YAML 1.2 §9.1.4
       const lineLen = lineEnd - lineStart
       let marker = 0
       if (lineLen >= 3) {
@@ -613,23 +599,40 @@ export function scanDocumentEnd(input, offset = 0, options = undefined) {
         }
       }
 
-      if (marker === 1 && quote === QUOTE_NONE && flowDepth === 0) {
-        if (hasContent || hasExplicitStart) {
-          return lineStart
-        }
+      if (marker === 1) {
+        if (hasContent || hasExplicitStart) return lineStart
         hasExplicitStart = true
+        flowDepth = 0
+        if (nextPos - offset > maxBytes) {
+          throw new YamlError(
+            'max-bytes',
+            `Document exceeds maximum byte length (${maxBytes})`
+          )
+        }
         pos = nextPos
         continue
       }
-      if (marker === 2 && quote === QUOTE_NONE && flowDepth === 0) {
+      if (marker === 2) {
         if (hasContent || hasExplicitStart) {
+          if (nextPos - offset > maxBytes) {
+            throw new YamlError(
+              'max-bytes',
+              `Document exceeds maximum byte length (${maxBytes})`
+            )
+          }
           return nextPos
         }
         pos = nextPos
         continue
       }
 
-      // Check blank/comment and update quote/flow state
+      if (nextPos - offset > maxBytes) {
+        throw new YamlError(
+          'max-bytes',
+          `Document exceeds maximum byte length (${maxBytes})`
+        )
+      }
+
       let firstNonWs = lineStart
       while (
         firstNonWs < lineEnd &&
@@ -648,27 +651,37 @@ export function scanDocumentEnd(input, offset = 0, options = undefined) {
           continue
         }
         hasContent = true
+        let atValueStart = true
+        let inSingle = false
+        let inDouble = false
         for (let i = firstNonWs; i < lineEnd; i++) {
           const b = input[i]
-          if (quote === QUOTE_SINGLE) {
+          if (inSingle) {
             if (b === 0x27) {
               if (i + 1 < lineEnd && input[i + 1] === 0x27) i++
-              else quote = QUOTE_NONE
+              else inSingle = false
             }
-          } else if (quote === QUOTE_DOUBLE) {
+          } else if (inDouble) {
             if (b === 0x5c) i++
-            else if (b === 0x22) quote = QUOTE_NONE
+            else if (b === 0x22) inDouble = false
+          } else if (b === 0x20 || b === 0x09) {
+            // preserve atValueStart across horizontal whitespace
           } else if (
             b === 0x23 &&
             i > lineStart &&
             (input[i - 1] === 0x20 || input[i - 1] === 0x09)
           ) {
             break
-          } else if (b === 0x27) {
-            quote = QUOTE_SINGLE
-          } else if (b === 0x22) {
-            quote = QUOTE_DOUBLE
-          } else if (b === 0x5b || b === 0x7b) {
+          } else if (atValueStart && b === 0x27) {
+            inSingle = true
+            atValueStart = false
+          } else if (atValueStart && b === 0x22) {
+            inDouble = true
+            atValueStart = false
+          } else if (
+            (atValueStart || flowDepth > 0) &&
+            (b === 0x5b || b === 0x7b)
+          ) {
             flowDepth++
             if (flowDepth > maxDepth) {
               throw new YamlError(
@@ -676,8 +689,19 @@ export function scanDocumentEnd(input, offset = 0, options = undefined) {
                 `YAML nesting exceeds maxDepth (${maxDepth})`
               )
             }
-          } else if (b === 0x5d || b === 0x7d) {
-            if (flowDepth > 0) flowDepth--
+            atValueStart = true
+          } else if (flowDepth > 0 && (b === 0x5d || b === 0x7d)) {
+            flowDepth--
+            atValueStart = false
+          } else if (flowDepth > 0 && b === 0x2c) {
+            atValueStart = true
+          } else if (
+            (b === 0x3a || (atValueStart && (b === 0x2d || b === 0x3f))) &&
+            (i + 1 >= lineEnd || input[i + 1] === 0x20 || input[i + 1] === 0x09)
+          ) {
+            atValueStart = true
+          } else {
+            atValueStart = false
           }
         }
       }
@@ -693,8 +717,8 @@ export function scanDocumentEnd(input, offset = 0, options = undefined) {
   let pos = offset
   let hasContent = false
   let hasExplicitStart = false
-  let quote = QUOTE_NONE
   let flowDepth = 0
+  let docBytes = 0
 
   while (pos < len) {
     const lineStart = pos
@@ -719,16 +743,47 @@ export function scanDocumentEnd(input, offset = 0, options = undefined) {
 
     const line = input.slice(lineStart, lineEnd)
     const marker = lineDocMarker(line)
-    if (marker === 1 && quote === QUOTE_NONE && flowDepth === 0) {
+    if (marker === 1) {
       if (hasContent || hasExplicitStart) return lineStart
       hasExplicitStart = true
+      flowDepth = 0
+      if (maxBytes !== Number.POSITIVE_INFINITY) {
+        docBytes += utf8ByteLength(input.slice(lineStart, nextPos))
+        if (docBytes > maxBytes) {
+          throw new YamlError(
+            'max-bytes',
+            `Document exceeds maximum byte length (${maxBytes})`
+          )
+        }
+      }
       pos = nextPos
       continue
     }
-    if (marker === 2 && quote === QUOTE_NONE && flowDepth === 0) {
-      if (hasContent || hasExplicitStart) return nextPos
+    if (marker === 2) {
+      if (hasContent || hasExplicitStart) {
+        if (maxBytes !== Number.POSITIVE_INFINITY) {
+          docBytes += utf8ByteLength(input.slice(lineStart, nextPos))
+          if (docBytes > maxBytes) {
+            throw new YamlError(
+              'max-bytes',
+              `Document exceeds maximum byte length (${maxBytes})`
+            )
+          }
+        }
+        return nextPos
+      }
       pos = nextPos
       continue
+    }
+
+    if (maxBytes !== Number.POSITIVE_INFINITY) {
+      docBytes += utf8ByteLength(input.slice(lineStart, nextPos))
+      if (docBytes > maxBytes) {
+        throw new YamlError(
+          'max-bytes',
+          `Document exceeds maximum byte length (${maxBytes})`
+        )
+      }
     }
 
     if (!isBlankOrCommentLine(line)) {
@@ -737,27 +792,37 @@ export function scanDocumentEnd(input, offset = 0, options = undefined) {
         continue
       }
       hasContent = true
+      let atValueStart = true
+      let inSingle = false
+      let inDouble = false
       for (let i = 0; i < line.length; i++) {
         const c = line.charCodeAt(i)
-        if (quote === QUOTE_SINGLE) {
+        if (inSingle) {
           if (c === 0x27) {
             if (i + 1 < line.length && line.charCodeAt(i + 1) === 0x27) i++
-            else quote = QUOTE_NONE
+            else inSingle = false
           }
-        } else if (quote === QUOTE_DOUBLE) {
+        } else if (inDouble) {
           if (c === 0x5c) i++
-          else if (c === 0x22) quote = QUOTE_NONE
+          else if (c === 0x22) inDouble = false
+        } else if (c === 0x20 || c === 0x09) {
+          // preserve atValueStart across horizontal whitespace
         } else if (
           c === 0x23 &&
           i > 0 &&
           (line.charCodeAt(i - 1) === 0x20 || line.charCodeAt(i - 1) === 0x09)
         ) {
           break
-        } else if (c === 0x27) {
-          quote = QUOTE_SINGLE
-        } else if (c === 0x22) {
-          quote = QUOTE_DOUBLE
-        } else if (c === 0x5b || c === 0x7b) {
+        } else if (atValueStart && c === 0x27) {
+          inSingle = true
+          atValueStart = false
+        } else if (atValueStart && c === 0x22) {
+          inDouble = true
+          atValueStart = false
+        } else if (
+          (atValueStart || flowDepth > 0) &&
+          (c === 0x5b || c === 0x7b)
+        ) {
           flowDepth++
           if (flowDepth > maxDepth) {
             throw new YamlError(
@@ -765,8 +830,21 @@ export function scanDocumentEnd(input, offset = 0, options = undefined) {
               `YAML nesting exceeds maxDepth (${maxDepth})`
             )
           }
-        } else if (c === 0x5d || c === 0x7d) {
-          if (flowDepth > 0) flowDepth--
+          atValueStart = true
+        } else if (flowDepth > 0 && (c === 0x5d || c === 0x7d)) {
+          flowDepth--
+          atValueStart = false
+        } else if (flowDepth > 0 && c === 0x2c) {
+          atValueStart = true
+        } else if (
+          (c === 0x3a || (atValueStart && (c === 0x2d || c === 0x3f))) &&
+          (i + 1 >= line.length ||
+            line.charCodeAt(i + 1) === 0x20 ||
+            line.charCodeAt(i + 1) === 0x09)
+        ) {
+          atValueStart = true
+        } else {
+          atValueStart = false
         }
       }
     }
