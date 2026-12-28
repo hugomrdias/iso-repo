@@ -75,8 +75,9 @@
     "dist/src/**/*.d.ts.map"
   ],
   "scripts": {
-    "lint": "tsc --build && biome check --no-errors-on-unmatched --files-ignore-unknown=true .",
-    "test": "tsc --build && pnpm run test:node && pnpm run test:browser",
+    "build": "tsc --build",
+    "lint": "biome check --no-errors-on-unmatched --files-ignore-unknown=true .",
+    "test": "pnpm run build && pnpm run test:node && pnpm run test:browser",
     "test:node": "playwright-test 'test/**/!(*.browser).test.js' --mode node --test-timeout 60000",
     "test:browser": "playwright-test 'test/**/!(*.node).test.js' --test-timeout 60000"
   },
