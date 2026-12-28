@@ -1,7 +1,7 @@
 {
   "name": "iso-cbor",
   "type": "module",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Fast, strict, zero-dependency isomorphic CBOR (RFC 8949), CDE, COSE, DAG-CBOR, and streaming boundary scanner",
   "author": "Hugo Dias <hugomrdias@gmail.com> (hugodias.me)",
   "license": "MIT",
