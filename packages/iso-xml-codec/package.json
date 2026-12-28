@@ -1,7 +1,7 @@
 {
   "name": "iso-xml-codec",
   "type": "module",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Fast, strict, zero-dependency isomorphic XML 1.0 codec, streaming pull/SAX scanner, direct-to-object parser, serializer, and XML/HTML entities utility",
   "author": "Hugo Dias <hugomrdias@gmail.com> (hugodias.me)",
   "license": "MIT",
