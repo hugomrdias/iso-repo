@@ -23,10 +23,15 @@ const N6 = 2 ** 42
 const N7 = 2 ** 49
 
 /**
+ * Compute the encoded byte length of a non-negative safe integer.
  *
  * @param {number} value
  */
 export function encodingLength(value) {
+  if (value < 0) {
+    throw new RangeError('Could not encode varint')
+  }
+
   if (value < N1) {
     return 1
   }
@@ -55,11 +60,11 @@ export function encodingLength(value) {
     return 7
   }
 
-  if (value > Number.MAX_SAFE_INTEGER) {
-    throw new RangeError('Could not encode varint')
+  if (value <= Number.MAX_SAFE_INTEGER) {
+    return 8
   }
 
-  return 8
+  throw new RangeError('Could not encode varint')
 }
 
 /**
@@ -119,7 +124,8 @@ export function encode(value, buf, offset = 0) {
 }
 
 /**
- * Decodes buffer from position offset or default 0 and returns the decoded original integer.
+ * Decodes a minimally-encoded unsigned varint (up to 8 bytes / `Number.MAX_SAFE_INTEGER`)
+ * from `buf` starting at `offset`.
  *
  * @param {Uint8Array} buf
  * @param {number} [offset]
@@ -137,51 +143,180 @@ export function decode(buf, offset = 0) {
   b = buf[offset + 1]
   res += (b & REST) << 7
   if (b < MSB) {
+    if (b === 0) {
+      throw new RangeError('Varint is not minimally encoded')
+    }
     return [res, 2]
   }
 
   b = buf[offset + 2]
   res += (b & REST) << 14
   if (b < MSB) {
+    if (b === 0) {
+      throw new RangeError('Varint is not minimally encoded')
+    }
     return [res, 3]
   }
 
   b = buf[offset + 3]
   res += (b & REST) << 21
   if (b < MSB) {
+    if (b === 0) {
+      throw new RangeError('Varint is not minimally encoded')
+    }
     return [res, 4]
   }
 
   b = buf[offset + 4]
   res += (b & REST) * N4
   if (b < MSB) {
+    if (b === 0) {
+      throw new RangeError('Varint is not minimally encoded')
+    }
     return [res, 5]
   }
 
   b = buf[offset + 5]
   res += (b & REST) * N5
   if (b < MSB) {
+    if (b === 0) {
+      throw new RangeError('Varint is not minimally encoded')
+    }
     return [res, 6]
   }
 
   b = buf[offset + 6]
   res += (b & REST) * N6
   if (b < MSB) {
+    if (b === 0) {
+      throw new RangeError('Varint is not minimally encoded')
+    }
     return [res, 7]
   }
 
   b = buf[offset + 7]
   res += (b & REST) * N7
   if (b < MSB) {
+    if (b === 0) {
+      throw new RangeError('Varint is not minimally encoded')
+    }
+    if (b > 0x0f) {
+      throw new RangeError('Could not decode varint')
+    }
     return [res, 8]
   }
 
   throw new RangeError('Could not decode varint')
 }
 
+/**
+ * Streaming-friendly decoder for a minimally-encoded unsigned varint
+ * (up to 8 bytes / `Number.MAX_SAFE_INTEGER`) starting at `offset`.
+ *
+ * Returns `undefined` when `buf` ends before a terminating byte (more bytes needed),
+ * or `[value, size]` once complete. Throws `RangeError` on invalid offsets,
+ * non-minimal encodings, values past `Number.MAX_SAFE_INTEGER`, or varints > 8 bytes.
+ *
+ * @param {Uint8Array} buf
+ * @param {number} [offset]
+ * @returns {[code: number, size: number] | undefined}
+ */
+export function tryDecode(buf, offset = 0) {
+  if (!Number.isInteger(offset) || offset < 0) {
+    throw new RangeError('Byte offset must be a non-negative integer')
+  }
+
+  const len = buf.byteLength
+  if (offset >= len) {
+    return undefined
+  }
+
+  let b = buf[offset]
+  let res = b & REST
+  if (b < MSB) {
+    return [res, 1]
+  }
+
+  if (offset + 1 >= len) return undefined
+  b = buf[offset + 1]
+  res += (b & REST) << 7
+  if (b < MSB) {
+    if (b === 0) {
+      throw new RangeError('Varint is not minimally encoded')
+    }
+    return [res, 2]
+  }
+
+  if (offset + 2 >= len) return undefined
+  b = buf[offset + 2]
+  res += (b & REST) << 14
+  if (b < MSB) {
+    if (b === 0) {
+      throw new RangeError('Varint is not minimally encoded')
+    }
+    return [res, 3]
+  }
+
+  if (offset + 3 >= len) return undefined
+  b = buf[offset + 3]
+  res += (b & REST) << 21
+  if (b < MSB) {
+    if (b === 0) {
+      throw new RangeError('Varint is not minimally encoded')
+    }
+    return [res, 4]
+  }
+
+  if (offset + 4 >= len) return undefined
+  b = buf[offset + 4]
+  res += (b & REST) * N4
+  if (b < MSB) {
+    if (b === 0) {
+      throw new RangeError('Varint is not minimally encoded')
+    }
+    return [res, 5]
+  }
+
+  if (offset + 5 >= len) return undefined
+  b = buf[offset + 5]
+  res += (b & REST) * N5
+  if (b < MSB) {
+    if (b === 0) {
+      throw new RangeError('Varint is not minimally encoded')
+    }
+    return [res, 6]
+  }
+
+  if (offset + 6 >= len) return undefined
+  b = buf[offset + 6]
+  res += (b & REST) * N6
+  if (b < MSB) {
+    if (b === 0) {
+      throw new RangeError('Varint is not minimally encoded')
+    }
+    return [res, 7]
+  }
+
+  if (offset + 7 >= len) return undefined
+  b = buf[offset + 7]
+  res += (b & REST) * N7
+  if (b < MSB) {
+    if (b === 0) {
+      throw new RangeError('Varint is not minimally encoded')
+    }
+    if (b > 0x0f) {
+      throw new RangeError('Varint exceeds safe integer range')
+    }
+    return [res, 8]
+  }
+
+  throw new RangeError('Varint exceeds 8 bytes')
+}
+
 export const varint = {
   encode,
   decode,
+  tryDecode,
   encodingLength,
 }
 
@@ -192,13 +327,13 @@ export const varint = {
  * @param {Uint8Array} bytes
  */
 export function tag(code, bytes) {
-  if (code < N1) {
+  if (code >= 0 && code < N1) {
     const taggedBytes = new Uint8Array(bytes.byteLength + 1)
     taggedBytes[0] = code & 0xff
     taggedBytes.set(bytes, 1)
     return taggedBytes
   }
-  if (code < N2) {
+  if (code >= 0 && code < N2) {
     const taggedBytes = new Uint8Array(bytes.byteLength + 2)
     taggedBytes[0] = (code & REST) | MSB
     taggedBytes[1] = code >>> 7
@@ -238,6 +373,9 @@ export function untag(code, taggedBytes) {
 
   const b1 = taggedBytes[1]
   if (b1 < MSB) {
+    if (b1 === 0) {
+      throw new RangeError('Varint is not minimally encoded')
+    }
     const found = (b0 & REST) + ((b1 & REST) << 7)
     if (found === code) {
       return new Uint8Array(

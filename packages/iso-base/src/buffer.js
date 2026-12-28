@@ -574,6 +574,9 @@ export class ISOBuffer {
     }
     const b1 = bytes[pos + 1]
     if (b1 < 0x80) {
+      if (b1 === 0) {
+        throw new RangeError('Varint is not minimally encoded')
+      }
       this.offset = pos + 2
       return (b0 & 0x7f) | (b1 << 7)
     }
