@@ -15,11 +15,11 @@ src/
 
 The protocol defines three commands:
 
-| cmd               | args              | result                  | errors      |
-|-------------------|-------------------|-------------------------|-------------|
-| `/todo/list`      | `{}`              | `{ todos: Todo[] }`     | —           |
-| `/todo/add`       | `{ text }`        | `{ todo: Todo }`        | —           |
-| `/todo/complete`  | `{ id }`          | `{ todo: Todo }`        | `NOT_FOUND` |
+| cmd              | args       | result              | errors      |
+| ---------------- | ---------- | ------------------- | ----------- |
+| `/todo/list`     | `{}`       | `{ todos: Todo[] }` | —           |
+| `/todo/add`      | `{ text }` | `{ todo: Todo }`    | —           |
+| `/todo/complete` | `{ id }`   | `{ todo: Todo }`    | `NOT_FOUND` |
 
 Every receipt also implicitly accepts the generic `SERVER_ERROR` variant
 emitted by `defineServer` for internal failures (invalid invocation, command
