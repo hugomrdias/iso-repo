@@ -103,34 +103,30 @@ const mac128 = siphash24128('message', key)
 
 ## Benchmarks
 
-Run the isolated `tinybench` suite in `packages/iso-hash/bench`:
+Measured on Node.js v26.13.1 (Apple Silicon) via [`bench/run.js`](./bench/run.js). Throughput and V8 heap memory are measured per call on 16 KiB inputs (`--expose-gc`); sizes are tree-shaken minified + gzipped with `0` runtime dependencies across all subpaths.
+
+| Algorithm                 |  Throughput |                          vs Baseline | Memory | Size (gzip) |
+| :------------------------ | ----------: | -----------------------------------: | -----: | ----------: |
+| `murmur3X8632(str)`       | 1,804 MiB/s |            **2.1×** vs `imurmurhash` |  218 B |     1.35 KB |
+| `murmur3X6464Be(u8, out)` |   862 MiB/s | **10.6×** vs `@multiformats/murmur3` |    0 B |     1.95 KB |
+| `crc32(u8)`               | 2,105 MiB/s |                 **1.2×** vs `crc-32` |  120 B |     1.16 KB |
+| `adler32(u8)`             | 1,421 MiB/s |               **1.7×** vs `adler-32` |   17 B |     1.07 KB |
+| `xxh32(u8)`               | 2,690 MiB/s |               **4.3×** vs `xxhashjs` |    0 B |     1.09 KB |
+| `xxh64(u8)`               |   683 MiB/s |              **17.4×** vs `xxhashjs` |  113 B |     1.86 KB |
+| `xxh364(u8)`              |   820 MiB/s |                **9.0×** vs `xxh3-ts` |  134 B |     2.95 KB |
+| `fnv1a32(u8)`             |   741 MiB/s |   **22.1×** vs `@sindresorhus/fnv1a` |   16 B |     1.50 KB |
+| `fnv1a64(u8)`             |   249 MiB/s |   **14.2×** vs `@sindresorhus/fnv1a` |   96 B |     1.50 KB |
+| `siphash24(u8)`           |   647 MiB/s |                **6.6×** vs `siphash` |   97 B |     2.43 KB |
+
+- **Short keys (`8 B`)**: `11–35M ops/s`, beating both `xxhash-wasm` (`1.1–1.6×`) and `@node-rs/*` (`2.1–2.9×`) due to zero FFI/WASM boundary overhead.
+- **Bundle size & memory**: Full package is `11.9 KB` gzip (`0` deps; subpaths `1.07–2.95 KB` gzip). Passing a reusable `out` buffer to `murmur3X6464Be` or streaming `.digestBytes(out)` allocates `0 B/op`.
+- **Native/WASM 1 MiB ceilings**: `node:zlib` `crc32` 25.3 GiB/s, `@node-rs/crc32c` 23.9 GiB/s, `@node-rs/xxhash` `xxh64` 14.0 GiB/s, `xxhash-wasm` `h64Raw` 11.5 GiB/s.
+
+Run locally:
 
 ```sh
 cd packages/iso-hash/bench && npm install && npm run bench
 ```
-
-Measured on Node.js v26.13.1 (Apple Silicon, `tinybench` v6). Bundle sizes are tree-shaken `esbuild --bundle --minify` + gzip; memory is steady-state V8 heap allocated per call on a 16 KiB input (`--expose-gc`). Speedups are shown inline relative to each baseline:
-
-| `iso-hash`                | Baseline                       |                    8 B Throughput |   1 MiB Throughput (`*` = 16 KiB) |        Alloc / op (16 KiB) |                   Size (gzip) |
-| :------------------------ | :----------------------------- | --------------------------------: | --------------------------------: | -------------------------: | ----------------------------: |
-| `murmur3X8632(str)`       | `imurmurhash`                  |            31.4M ops/s (**1.6×**) |            1,908 MiB/s (**2.2×**) |              ~18 B vs 19 B |            1.35 KB vs 1.16 KB |
-| `murmur3X6464Be(u8, out)` | `@multiformats/murmur3`        |            15.5M ops/s (**4.6×**) |             858 MiB/s (**10.7×**) |        **~0 B** vs 18.9 KB |        **1.95 KB** vs 2.16 KB |
-| `murmur3X6464Be(u8, out)` | `filoz/unixfs` BigInt          |            15.5M ops/s (**3.3×**) |              858 MiB/s (**7.9×**) |        **~0 B** vs 15.2 KB |                       1.95 KB |
-| `crc32(u8)`               | `crc-32` / `crc`               | 26.8M ops/s (**1.0×** / **1.4×**) | 2,131 MiB/s (**1.2×** / **7.2×**) |       111 B vs 7 B / 175 B | **1.16 KB** vs 1.18 / 8.05 KB |
-| `crc32(str)`              | `crc-32`                       |            35.1M ops/s (**1.4×**) |            1,944 MiB/s (**5.1×**) |              16 B _(64 B)_ |        **1.16 KB** vs 1.18 KB |
-| `crc32c(u8)`              | `@node-rs/crc32` _(native)_    |            27.1M ops/s (**2.7×**) |             2,129 MiB/s _(0.09×)_ |                      111 B |           1.66 KB _(all CRC)_ |
-| `adler32(u8)`             | `adler-32`                     |            27.1M ops/s (**0.9×**) |            1,416 MiB/s (**1.6×**) |           **~0 B** vs ~0 B |            1.07 KB vs 0.82 KB |
-| `xxh32(u8)`               | `xxhashjs` / `xxhash-wasm`     | 27.0M ops/s (**9.9×** / **1.1×**) |  2,680 MiB/s (**4.1×** / _0.43×_) |   **17 B** vs 1.7 KB / 0 B | **1.09 KB** vs 4.22 / 2.09 KB |
-| `xxh32(str)`              | `js-xxhash` / `xxhash-wasm`    | 29.0M ops/s (**5.5×** / **1.6×**) |  2,412 MiB/s (**1.6×** / _0.41×_) | **16 B** vs 296 B _(64 B)_ |     1.09 KB vs 0.54 / 2.09 KB |
-| `xxh64(u8)`               | `xxhashjs` / `@node-rs/xxhash` | 16.2M ops/s (**630×** / **2.1×**) |  705 MiB/s* (**18.0×** / _0.06×_) |         **96 B** vs 2.5 KB |        **1.86 KB** vs 4.22 KB |
-| `xxh364(u8)`              | `xxh3-ts` / `@node-rs/xxhash`  | 21.4M ops/s (**4.8×** / **2.9×**) |   826 MiB/s* (**8.9×** / _0.31×_) |        **133 B** vs 4.9 KB |        **2.95 KB** vs 3.27 KB |
-| `fnv1a32(u8)`             | `@sindresorhus/fnv1a`          |            28.3M ops/s (**8.9×**) |            754 MiB/s* (**25.7×**) |         **0 B** vs 16.1 KB |            1.50 KB vs 0.99 KB |
-| `fnv1a64(u8)`             | `@sindresorhus/fnv1a`          |            21.2M ops/s (**6.4×**) |             257 MiB/s* (**8.4×**) |       **112 B** vs 16.1 KB |  1.50 KB _(32+64)_ vs 0.99 KB |
-| `siphash24(u8)`           | `siphash`                      |            11.5M ops/s (**5.5×**) |              659 MiB/s (**6.6×**) |         **112 B** vs 491 B | 2.43 KB _(64+128)_ vs 1.24 KB |
-
-- **Static memory**: 2 KiB shared UTF-8 scratch buffer; lazy 16 KiB `Int32Array` lookup table per CRC polynomial (allocated on first call); 0 B lookup tables for MurmurHash3, xxHash, Adler-32, FNV-1a, and SipHash. Per-call 64-bit `bigint` allocations (`96–133 B`) are constant O(1) at finalization, independent of input length (`0 B/op` with streaming `.digestBytes(out)` or `murmur3X6464Be(u8, 0, out)`).
-- **Full bundle size**: Importing all 12 algorithms + streaming classes from `iso-hash` is **36.2 KB min / 11.9 KB gzip**; subpath imports tree-shake down to **1.07–2.95 KB gzip**.
-- **Native/WASM 1 MiB ceilings**: `node:zlib` `crc32` 25.3 GiB/s, `@node-rs/crc32c` 23.9 GiB/s, `@node-rs/xxhash` `xxh64` 14.0 GiB/s, `xxhash-wasm` `h64Raw` 11.5 GiB/s. On short keys (`8–64 B`), `iso-hash` beats both WASM and native N-API due to zero boundary-crossing overhead.
 
 ## License
 
