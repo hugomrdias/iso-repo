@@ -171,7 +171,7 @@ export interface RequestOptions {
   body?: BodyInit | null
   method?: string
   headers?: HeadersInit
-  signal?: AbortSignal
+  signal?: AbortSignal | undefined
   keepalive?: boolean
   /**
    * Total time budget in milliseconds for the request, including every retry,
@@ -185,7 +185,7 @@ export interface RequestOptions {
    *
    * @default 5000
    */
-  timeout?: number | false
+  timeout?: number | false | undefined
   /**
    * Retry failed requests.
    *
@@ -193,7 +193,7 @@ export interface RequestOptions {
    *
    * @default false
    */
-  retry?: RetryOptions | boolean
+  retry?: RetryOptions | boolean | undefined
   /**
    * Poll responses that match the configured status codes.
    *
@@ -206,7 +206,7 @@ export interface RequestOptions {
    * @default false
    */
   poll?: PollOptions | boolean
-  json?: Jsonifiable
+  json?: Jsonifiable | undefined
   onResponse?: (
     response: Response,
     request: Request
@@ -219,7 +219,7 @@ export interface JSONRequestOptions<T = unknown> {
   body?: Jsonifiable | null
   method?: string
   headers?: HeadersInit
-  signal?: AbortSignal
+  signal?: AbortSignal | undefined
   keepalive?: boolean
   /**
    * Total time budget in milliseconds for the request, including every retry,
@@ -233,7 +233,7 @@ export interface JSONRequestOptions<T = unknown> {
    *
    * @default 5000
    */
-  timeout?: number | false
+  timeout?: number | false | undefined
   /**
    * Retry failed requests.
    *
@@ -241,7 +241,7 @@ export interface JSONRequestOptions<T = unknown> {
    *
    * @default false
    */
-  retry?: RetryOptions | boolean
+  retry?: RetryOptions | boolean | undefined
   /**
    * Poll responses that match the configured status codes.
    *

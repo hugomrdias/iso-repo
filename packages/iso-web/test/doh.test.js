@@ -309,7 +309,7 @@ describe('doh', () => {
    */
   function spyCache() {
     const cache = new KV()
-    /** @type {Array<{ key: unknown[], value: unknown, ttl?: number | null }>} */
+    /** @type {Array<{ key: unknown[], value: unknown, ttl: number | null | undefined }>} */
     const sets = []
     const set = cache.set.bind(cache)
     cache.set = (key, value, options) => {

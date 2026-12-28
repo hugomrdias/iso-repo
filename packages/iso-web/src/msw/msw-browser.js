@@ -40,7 +40,7 @@ export function setup() {
       worker.stopping ??= Promise.resolve(server.stop())
         .catch(() => undefined)
         .finally(() => {
-          worker.stopping = undefined
+          delete worker.stopping
         })
       return worker.stopping
     },
