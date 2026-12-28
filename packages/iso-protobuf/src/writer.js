@@ -81,6 +81,11 @@ export class ProtoWriter {
     return this.#pos
   }
 
+  /** Current allocated capacity of the internal buffer in bytes. */
+  get capacity() {
+    return this.#buf.length
+  }
+
   /**
    * Ensure at least `extra` bytes of capacity remain in the internal buffer.
    *
@@ -320,6 +325,13 @@ export class ProtoWriter {
    * @returns {this}
    */
   bool(value) {
+    if (typeof value !== 'boolean') {
+      throw new ProtobufError(
+        'invalid-value',
+        'bool value must be a boolean',
+        this.#pos
+      )
+    }
     this.#ensure(1)
     this.#buf[this.#pos++] = value ? 1 : 0
     return this
@@ -707,7 +719,15 @@ export class ProtoWriter {
     const buf = this.#buf
     let p = this.#pos
     for (let i = 0; i < len; i++) {
-      buf[p++] = values[i] ? 1 : 0
+      const v = values[i]
+      if (typeof v !== 'boolean') {
+        throw new ProtobufError(
+          'invalid-value',
+          'bool value must be a boolean',
+          p
+        )
+      }
+      buf[p++] = v ? 1 : 0
     }
     this.#pos = p
     return this

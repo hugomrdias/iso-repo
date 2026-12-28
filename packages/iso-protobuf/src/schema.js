@@ -632,7 +632,13 @@ function assertFieldNo(no) {
 }
 
 // Re-entrancy-safe pooled scratch writer for `codec.encode()`.
-const scratchWriter = new ProtoWriter({ initialCapacity: 4096 })
+// Buffers grown beyond 64 KiB are discarded after use so large one-off encodes
+// do not pin memory in constrained runtimes such as Workers.
+const SCRATCH_INITIAL_CAPACITY = 4096
+const SCRATCH_MAX_RETAIN_CAPACITY = 64 * 1024
+let scratchWriter = new ProtoWriter({
+  initialCapacity: SCRATCH_INITIAL_CAPACITY,
+})
 let scratchInUse = false
 
 const UNKNOWN_SKIP = 0
@@ -871,7 +877,14 @@ export function defineMessage(fieldsDef, options) {
       oneofProp !== undefined ||
       desc.optional === true ||
       required ||
+      hasCustomDefault ||
       (isProto2 && !repeated)
+
+    const defaultValue = hasCustomDefault
+      ? typeId === T_BYTES && desc.default instanceof Uint8Array
+        ? desc.default.slice()
+        : desc.default
+      : scalarZero(typeId)
 
     const wt = wireTypeFor(typeId)
     return {
@@ -888,7 +901,7 @@ export function defineMessage(fieldsDef, options) {
       optional: explicitPresence,
       required,
       hasCustomDefault,
-      defaultValue: hasCustomDefault ? desc.default : scalarZero(typeId),
+      defaultValue,
       msgRef: undefined,
       msgCodec: null,
       mapKeyTypeId: 0,
@@ -956,7 +969,11 @@ export function defineMessage(fieldsDef, options) {
       } else if (cf.typeId === T_MESSAGE) {
         setSafeProp(obj, cf.prop, undefined)
       } else if (cf.hasCustomDefault) {
-        setSafeProp(obj, cf.prop, cf.defaultValue)
+        const dv =
+          cf.typeId === T_BYTES && cf.defaultValue instanceof Uint8Array
+            ? cf.defaultValue.slice()
+            : cf.defaultValue
+        setSafeProp(obj, cf.prop, dv)
       } else if (cf.optional) {
         setSafeProp(obj, cf.prop, undefined)
       } else {
@@ -1611,7 +1628,13 @@ export function defineMessage(fieldsDef, options) {
           )
           return scratchWriter.finish()
         } finally {
-          scratchWriter.reset()
+          if (scratchWriter.capacity > SCRATCH_MAX_RETAIN_CAPACITY) {
+            scratchWriter = new ProtoWriter({
+              initialCapacity: SCRATCH_INITIAL_CAPACITY,
+            })
+          } else {
+            scratchWriter.reset()
+          }
           scratchInUse = false
         }
       }
@@ -1768,12 +1791,12 @@ export function defineMessage(fieldsDef, options) {
     decodeDelimited(bytes, opts) {
       const reader = new ProtoReader(bytes, opts)
       const ctx = makeDecodeContext(opts)
-      const savedEnd = reader.beginSubmessage()
+      const savedEnd = reader.beginFrame()
       let value
       try {
         value = _decodeInto(reader, undefined, ctx)
       } finally {
-        reader.endSubmessage(savedEnd)
+        reader.endFrame(savedEnd)
       }
       finalizeRequiredChecks(ctx, reader.pos)
       return /** @type {DelimitedDecodeResult<any>} */ ({

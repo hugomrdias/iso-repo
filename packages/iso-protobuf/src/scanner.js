@@ -599,16 +599,27 @@ export async function* readDelimited(source, options) {
     typeof source.getReader === 'function'
   ) {
     const reader = source.getReader()
+    let finished = false
     try {
       while (true) {
         const { done, value } = await reader.read()
-        if (done) break
+        if (done) {
+          finished = true
+          break
+        }
         const frames = scanner.update(value)
         for (let i = 0; i < frames.length; i++) {
           yield frames[i]
         }
       }
     } finally {
+      if (!finished) {
+        try {
+          await reader.cancel()
+        } catch {
+          // ignore stream cancel errors on abort
+        }
+      }
       reader.releaseLock()
     }
     scanner.finish()

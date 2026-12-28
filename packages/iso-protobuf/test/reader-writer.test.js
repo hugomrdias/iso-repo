@@ -320,4 +320,19 @@ describe('ProtoReader & ProtoWriter', () => {
       (err) => err instanceof Error && 'code' in err && err.code === 'max-bytes'
     )
   })
+
+  it('rejects non-boolean values in bool() and packedBool()', () => {
+    for (const bad of ['false', 'true', 1, 0, null, undefined]) {
+      assert.throws(
+        () => new ProtoWriter().bool(/** @type {any} */ (bad)),
+        (err) =>
+          err instanceof Error && 'code' in err && err.code === 'invalid-value'
+      )
+      assert.throws(
+        () => new ProtoWriter().packedBool(/** @type {any} */ ([true, bad])),
+        (err) =>
+          err instanceof Error && 'code' in err && err.code === 'invalid-value'
+      )
+    }
+  })
 })

@@ -130,6 +130,40 @@ describe('iso-protobuf/scanner', () => {
     for (let i = 0; i < frames.length; i++) {
       assert.deepEqual(fromReadable[i], frames[i])
     }
+
+    // Early break cancels the underlying ReadableStream
+    let cancelledOnBreak = false
+    const cancelableStream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(writeDelimited(frames[0]))
+        controller.enqueue(writeDelimited(frames[2]))
+      },
+      cancel() {
+        cancelledOnBreak = true
+      },
+    })
+    for await (const frame of readDelimited(cancelableStream)) {
+      assert.deepEqual(frame, frames[0])
+      break
+    }
+    assert.equal(cancelledOnBreak, true)
+
+    // Scanner error cancels the underlying ReadableStream
+    let cancelledOnError = false
+    const badStream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array([0xff, 0xff, 0xff, 0xff, 0x0f]))
+      },
+      cancel() {
+        cancelledOnError = true
+      },
+    })
+    await assert.rejects(async () => {
+      for await (const _ of readDelimited(badStream, { maxFrameBytes: 16 })) {
+        // should throw before yielding
+      }
+    })
+    assert.equal(cancelledOnError, true)
   })
 
   it('supports scanFrameBoundary, copyFrames, and reset()', () => {

@@ -32,22 +32,25 @@ pnpm add iso-protobuf
 ```js
 import { f, message } from 'iso-protobuf'
 
-const PBLink = message({
-  hash: f.bytes(1),
-  name: f.string(2, { optional: true }),
-  tsize: f.uint64(3, { optional: true }),
+const Item = message({
+  sku: f.string(1),
+  quantity: f.uint32(2),
+  priceCents: f.int64(3),
 })
 
-const PBNode = message({
-  data: f.bytes(1, { optional: true }),
-  links: f.repeated(2, PBLink),
+const Order = message({
+  id: f.uint64(1),
+  items: f.repeated(2, Item),
+  note: f.string(3, { optional: true }),
+  metadata: f.map(4, 'string', 'string'),
 })
 
-const bytes = PBNode.encode({
-  data: new Uint8Array([0x08, 0x01]),
-  links: [{ hash: cidBytes, name: 'hello.txt', tsize: 4096n }],
+const bytes = Order.encode({
+  id: 42n,
+  items: [{ sku: 'SKU-0001', quantity: 2, priceCents: 1999n }],
+  metadata: { region: 'eu-west-1' },
 })
-const node = PBNode.decode(bytes)
+const order = Order.decode(bytes)
 ```
 
 ### Low-Level `ProtoReader` / `ProtoWriter`
@@ -80,7 +83,7 @@ for await (const frame of readDelimited(byteStream, {
   maxFrameBytes: 4 * 1024 * 1024,
   validateWire: true,
 })) {
-  handleMessage(PBNode.decode(frame))
+  handleOrder(Order.decode(frame))
 }
 ```
 

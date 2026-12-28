@@ -710,6 +710,30 @@ export class ProtoReader {
   }
 
   /**
+   * Begin reading a length-delimited top-level frame without incrementing
+   * nesting depth. Returns the saved outer `end` offset to pass to
+   * {@link endFrame}.
+   *
+   * @returns {number}
+   */
+  beginFrame() {
+    const len = this.#readLength()
+    const savedEnd = this.end
+    this.end = this.pos + len
+    return savedEnd
+  }
+
+  /**
+   * Finish reading a top-level frame begun with {@link beginFrame}.
+   *
+   * @param {number} savedEnd
+   */
+  endFrame(savedEnd) {
+    this.pos = this.end
+    this.end = savedEnd
+  }
+
+  /**
    * Begin reading a length-delimited nested message in-place without allocating
    * a child `ProtoReader`. Returns the saved outer `end` offset to pass to
    * {@link endSubmessage}.

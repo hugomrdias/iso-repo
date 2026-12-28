@@ -621,6 +621,49 @@ describe('Declarative message() / defineMessage() schema runtime', () => {
     })
   })
 
+  it('preserves explicit zero on custom-default fields, clones custom bytes defaults, and respects exact maxDepth on decodeDelimited', () => {
+    const initBytes = new Uint8Array([1, 2, 3])
+    const Custom = message({
+      x: f.int32(1, { default: 5 }),
+      raw: f.bytes(2, { default: initBytes }),
+    })
+
+    // Mutating the original default array does not affect the compiled schema
+    initBytes[0] = 99
+
+    // Omitted fields take custom defaults
+    const d1 = Custom.decode(new Uint8Array(0))
+    assert.equal(d1.x, 5)
+    assert.deepEqual(d1.raw, new Uint8Array([1, 2, 3]))
+
+    // Mutating one decoded message's default bytes does not affect future decodes
+    d1.raw[0] = 77
+    const d2 = Custom.decode(new Uint8Array(0))
+    assert.deepEqual(d2.raw, new Uint8Array([1, 2, 3]))
+
+    // Explicit 0 on a field with custom default 5 is preserved on wire
+    const zeroEncoded = Custom.encode({ x: 0 })
+    assert.ok(zeroEncoded.length > 0)
+    assert.equal(Custom.decode(zeroEncoded).x, 0)
+
+    // encodeDelimited / decodeDelimited succeeds at exact maxDepth (outer frame does not consume a depth level)
+    /** @type {import('../src/types.js').MessageCodec<any, any>} */
+    const Box = message({ inner: f.message(1, () => Box) })
+    let nested = {}
+    for (let i = 0; i < 4; i++) nested = { inner: nested }
+    const delim = Box.encodeDelimited(nested, { maxDepth: 4 })
+    assert.ok(Box.decodeDelimited(delim, { maxDepth: 4 }).value.inner)
+    assert.throws(
+      () => Box.decodeDelimited(delim, { maxDepth: 3 }),
+      (err) => err instanceof ProtobufError && err.code === 'max-depth'
+    )
+
+    // Large encode (>64 KiB) succeeds cleanly and exercises scratch buffer release
+    const Blob = message({ data: f.bytes(1) })
+    const big = new Uint8Array(100_000).fill(0x55)
+    assert.deepEqual(Blob.decode(Blob.encode({ data: big })).data, big)
+  })
+
   it('rejects invalid schema definitions', () => {
     assert.throws(
       () => message({ a: f.int32(0) }),
