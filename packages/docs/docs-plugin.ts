@@ -4,6 +4,7 @@ import url from 'node:url'
 import type { StarlightPlugin } from '@astrojs/starlight/types'
 import type { AstroIntegrationLogger } from 'astro'
 import { slug } from 'github-slugger'
+import { stringify } from 'iso-yaml-codec/stringify'
 import {
   Application,
   type Comment,
@@ -25,7 +26,6 @@ import {
   MarkdownThemeContext,
   type PluginOptions,
 } from 'typedoc-plugin-markdown'
-import { stringify } from 'yaml'
 
 export type TypeDocWithMarkdownPlugin = TypeDocOptions & PluginOptions
 
@@ -65,6 +65,27 @@ const _defaultTypeDocOptions: TypeDocWithMarkdownPlugin = {
   hidePageHeader: true,
   hidePageTitle: true,
   entryFileName: 'toc',
+}
+
+export function buildFrontmatter(
+  title: string,
+  options: {
+    pagination?: boolean | undefined
+    isToc?: boolean | undefined
+  } = {}
+): string {
+  const frontmatter: Record<string, unknown> = {
+    title,
+    next: options.pagination,
+    prev: options.pagination,
+    editUrl: false,
+  }
+
+  if (options.isToc) {
+    frontmatter.sidebar = { order: 0 }
+  }
+
+  return stringify(frontmatter)
 }
 
 export function getUrlPath(outputDirectory: string, base = '') {
@@ -144,20 +165,14 @@ export function docsPlugin(options: DocsPluginOptions = {}): StarlightPlugin {
         app.renderer.defineTheme('starlight-typedoc', StarlightTypeDocTheme)
         app.renderer.on(PageEvent.END, (_event) => {
           const event = _event as MarkdownPageEvent
-          const frontmatter: Record<string, unknown> = {
-            title: event.model.name,
-            next: options.pagination,
-            prev: options.pagination,
-            editUrl: false,
-          }
-
-          if (event.url.includes('toc.md')) {
-            frontmatter.sidebar = { order: 0 }
-          }
 
           if (!event.frontmatter) {
+            const frontmatter = buildFrontmatter(event.model.name, {
+              pagination: options.pagination,
+              isToc: event.url.includes('toc.md'),
+            })
             event.contents = `---
-${stringify(frontmatter)}
+${frontmatter}
 ---
 
 ${event.contents}`

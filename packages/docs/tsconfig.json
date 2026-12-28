@@ -2,8 +2,14 @@
   "extends": "astro/tsconfigs/strictest",
   "compilerOptions": {
     "module": "esnext",
-    "moduleResolution": "bundler"
+    "moduleResolution": "bundler",
+    "tsBuildInfoFile": "dist/tsconfig.tsbuildinfo"
   },
+  "references": [
+    {
+      "path": "../iso-yaml-codec"
+    }
+  ],
   "include": [".astro/types.d.ts", "**/*"],
   "exclude": ["dist"],
   "typedocOptions": {
