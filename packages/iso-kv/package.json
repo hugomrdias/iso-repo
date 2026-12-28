@@ -61,7 +61,7 @@
     "better-sqlite3": "^13.2.0",
     "delay": "catalog:",
     "playwright-test": "catalog:",
-    "quick-lru": "^7.3.0",
+    "quick-lru": "^8.0.0",
     "tempy": "catalog:",
     "typescript": "catalog:"
   },
