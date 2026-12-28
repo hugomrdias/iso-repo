@@ -8,7 +8,7 @@ Fast, strict, zero-dependency isomorphic RFC 4180 CSV & TSV parser, serializer, 
 - **Strict & safe by default** — upfront `maxBytes`, `maxRows`, `maxColumns`, `maxCells`, and `maxFieldLength` bounds; strict UTF-8 decoding with UTF-8 BOM handling; strict RFC 4180 quote validation (rejects unclosed quotes, stray quotes, and trailing garbage); `__proto__`/`constructor`/`prototype`-safe header keys; optional duplicate-header and column-count enforcement; privacy-safe `CsvError` (`code`, `row`, `column`, `offset`) that never leaks cell values.
 - **Exact string preservation** — no silent number, date, or boolean guessing (`"00123"` stays `"00123"`); opt-in `cast(value, context)` callback when custom coercion is wanted.
 - **`O(row)`-memory streaming (`iso-csv-codec/scanner`)** — `CsvScanner`, `streamRows` / `streamRowsSync`, `streamObjects` / `streamObjectsSync`, plus Web `TransformStream` helpers (`createCsvParseStream`, `createCsvStringifyStream`) across arbitrary `string` or `Uint8Array` chunk boundaries.
-- **RFC 4180 serializer & formula-injection defense (`iso-csv-codec/stringify`)** — `stringify`, `stringifyObjects`, and chainable `CsvWriter` with minimal quoting, customizable delimiter/newline/BOM, and optional `escapeFormulas` neutralization (`=`, `+`, `-`, `@`, `\t`, `\r`).
+- **RFC 4180 serializer & formula-injection defense (`iso-csv-codec/stringify`)** — `stringify`, `stringifyObjects`, and chainable `CsvWriter` with minimal quoting, customizable delimiter/newline/BOM, and optional `escapeFormulas` neutralization (`=`, `+`, `-`, `@`, `\t`, `\n`, `\r`, skipping leading `\uFEFF` and leaving native `number`/`bigint` values numeric).
 
 ## Install
 

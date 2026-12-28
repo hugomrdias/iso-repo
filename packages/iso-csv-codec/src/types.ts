@@ -268,7 +268,9 @@ export interface CsvStringifyOptions {
   bom?: boolean
   /**
    * Neutralize spreadsheet CSV formula injection by prefixing values starting
-   * with `=`, `+`, `-`, `@`, `\t`, or `\r` with a single quote (`'`).
+   * with `=`, `+`, `-`, `@`, `\t`, `\n`, or `\r` (ignoring leading `U+FEFF`)
+   * with a single quote (`'`). Native JS `number` and `bigint` values are left
+   * unprefixed unless formatted via `formatValue`.
    *
    * @default false
    */

@@ -2,7 +2,8 @@
  * Standalone RFC 4180 CSV/TSV serializer and streaming {@link CsvWriter}.
  *
  * Zero-regex hot path with optional CSV formula-injection neutralization
- * (`escapeFormulas` for `=`, `+`, `-`, `@`, `\t`, `\r`).
+ * (`escapeFormulas` for `=`, `+`, `-`, `@`, `\t`, `\n`, `\r`; native JS
+ * `number` and `bigint` values stay numeric unless transformed by `formatValue`).
  *
  * @module
  */
