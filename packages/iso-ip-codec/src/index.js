@@ -15,10 +15,11 @@ import {
   MAX_UINT128,
   parseIpv4Raw,
   parseIpv6Raw,
+  parseIpv6WithZone,
   resolveIpv6End,
   SCRATCH_GROUPS,
 } from './internal.js'
-import { decodeIpv4, decodeIpv6 } from './wire.js'
+import { decodeIp, decodeIpv4, decodeIpv6 } from './wire.js'
 
 /**
  * @import {
@@ -57,9 +58,6 @@ export {
  * Parse a strict dotted-quad IPv4 string into an unsigned 32-bit integer
  * (`0..4294967295`).
  *
- * Rejects leading zeros (`0177.0.0.1`), hex/octal, shorthand (`127.1`),
- * integer form (`2130706433`), whitespace, and out-of-range octets.
- *
  * @param {string} ip
  * @returns {number}
  */
@@ -76,9 +74,7 @@ export function parseIpv4(ip) {
 
 /**
  * Parse a strict RFC 4291 IPv6 string into an unsigned 128-bit `bigint`
- * (`0n..(2n ** 128n - 1n)`).
- *
- * Rejects zone identifiers unless `{ allowZoneId: true }` is set.
+ * (`0n..(2n ** 128n - 1n)`). Rejects zone IDs unless `{ allowZoneId: true }`.
  *
  * @param {string} ip
  * @param {ParseIpOptions} [options]
@@ -88,12 +84,7 @@ export function parseIpv6(ip, options) {
   if (typeof ip !== 'string') {
     throw new IpError('invalid-ipv6', 'Invalid IPv6 address')
   }
-  if (!parseIpv6Raw(ip, 0, ip.length, SCRATCH_GROUPS)) {
-    const end = resolveIpv6End(ip, options?.allowZoneId === true)
-    if (end === ip.length || !parseIpv6Raw(ip, 0, end, SCRATCH_GROUPS)) {
-      throw new IpError('invalid-ipv6', 'Invalid IPv6 address')
-    }
-  }
+  parseIpv6WithZone(ip, options?.allowZoneId === true, SCRATCH_GROUPS)
   return groupsToBigInt(SCRATCH_GROUPS)
 }
 
@@ -109,15 +100,15 @@ export function parseIp(ip, options) {
     throw new IpError('invalid-ip', 'Invalid IP address')
   }
   if (ip.includes(':')) {
-    const end = resolveIpv6End(ip, options?.allowZoneId === true)
-    if (!parseIpv6Raw(ip, 0, end, SCRATCH_GROUPS)) {
-      throw new IpError('invalid-ipv6', 'Invalid IPv6 address')
-    }
+    const end = parseIpv6WithZone(
+      ip,
+      options?.allowZoneId === true,
+      SCRATCH_GROUPS
+    )
     const value = groupsToBigInt(SCRATCH_GROUPS)
-    if (end < ip.length) {
-      return { version: 6, value, zoneId: ip.slice(end + 1) }
-    }
-    return { version: 6, value }
+    return end < ip.length
+      ? { version: 6, value, zoneId: ip.slice(end + 1) }
+      : { version: 6, value }
   }
   const v4 = parseIpv4Raw(ip, 0, ip.length)
   if (v4 === -1) {
@@ -147,19 +138,18 @@ export function isIpv6(ip, options) {
   if (typeof ip !== 'string') {
     return false
   }
-  const pct = ip.indexOf('%')
-  let end = ip.length
-  if (pct !== -1) {
-    if (options?.allowZoneId !== true) {
-      return false
-    }
-    try {
-      end = resolveIpv6End(ip, true)
-    } catch {
-      return false
-    }
+  if (parseIpv6Raw(ip, 0, ip.length, SCRATCH_GROUPS)) {
+    return true
   }
-  return parseIpv6Raw(ip, 0, end, SCRATCH_GROUPS)
+  if (options?.allowZoneId !== true) {
+    return false
+  }
+  try {
+    const end = resolveIpv6End(ip, true)
+    return end < ip.length && parseIpv6Raw(ip, 0, end, SCRATCH_GROUPS)
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -196,11 +186,7 @@ export function formatIpv4(ip) {
     return decodeIpv4(ip)
   }
   if (typeof ip === 'string') {
-    const v4 = parseIpv4Raw(ip, 0, ip.length)
-    if (v4 === -1) {
-      throw new IpError('invalid-ipv4', 'Invalid IPv4 address')
-    }
-    return formatUint32ToIpv4(v4)
+    return formatUint32ToIpv4(parseIpv4(ip))
   }
   throw new IpError('invalid-ipv4', 'Invalid IPv4 address')
 }
@@ -226,10 +212,11 @@ export function formatIpv6(ip, options) {
     return decodeIpv6(ip, options)
   }
   if (typeof ip === 'string') {
-    const end = resolveIpv6End(ip, options?.allowZoneId === true)
-    if (!parseIpv6Raw(ip, 0, end, SCRATCH_GROUPS)) {
-      throw new IpError('invalid-ipv6', 'Invalid IPv6 address')
-    }
+    const end = parseIpv6WithZone(
+      ip,
+      options?.allowZoneId === true,
+      SCRATCH_GROUPS
+    )
     const formatted = formatGroupsToIpv6(SCRATCH_GROUPS, ipv4Mapped)
     return end < ip.length ? `${formatted}%${ip.slice(end + 1)}` : formatted
   }
@@ -249,13 +236,7 @@ export function formatIp(ip, options) {
     return ip.includes(':') ? formatIpv6(ip, options) : formatIpv4(ip)
   }
   if (ip instanceof Uint8Array) {
-    if (ip.length === 4) {
-      return decodeIpv4(ip)
-    }
-    if (ip.length === 16) {
-      return decodeIpv6(ip, options)
-    }
-    throw new IpError('invalid-length', 'IP byte length must be 4 or 16')
+    return decodeIp(ip, options)
   }
   if (ip !== null && typeof ip === 'object') {
     if (ip.version === 4) {

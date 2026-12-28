@@ -117,8 +117,8 @@ Measured on Node.js `v26.15.1` (Apple Silicon) via [`bench/bench.js`](./bench/be
 
 | Library                            |      Throughput |     Memory | Size (gzip) |  Deps |
 | :--------------------------------- | --------------: | ---------: | ----------: | ----: |
-| **`iso-ip-codec/trie`** (`IpTrie`) | **15.1M ops/s** | **0 B/op** |     2.89 KB | **0** |
-| `ipaddr.js` (linear scan)          |     0.34M ops/s | 1,236 B/op |     4.09 KB |     0 |
+| **`iso-ip-codec/trie`** (`IpTrie`) | **15.7M ops/s** | **0 B/op** |     3.05 KB | **0** |
+| `ipaddr.js` (linear scan)          |     0.33M ops/s | 1,236 B/op |     4.09 KB |     0 |
 | `ip-address` (linear scan)         |     0.09M ops/s |   752 B/op |     9.50 KB |     2 |
 | `netmask` (linear scan)            |     0.01M ops/s | 5,814 B/op | **2.52 KB** |     0 |
 
@@ -126,17 +126,17 @@ Measured on Node.js `v26.15.1` (Apple Silicon) via [`bench/bench.js`](./bench/be
 
 | Workload                      | `iso-ip-codec` | `@leichtgewicht/ip-codec` | `ipaddr.js` | `ip-address` | `netmask` |
 | :---------------------------- | -------------: | ------------------------: | ----------: | -----------: | --------: |
-| IPv4 Wire Encode (zero-alloc) |      **31.53** |                     30.29 |        2.27 |            — |         — |
-| IPv4 Wire Decode              |      **30.66** |                     29.05 |       13.78 |            — |         — |
-| IPv6 Wire Encode (zero-alloc) |           9.39 |                  **9.88** |        0.66 |            — |         — |
-| IPv6 Wire Decode (RFC 5952)   |       **7.64** |                      2.23 |        2.76 |            — |         — |
-| SSRF `isPublic` (IPv4)        |      **23.54** |                         — |        1.65 |            — |         — |
-| Classify IPv4-mapped IPv6     |       **9.00** |                         — |        0.56 |            — |         — |
-| CIDR Containment (pre-parsed) |      **19.68** |                         — |        1.96 |         2.62 |      6.36 |
-| 1,000-CIDR Lookup             |      **15.12** |                         — |        0.34 |         0.09 |      0.01 |
+| IPv4 Wire Encode (zero-alloc) |      **32.93** |                     30.18 |        2.25 |            — |         — |
+| IPv4 Wire Decode              |      **32.91** |                     28.29 |       13.74 |            — |         — |
+| IPv6 Wire Encode (zero-alloc) |           9.29 |                  **9.86** |        0.66 |            — |         — |
+| IPv6 Wire Decode (RFC 5952)   |       **7.71** |                      2.19 |        2.68 |            — |         — |
+| SSRF `isPublic` (IPv4)        |      **27.70** |                         — |        1.64 |            — |         — |
+| Classify IPv4-mapped IPv6     |       **8.61** |                         — |        0.55 |            — |         — |
+| CIDR Containment (pre-parsed) |      **18.06** |                         — |        1.95 |         2.60 |      6.28 |
+| 1,000-CIDR Lookup             |      **15.73** |                         — |        0.33 |         0.09 |      0.01 |
 
-- **Zero-allocation hot paths**: `writeIpv4`, `readIpv4`, `writeIpv6`, `isPublic`, and `IpTrie.match` allocate `0 B/op` on the V8 heap.
-- **Tree-shaken subpaths**: `iso-ip-codec/wire` (`2.12 KB`), `iso-ip-codec/trie` (`2.89 KB`), `iso-ip-codec/cidr` (`3.44 KB`), and `iso-ip-codec` root (`4.05 KB`) gzipped (`0` runtime dependencies; `@leichtgewicht/ip-codec` is `0.93 KB` wire-only without strict SSRF validation).
+- **Zero-allocation hot paths**: `writeIpv4`, `readIpv4`, `writeIpv6`, `isPublic`, `cidrContains` (string), and `IpTrie.match` allocate `0 B/op` on the V8 heap.
+- **Tree-shaken subpaths**: `iso-ip-codec/wire` (`2.04 KB`), `iso-ip-codec/trie` (`3.05 KB`), `iso-ip-codec/cidr` (`3.31 KB`), and `iso-ip-codec` root (`4.03 KB`) gzipped (`0` runtime dependencies; `@leichtgewicht/ip-codec` is `0.93 KB` wire-only without strict SSRF validation).
 
 Run locally:
 

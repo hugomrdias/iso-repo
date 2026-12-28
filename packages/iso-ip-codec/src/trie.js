@@ -12,6 +12,9 @@ import { parsePrefixRaw } from './cidr.js'
 import { IpError } from './errors.js'
 import {
   bigIntToGroups,
+  bytesToUint32,
+  bytesToWords,
+  groupsToWords,
   MAX_UINT128,
   parseIpv4Raw,
   parseIpv6Raw,
@@ -36,56 +39,38 @@ const DELETE_PATH_BITS = /* @__PURE__ */ new Uint8Array(130)
 /**
  * Flat typed-array word-bounded compressed binary radix trie arena.
  *
- * Every compressed edge stays inside a single 32-bit word (`edgeLen <= 32 - (depth & 31)`),
- * allowing both IPv4 (1 word) and IPv6 (4 words) to share the exact same
- * branch-minimal 32-bit integer arithmetic with zero `BigInt` or object allocations.
+ * Every compressed edge stays inside a single 32-bit word
+ * (`edgeLen <= 32 - (depth & 31)`), allowing IPv4 (1 word) and IPv6 (4 words)
+ * to share branch-minimal 32-bit integer arithmetic with zero `BigInt` or
+ * per-node object allocations.
  *
  * @template T
  */
 class RadixArena {
-  /** @type {number} */
-  maxBits
   /** @type {Int32Array} */
-  child0
+  child0 = new Int32Array(INITIAL_CAPACITY)
   /** @type {Int32Array} */
-  child1
+  child1 = new Int32Array(INITIAL_CAPACITY)
   /** @type {Int32Array} */
-  valIdx
+  valIdx = new Int32Array(INITIAL_CAPACITY)
   /** @type {Uint32Array} */
-  edgeBits
+  edgeBits = new Uint32Array(INITIAL_CAPACITY)
   /** @type {Uint8Array} */
-  edgeLen
+  edgeLen = new Uint8Array(INITIAL_CAPACITY)
   /** @type {number} */
-  nodeCount
+  nodeCount = 1
   /** @type {T[]} */
-  values
+  values = []
   /** @type {number[]} */
-  freeValSlots
+  freeValSlots = []
   /** @type {number[]} */
-  freeNodes
+  freeNodes = []
   /** @type {number} */
-  entryCount
+  entryCount = 0
+  /** @type {number} */
+  lastPrefix = -1
 
-  /**
-   * @param {number} maxBits
-   */
-  constructor(maxBits) {
-    this.maxBits = maxBits
-    this.child0 = new Int32Array(INITIAL_CAPACITY)
-    this.child1 = new Int32Array(INITIAL_CAPACITY)
-    this.valIdx = new Int32Array(INITIAL_CAPACITY)
-    this.edgeBits = new Uint32Array(INITIAL_CAPACITY)
-    this.edgeLen = new Uint8Array(INITIAL_CAPACITY)
-    this.nodeCount = 1
-    this.values = []
-    this.freeValSlots = []
-    this.freeNodes = []
-    this.entryCount = 0
-  }
-
-  /**
-   * Reset the arena to empty.
-   */
+  /** Reset the arena to empty. */
   clear() {
     this.child0 = new Int32Array(INITIAL_CAPACITY)
     this.child1 = new Int32Array(INITIAL_CAPACITY)
@@ -97,11 +82,10 @@ class RadixArena {
     this.freeValSlots = []
     this.freeNodes = []
     this.entryCount = 0
+    this.lastPrefix = -1
   }
 
-  /**
-   * Double arena capacity when full.
-   */
+  /** Double arena capacity when full. */
   grow() {
     const nextCap = this.child0.length * 2
     const c0 = new Int32Array(nextCap)
@@ -126,10 +110,9 @@ class RadixArena {
    *
    * @param {number} bits
    * @param {number} len
-   * @param {number} vi
    * @returns {number}
    */
-  allocNode(bits, len, vi) {
+  allocNode(bits, len) {
     let id
     if (this.freeNodes.length > 0) {
       id = /** @type {number} */ (this.freeNodes.pop())
@@ -143,13 +126,52 @@ class RadixArena {
     }
     this.edgeBits[id] = bits
     this.edgeLen[id] = len
-    this.valIdx[id] = vi
+    this.valIdx[id] = 0
     return id
   }
 
   /**
-   * Set or overwrite the value on a node, updating `entryCount` and recycling
-   * freed value slots so repeated add/delete cycles stay memory-bounded.
+   * Link `child` onto `parent` under `bit` (`0` or `1`).
+   *
+   * @param {number} parent
+   * @param {number} bit
+   * @param {number} child
+   */
+  setChild(parent, bit, child) {
+    if (bit === 0) {
+      this.child0[parent] = child
+    } else {
+      this.child1[parent] = child
+    }
+  }
+
+  /**
+   * Split `next`'s compressed edge at `splitLen` (`0 <= splitLen < edgeLen[next]`),
+   * inserting and returning the intermediate node `mid` between `parent` and `next`.
+   *
+   * @param {number} parent
+   * @param {number} parentBit
+   * @param {number} next
+   * @param {number} splitLen
+   * @returns {number}
+   */
+  splitEdge(parent, parentBit, next, splitLen) {
+    const elen = this.edgeLen[next]
+    const ebits = this.edgeBits[next]
+    const midBits = splitLen === 0 ? 0 : ebits >>> (elen - splitLen)
+    const mid = this.allocNode(midBits, splitLen)
+    const nextBit = (ebits >>> (elen - splitLen - 1)) & 1
+    const remNext = elen - splitLen - 1
+    this.edgeLen[next] = remNext
+    this.edgeBits[next] =
+      remNext === 0 ? 0 : (ebits & (0xffffffff >>> (32 - remNext))) >>> 0
+    this.setChild(mid, nextBit, next)
+    this.setChild(parent, parentBit, mid)
+    return mid
+  }
+
+  /**
+   * Set or overwrite the value on a node, recycling freed value slots.
    *
    * @param {number} node
    * @param {T} value
@@ -172,8 +194,7 @@ class RadixArena {
   }
 
   /**
-   * Insert a prefix represented by big-endian 32-bit `words` and `prefixLen`
-   * bits (`0..maxBits`).
+   * Insert a prefix represented by big-endian 32-bit `words` and `prefixLen`.
    *
    * @param {Uint32Array} words
    * @param {number} prefixLen
@@ -189,36 +210,24 @@ class RadixArena {
       depth++
 
       if (next === 0) {
-        // Create compressed node chain for the remaining bits, splitting only at 32-bit word boundaries.
-        const remInWord = 32 - (depth & 31)
-        const remTotal = prefixLen - depth
-        const chunk = Math.min(remTotal, remInWord)
+        // Create compressed chain splitting only at 32-bit word boundaries.
+        const chunk = Math.min(prefixLen - depth, 32 - (depth & 31))
         const bits =
           chunk === 0
             ? 0
             : (words[depth >>> 5] << (depth & 31)) >>> (32 - chunk)
-        let cur = this.allocNode(bits, chunk, 0)
-        if (bit === 0) {
-          this.child0[node] = cur
-        } else {
-          this.child1[node] = cur
-        }
+        let cur = this.allocNode(bits, chunk)
+        this.setChild(node, bit, cur)
         depth += chunk
 
         while (depth < prefixLen) {
-          // Always at bit 0 of the next 32-bit word
           const nb = (words[depth >>> 5] >>> 31) & 1
           depth++
-          const nextRem = prefixLen - depth
-          const nextChunk = Math.min(nextRem, 31)
+          const nextChunk = Math.min(prefixLen - depth, 31)
           const nextBits =
             nextChunk === 0 ? 0 : (words[depth >>> 5] << 1) >>> (32 - nextChunk)
-          const child = this.allocNode(nextBits, nextChunk, 0)
-          if (nb === 0) {
-            this.child0[cur] = child
-          } else {
-            this.child1[cur] = child
-          }
+          const child = this.allocNode(nextBits, nextChunk)
+          this.setChild(cur, nb, child)
           cur = child
           depth += nextChunk
         }
@@ -235,25 +244,7 @@ class RadixArena {
 
       const rem = prefixLen - depth
       if (rem === 0) {
-        // Prefix ends right before `next`'s compressed edge; split at offset 0.
-        const ebits = this.edgeBits[next]
-        const mid = this.allocNode(0, 0, 0)
-        const nextBit = (ebits >>> (elen - 1)) & 1
-        const remNext = elen - 1
-        this.edgeLen[next] = remNext
-        this.edgeBits[next] =
-          remNext === 0 ? 0 : (ebits & (0xffffffff >>> (32 - remNext))) >>> 0
-        if (nextBit === 0) {
-          this.child0[mid] = next
-        } else {
-          this.child1[mid] = next
-        }
-        if (bit === 0) {
-          this.child0[node] = mid
-        } else {
-          this.child1[node] = mid
-        }
-        this.setNodeValue(mid, value)
+        this.setNodeValue(this.splitEdge(node, bit, next, 0), value)
         return
       }
 
@@ -265,48 +256,13 @@ class RadixArena {
 
       if (diff !== 0) {
         const matchLen = Math.clz32(diff) - (32 - cmpLen)
-        const midBits = matchLen === 0 ? 0 : ebits >>> (elen - matchLen)
-        const mid = this.allocNode(midBits, matchLen, 0)
-        const nextBit = (ebits >>> (elen - matchLen - 1)) & 1
-        const remNext = elen - matchLen - 1
-        this.edgeLen[next] = remNext
-        this.edgeBits[next] =
-          remNext === 0 ? 0 : (ebits & (0xffffffff >>> (32 - remNext))) >>> 0
-        if (nextBit === 0) {
-          this.child0[mid] = next
-        } else {
-          this.child1[mid] = next
-        }
-        if (bit === 0) {
-          this.child0[node] = mid
-        } else {
-          this.child1[node] = mid
-        }
+        node = this.splitEdge(node, bit, next, matchLen)
         depth += matchLen
-        node = mid
         continue
       }
 
       if (rem < elen) {
-        // New prefix ends strictly inside `next`'s edge.
-        const midBits = ebits >>> (elen - rem)
-        const mid = this.allocNode(midBits, rem, 0)
-        const nextBit = (ebits >>> (elen - rem - 1)) & 1
-        const remNext = elen - rem - 1
-        this.edgeLen[next] = remNext
-        this.edgeBits[next] =
-          remNext === 0 ? 0 : (ebits & (0xffffffff >>> (32 - remNext))) >>> 0
-        if (nextBit === 0) {
-          this.child0[mid] = next
-        } else {
-          this.child1[mid] = next
-        }
-        if (bit === 0) {
-          this.child0[node] = mid
-        } else {
-          this.child1[node] = mid
-        }
-        this.setNodeValue(mid, value)
+        this.setNodeValue(this.splitEdge(node, bit, next, rem), value)
         return
       }
 
@@ -319,7 +275,7 @@ class RadixArena {
 
   /**
    * Delete an exact prefix if present, recycling its value slot and pruning
-   * dead leaf nodes back into `freeNodes`. Returns `true` if removed.
+   * dead leaf nodes.
    *
    * @param {Uint32Array} words
    * @param {number} prefixLen
@@ -341,11 +297,11 @@ class RadixArena {
       depth++
       const elen = this.edgeLen[next]
       if (elen > 0) {
-        if (depth + elen > prefixLen) {
-          return false
-        }
-        const actual = (words[depth >>> 5] << (depth & 31)) >>> (32 - elen)
-        if (actual !== this.edgeBits[next]) {
+        if (
+          depth + elen > prefixLen ||
+          (words[depth >>> 5] << (depth & 31)) >>> (32 - elen) !==
+            this.edgeBits[next]
+        ) {
           return false
         }
         depth += elen
@@ -361,7 +317,6 @@ class RadixArena {
     this.freeValSlots.push(existing)
     this.entryCount--
 
-    // Prune dead leaf nodes bottom-up and recycle their node indices
     let cur = node
     while (
       cur !== 0 &&
@@ -370,24 +325,18 @@ class RadixArena {
       this.child1[cur] === 0
     ) {
       pathLen--
-      const parent = DELETE_PATH_NODES[pathLen]
-      if (DELETE_PATH_BITS[pathLen] === 0) {
-        this.child0[parent] = 0
-      } else {
-        this.child1[parent] = 0
-      }
+      this.setChild(DELETE_PATH_NODES[pathLen], DELETE_PATH_BITS[pathLen], 0)
       this.edgeLen[cur] = 0
       this.edgeBits[cur] = 0
       this.freeNodes.push(cur)
-      cur = parent
+      cur = DELETE_PATH_NODES[pathLen]
     }
-
     return true
   }
 
   /**
    * Longest-prefix match for a 32-bit IPv4 integer.
-   * Returns 1-based value index (or `0` if unmatched).
+   * Returns 1-based value index (or `0` if unmatched) and records `lastPrefix`.
    *
    * @param {number} v4
    * @returns {number}
@@ -401,47 +350,6 @@ class RadixArena {
 
     let node = 0
     let bestVal = valIdx[0]
-    let depth = 0
-
-    while (depth < 32) {
-      const bit = (v4 >>> (31 - depth)) & 1
-      const next = bit === 0 ? child0[node] : child1[node]
-      if (next === 0) {
-        break
-      }
-      depth++
-      const elen = edgeLen[next]
-      if (elen > 0) {
-        if ((v4 << depth) >>> (32 - elen) !== edgeBits[next]) {
-          break
-        }
-        depth += elen
-      }
-      node = next
-      const vi = valIdx[node]
-      if (vi !== 0) {
-        bestVal = vi
-      }
-    }
-
-    return bestVal
-  }
-
-  /**
-   * Longest-prefix match returning `{ value, prefix }` for IPv4.
-   *
-   * @param {number} v4
-   * @returns {IpTrieMatch<T> | undefined}
-   */
-  lookupIpv4(v4) {
-    const child0 = this.child0
-    const child1 = this.child1
-    const edgeLen = this.edgeLen
-    const edgeBits = this.edgeBits
-    const valIdx = this.valIdx
-
-    let node = 0
-    let bestVal = valIdx[0]
     let bestPrefix = bestVal === 0 ? -1 : 0
     let depth = 0
 
@@ -467,14 +375,13 @@ class RadixArena {
       }
     }
 
-    return bestVal === 0
-      ? undefined
-      : { value: this.values[bestVal - 1], prefix: bestPrefix }
+    this.lastPrefix = bestPrefix
+    return bestVal
   }
 
   /**
    * Longest-prefix match for 4 big-endian 32-bit IPv6 words.
-   * Returns 1-based value index (or `0` if unmatched).
+   * Returns 1-based value index (or `0` if unmatched) and records `lastPrefix`.
    *
    * @param {Uint32Array} words
    * @returns {number}
@@ -488,48 +395,6 @@ class RadixArena {
 
     let node = 0
     let bestVal = valIdx[0]
-    let depth = 0
-
-    while (depth < 128) {
-      const bit = (words[depth >>> 5] >>> (31 - (depth & 31))) & 1
-      const next = bit === 0 ? child0[node] : child1[node]
-      if (next === 0) {
-        break
-      }
-      depth++
-      const elen = edgeLen[next]
-      if (elen > 0) {
-        const actual = (words[depth >>> 5] << (depth & 31)) >>> (32 - elen)
-        if (actual !== edgeBits[next]) {
-          break
-        }
-        depth += elen
-      }
-      node = next
-      const vi = valIdx[node]
-      if (vi !== 0) {
-        bestVal = vi
-      }
-    }
-
-    return bestVal
-  }
-
-  /**
-   * Longest-prefix match returning `{ value, prefix }` for IPv6.
-   *
-   * @param {Uint32Array} words
-   * @returns {IpTrieMatch<T> | undefined}
-   */
-  lookupIpv6(words) {
-    const child0 = this.child0
-    const child1 = this.child1
-    const edgeLen = this.edgeLen
-    const edgeBits = this.edgeBits
-    const valIdx = this.valIdx
-
-    let node = 0
-    let bestVal = valIdx[0]
     let bestPrefix = bestVal === 0 ? -1 : 0
     let depth = 0
 
@@ -542,8 +407,10 @@ class RadixArena {
       depth++
       const elen = edgeLen[next]
       if (elen > 0) {
-        const actual = (words[depth >>> 5] << (depth & 31)) >>> (32 - elen)
-        if (actual !== edgeBits[next]) {
+        if (
+          (words[depth >>> 5] << (depth & 31)) >>> (32 - elen) !==
+          edgeBits[next]
+        ) {
           break
         }
         depth += elen
@@ -556,9 +423,30 @@ class RadixArena {
       }
     }
 
-    return bestVal === 0
+    this.lastPrefix = bestPrefix
+    return bestVal
+  }
+
+  /**
+   * @param {number} v4
+   * @returns {IpTrieMatch<T> | undefined}
+   */
+  lookupIpv4(v4) {
+    const vi = this.matchIpv4(v4)
+    return vi === 0
       ? undefined
-      : { value: this.values[bestVal - 1], prefix: bestPrefix }
+      : { value: this.values[vi - 1], prefix: this.lastPrefix }
+  }
+
+  /**
+   * @param {Uint32Array} words
+   * @returns {IpTrieMatch<T> | undefined}
+   */
+  lookupIpv6(words) {
+    const vi = this.matchIpv6(words)
+    return vi === 0
+      ? undefined
+      : { value: this.values[vi - 1], prefix: this.lastPrefix }
   }
 }
 
@@ -572,45 +460,39 @@ class RadixArena {
 function parseEntryIntoWords(cidrOrIp) {
   if (typeof cidrOrIp === 'string') {
     const slash = cidrOrIp.indexOf('/')
-    if (slash === -1) {
-      if (cidrOrIp.includes(':')) {
-        if (!parseIpv6Raw(cidrOrIp, 0, cidrOrIp.length, SCRATCH_GROUPS)) {
-          throw new IpError('invalid-ip', 'Invalid IPv6 address')
-        }
-        SCRATCH_WORDS[0] = ((SCRATCH_GROUPS[0] << 16) | SCRATCH_GROUPS[1]) >>> 0
-        SCRATCH_WORDS[1] = ((SCRATCH_GROUPS[2] << 16) | SCRATCH_GROUPS[3]) >>> 0
-        SCRATCH_WORDS[2] = ((SCRATCH_GROUPS[4] << 16) | SCRATCH_GROUPS[5]) >>> 0
-        SCRATCH_WORDS[3] = ((SCRATCH_GROUPS[6] << 16) | SCRATCH_GROUPS[7]) >>> 0
-        return { version: 6, prefix: 128 }
-      }
-      const v4 = parseIpv4Raw(cidrOrIp, 0, cidrOrIp.length)
-      if (v4 === -1) {
-        throw new IpError('invalid-ip', 'Invalid IPv4 address')
-      }
-      SCRATCH_WORDS[0] = v4
-      return { version: 4, prefix: 32 }
-    }
-
-    if (slash === 0 || cidrOrIp.indexOf('/', slash + 1) !== -1) {
+    const isCidr = slash !== -1
+    if (isCidr && (slash === 0 || cidrOrIp.indexOf('/', slash + 1) !== -1)) {
       throw new IpError('invalid-cidr', 'Invalid CIDR notation')
     }
+    const addrEnd = isCidr ? slash : cidrOrIp.length
     const colon = cidrOrIp.indexOf(':')
-    if (colon !== -1 && colon < slash) {
-      const prefix = parsePrefixRaw(cidrOrIp, slash + 1, cidrOrIp.length, 128)
-      if (prefix === -1 || !parseIpv6Raw(cidrOrIp, 0, slash, SCRATCH_GROUPS)) {
-        throw new IpError('invalid-cidr', 'Invalid IPv6 CIDR')
+
+    if (colon !== -1 && colon < addrEnd) {
+      const prefix = isCidr
+        ? parsePrefixRaw(cidrOrIp, slash + 1, cidrOrIp.length, 128)
+        : 128
+      if (
+        prefix === -1 ||
+        !parseIpv6Raw(cidrOrIp, 0, addrEnd, SCRATCH_GROUPS)
+      ) {
+        throw new IpError(
+          isCidr ? 'invalid-cidr' : 'invalid-ip',
+          isCidr ? 'Invalid IPv6 CIDR' : 'Invalid IPv6 address'
+        )
       }
-      SCRATCH_WORDS[0] = ((SCRATCH_GROUPS[0] << 16) | SCRATCH_GROUPS[1]) >>> 0
-      SCRATCH_WORDS[1] = ((SCRATCH_GROUPS[2] << 16) | SCRATCH_GROUPS[3]) >>> 0
-      SCRATCH_WORDS[2] = ((SCRATCH_GROUPS[4] << 16) | SCRATCH_GROUPS[5]) >>> 0
-      SCRATCH_WORDS[3] = ((SCRATCH_GROUPS[6] << 16) | SCRATCH_GROUPS[7]) >>> 0
+      groupsToWords(SCRATCH_GROUPS, SCRATCH_WORDS)
       return { version: 6, prefix }
     }
 
-    const prefix = parsePrefixRaw(cidrOrIp, slash + 1, cidrOrIp.length, 32)
-    const v4 = parseIpv4Raw(cidrOrIp, 0, slash)
+    const prefix = isCidr
+      ? parsePrefixRaw(cidrOrIp, slash + 1, cidrOrIp.length, 32)
+      : 32
+    const v4 = parseIpv4Raw(cidrOrIp, 0, addrEnd)
     if (prefix === -1 || v4 === -1) {
-      throw new IpError('invalid-cidr', 'Invalid IPv4 CIDR')
+      throw new IpError(
+        isCidr ? 'invalid-cidr' : 'invalid-ip',
+        isCidr ? 'Invalid IPv4 CIDR' : 'Invalid IPv4 address'
+      )
     }
     SCRATCH_WORDS[0] = v4
     return { version: 4, prefix }
@@ -644,10 +526,7 @@ function parseEntryIntoWords(cidrOrIp) {
         throw new IpError('invalid-cidr', 'Invalid IPv6 CIDR object')
       }
       bigIntToGroups(cidrOrIp.network, SCRATCH_GROUPS)
-      SCRATCH_WORDS[0] = ((SCRATCH_GROUPS[0] << 16) | SCRATCH_GROUPS[1]) >>> 0
-      SCRATCH_WORDS[1] = ((SCRATCH_GROUPS[2] << 16) | SCRATCH_GROUPS[3]) >>> 0
-      SCRATCH_WORDS[2] = ((SCRATCH_GROUPS[4] << 16) | SCRATCH_GROUPS[5]) >>> 0
-      SCRATCH_WORDS[3] = ((SCRATCH_GROUPS[6] << 16) | SCRATCH_GROUPS[7]) >>> 0
+      groupsToWords(SCRATCH_GROUPS, SCRATCH_WORDS)
       return { version: 6, prefix: cidrOrIp.prefix }
     }
   }
@@ -656,20 +535,58 @@ function parseEntryIntoWords(cidrOrIp) {
 }
 
 /**
+ * Parse a query IP (`string | Uint8Array`) into `SCRATCH_WORDS` and return
+ * `4` for IPv4 or `6` for IPv6. Throws `IpError` on invalid input.
+ *
+ * @param {string | Uint8Array} ip
+ * @returns {4 | 6}
+ */
+function parseQueryIntoWords(ip) {
+  if (typeof ip === 'string') {
+    if (ip.includes(':')) {
+      if (!parseIpv6Raw(ip, 0, ip.length, SCRATCH_GROUPS)) {
+        throw new IpError('invalid-ipv6', 'Invalid IPv6 address')
+      }
+      groupsToWords(SCRATCH_GROUPS, SCRATCH_WORDS)
+      return 6
+    }
+    const v4 = parseIpv4Raw(ip, 0, ip.length)
+    if (v4 === -1) {
+      throw new IpError('invalid-ip', 'Invalid IP address')
+    }
+    SCRATCH_WORDS[0] = v4
+    return 4
+  }
+
+  if (ip instanceof Uint8Array) {
+    if (ip.length === 4) {
+      SCRATCH_WORDS[0] = bytesToUint32(ip, 0)
+      return 4
+    }
+    if (ip.length === 16) {
+      bytesToWords(ip, SCRATCH_WORDS)
+      return 6
+    }
+    throw new IpError('invalid-length', 'IP byte length must be 4 or 16')
+  }
+
+  throw new IpError('invalid-ip', 'Invalid IP address')
+}
+
+/**
  * High-speed O(32)/O(128) prefix-compressed radix trie for longest-prefix IP
  * matching, allowlists, denylists, routing tables, and GeoIP lookups.
  *
  * `match` and `has` strictly validate IP inputs and throw {@link IpError} on
- * malformed strings (such as octal/hex/shorthand IPv4 or disallowed zone IDs)
- * so security filters fail closed.
+ * malformed strings so security filters fail closed.
  *
  * @template [T=true]
  */
 export class IpTrie {
   /** @type {RadixArena<T>} */
-  #v4 = new RadixArena(32)
+  #v4 = new RadixArena()
   /** @type {RadixArena<T>} */
-  #v6 = new RadixArena(128)
+  #v6 = new RadixArena()
   /** @type {boolean} */
   #unwrapIpv4Mapped
 
@@ -720,9 +637,6 @@ export class IpTrie {
    * an associated value. When `T` includes `true` (default `IpTrie<true>`),
    * `value` may be omitted and defaults to `true`.
    *
-   * Overwriting an existing exact prefix updates its value without increasing
-   * {@link size}.
-   *
    * @param {string | Cidr} cidrOrIp
    * @param {IpTrieAddArgs<T>} args
    * @returns {this}
@@ -747,9 +661,7 @@ export class IpTrie {
       : this.#v6.deleteExact(SCRATCH_WORDS, prefix)
   }
 
-  /**
-   * Remove all entries from the trie.
-   */
+  /** Remove all entries from the trie. */
   clear() {
     this.#v4.clear()
     this.#v6.clear()
@@ -757,10 +669,8 @@ export class IpTrie {
 
   /**
    * Match an IPv6 address loaded in `SCRATCH_WORDS`, unwrapping IPv4-mapped
-   * `::ffff:0:0/96` against the IPv4 arena when `#unwrapIpv4Mapped` is enabled.
-   *
-   * When both arenas match, the more specific prefix wins (`p6` vs `96 + p4`)
-   * and explicit IPv6 entries win exact ties (`p6 >= 96 + p4`).
+   * `::ffff:0:0/96` against the IPv4 arena when enabled (`p6` vs `96 + p4`,
+   * explicit IPv6 winning ties).
    *
    * @returns {IpTrieMatch<T> | undefined}
    */
@@ -774,21 +684,27 @@ export class IpTrie {
       this.#v4.entryCount > 0
     ) {
       const v4Match = this.#v4.lookupIpv4(SCRATCH_WORDS[3])
-      if (v4Match !== undefined) {
-        if (v6Match === undefined || 96 + v4Match.prefix > v6Match.prefix) {
-          return v4Match
-        }
+      if (
+        v4Match !== undefined &&
+        (v6Match === undefined || 96 + v4Match.prefix > v6Match.prefix)
+      ) {
+        return v4Match
       }
     }
     return v6Match
   }
 
   /**
-   * Match an IPv6 address loaded in `SCRATCH_WORDS` returning only the value.
+   * Slow path for `match` handling IPv6 strings and `Uint8Array` inputs.
    *
+   * @param {string | Uint8Array} ip
    * @returns {T | undefined}
    */
-  #matchScratchIpv6() {
+  #matchSlow(ip) {
+    if (parseQueryIntoWords(ip) === 4) {
+      const vi = this.#v4.matchIpv4(SCRATCH_WORDS[0])
+      return vi === 0 ? undefined : this.#v4.values[vi - 1]
+    }
     if (
       this.#unwrapIpv4Mapped &&
       SCRATCH_WORDS[0] === 0 &&
@@ -796,55 +712,21 @@ export class IpTrie {
       SCRATCH_WORDS[2] === 0xffff &&
       this.#v4.entryCount > 0
     ) {
-      const res = this.#lookupScratchIpv6()
-      return res === undefined ? undefined : res.value
+      return this.#lookupScratchIpv6()?.value
     }
     const vi = this.#v6.matchIpv6(SCRATCH_WORDS)
     return vi === 0 ? undefined : this.#v6.values[vi - 1]
   }
 
   /**
-   * Boolean match for an IPv6 address loaded in `SCRATCH_WORDS`.
-   *
-   * @returns {boolean}
-   */
-  #hasScratchIpv6() {
-    if (this.#v6.matchIpv6(SCRATCH_WORDS) !== 0) {
-      return true
-    }
-    if (
-      this.#unwrapIpv4Mapped &&
-      SCRATCH_WORDS[0] === 0 &&
-      SCRATCH_WORDS[1] === 0 &&
-      SCRATCH_WORDS[2] === 0xffff &&
-      this.#v4.entryCount > 0
-    ) {
-      return this.#v4.matchIpv4(SCRATCH_WORDS[3]) !== 0
-    }
-    return false
-  }
-
-  /**
    * Return the value associated with the longest matching prefix for `ip`, or
-   * `undefined` if no prefix matches.
-   *
-   * Strictly validates `ip` and throws `IpError` on malformed addresses.
+   * `undefined` if no prefix matches. Strictly validates `ip`.
    *
    * @param {string | Uint8Array} ip
    * @returns {T | undefined}
    */
   match(ip) {
-    if (typeof ip === 'string') {
-      if (ip.includes(':')) {
-        if (!parseIpv6Raw(ip, 0, ip.length, SCRATCH_GROUPS)) {
-          throw new IpError('invalid-ipv6', 'Invalid IPv6 address')
-        }
-        SCRATCH_WORDS[0] = ((SCRATCH_GROUPS[0] << 16) | SCRATCH_GROUPS[1]) >>> 0
-        SCRATCH_WORDS[1] = ((SCRATCH_GROUPS[2] << 16) | SCRATCH_GROUPS[3]) >>> 0
-        SCRATCH_WORDS[2] = ((SCRATCH_GROUPS[4] << 16) | SCRATCH_GROUPS[5]) >>> 0
-        SCRATCH_WORDS[3] = ((SCRATCH_GROUPS[6] << 16) | SCRATCH_GROUPS[7]) >>> 0
-        return this.#matchScratchIpv6()
-      }
+    if (typeof ip === 'string' && !ip.includes(':')) {
       const v4 = parseIpv4Raw(ip, 0, ip.length)
       if (v4 === -1) {
         throw new IpError('invalid-ip', 'Invalid IP address')
@@ -852,125 +734,43 @@ export class IpTrie {
       const vi = this.#v4.matchIpv4(v4)
       return vi === 0 ? undefined : this.#v4.values[vi - 1]
     }
-
-    if (ip instanceof Uint8Array) {
-      if (ip.length === 4) {
-        const v4 = ((ip[0] << 24) | (ip[1] << 16) | (ip[2] << 8) | ip[3]) >>> 0
-        const vi = this.#v4.matchIpv4(v4)
-        return vi === 0 ? undefined : this.#v4.values[vi - 1]
-      }
-      if (ip.length === 16) {
-        SCRATCH_WORDS[0] =
-          ((ip[0] << 24) | (ip[1] << 16) | (ip[2] << 8) | ip[3]) >>> 0
-        SCRATCH_WORDS[1] =
-          ((ip[4] << 24) | (ip[5] << 16) | (ip[6] << 8) | ip[7]) >>> 0
-        SCRATCH_WORDS[2] =
-          ((ip[8] << 24) | (ip[9] << 16) | (ip[10] << 8) | ip[11]) >>> 0
-        SCRATCH_WORDS[3] =
-          ((ip[12] << 24) | (ip[13] << 16) | (ip[14] << 8) | ip[15]) >>> 0
-        return this.#matchScratchIpv6()
-      }
-      throw new IpError('invalid-length', 'IP byte length must be 4 or 16')
-    }
-
-    throw new IpError('invalid-ip', 'Invalid IP address')
+    return this.#matchSlow(ip)
   }
 
   /**
    * Return `{ value, prefix }` for the longest matching prefix for `ip`, or
-   * `undefined` if no prefix matches.
+   * `undefined` if no prefix matches. Strictly validates `ip`.
    *
    * @param {string | Uint8Array} ip
    * @returns {IpTrieMatch<T> | undefined}
    */
   lookup(ip) {
-    if (typeof ip === 'string') {
-      if (ip.includes(':')) {
-        if (!parseIpv6Raw(ip, 0, ip.length, SCRATCH_GROUPS)) {
-          throw new IpError('invalid-ipv6', 'Invalid IPv6 address')
-        }
-        SCRATCH_WORDS[0] = ((SCRATCH_GROUPS[0] << 16) | SCRATCH_GROUPS[1]) >>> 0
-        SCRATCH_WORDS[1] = ((SCRATCH_GROUPS[2] << 16) | SCRATCH_GROUPS[3]) >>> 0
-        SCRATCH_WORDS[2] = ((SCRATCH_GROUPS[4] << 16) | SCRATCH_GROUPS[5]) >>> 0
-        SCRATCH_WORDS[3] = ((SCRATCH_GROUPS[6] << 16) | SCRATCH_GROUPS[7]) >>> 0
-        return this.#lookupScratchIpv6()
-      }
-      const v4 = parseIpv4Raw(ip, 0, ip.length)
-      if (v4 === -1) {
-        throw new IpError('invalid-ip', 'Invalid IP address')
-      }
-      return this.#v4.lookupIpv4(v4)
-    }
-
-    if (ip instanceof Uint8Array) {
-      if (ip.length === 4) {
-        const v4 = ((ip[0] << 24) | (ip[1] << 16) | (ip[2] << 8) | ip[3]) >>> 0
-        return this.#v4.lookupIpv4(v4)
-      }
-      if (ip.length === 16) {
-        SCRATCH_WORDS[0] =
-          ((ip[0] << 24) | (ip[1] << 16) | (ip[2] << 8) | ip[3]) >>> 0
-        SCRATCH_WORDS[1] =
-          ((ip[4] << 24) | (ip[5] << 16) | (ip[6] << 8) | ip[7]) >>> 0
-        SCRATCH_WORDS[2] =
-          ((ip[8] << 24) | (ip[9] << 16) | (ip[10] << 8) | ip[11]) >>> 0
-        SCRATCH_WORDS[3] =
-          ((ip[12] << 24) | (ip[13] << 16) | (ip[14] << 8) | ip[15]) >>> 0
-        return this.#lookupScratchIpv6()
-      }
-      throw new IpError('invalid-length', 'IP byte length must be 4 or 16')
-    }
-
-    throw new IpError('invalid-ip', 'Invalid IP address')
+    return parseQueryIntoWords(ip) === 4
+      ? this.#v4.lookupIpv4(SCRATCH_WORDS[0])
+      : this.#lookupScratchIpv6()
   }
 
   /**
-   * Return `true` if any prefix in the trie matches `ip`.
-   *
-   * Strictly validates `ip` and throws `IpError` on malformed addresses.
+   * Return `true` if any prefix in the trie matches `ip`. Strictly validates `ip`.
    *
    * @param {string | Uint8Array} ip
    * @returns {boolean}
    */
   has(ip) {
-    if (typeof ip === 'string') {
-      if (ip.includes(':')) {
-        if (!parseIpv6Raw(ip, 0, ip.length, SCRATCH_GROUPS)) {
-          throw new IpError('invalid-ipv6', 'Invalid IPv6 address')
-        }
-        SCRATCH_WORDS[0] = ((SCRATCH_GROUPS[0] << 16) | SCRATCH_GROUPS[1]) >>> 0
-        SCRATCH_WORDS[1] = ((SCRATCH_GROUPS[2] << 16) | SCRATCH_GROUPS[3]) >>> 0
-        SCRATCH_WORDS[2] = ((SCRATCH_GROUPS[4] << 16) | SCRATCH_GROUPS[5]) >>> 0
-        SCRATCH_WORDS[3] = ((SCRATCH_GROUPS[6] << 16) | SCRATCH_GROUPS[7]) >>> 0
-        return this.#hasScratchIpv6()
-      }
-      const v4 = parseIpv4Raw(ip, 0, ip.length)
-      if (v4 === -1) {
-        throw new IpError('invalid-ip', 'Invalid IP address')
-      }
-      return this.#v4.matchIpv4(v4) !== 0
+    if (parseQueryIntoWords(ip) === 4) {
+      return this.#v4.matchIpv4(SCRATCH_WORDS[0]) !== 0
     }
-
-    if (ip instanceof Uint8Array) {
-      if (ip.length === 4) {
-        const v4 = ((ip[0] << 24) | (ip[1] << 16) | (ip[2] << 8) | ip[3]) >>> 0
-        return this.#v4.matchIpv4(v4) !== 0
-      }
-      if (ip.length === 16) {
-        SCRATCH_WORDS[0] =
-          ((ip[0] << 24) | (ip[1] << 16) | (ip[2] << 8) | ip[3]) >>> 0
-        SCRATCH_WORDS[1] =
-          ((ip[4] << 24) | (ip[5] << 16) | (ip[6] << 8) | ip[7]) >>> 0
-        SCRATCH_WORDS[2] =
-          ((ip[8] << 24) | (ip[9] << 16) | (ip[10] << 8) | ip[11]) >>> 0
-        SCRATCH_WORDS[3] =
-          ((ip[12] << 24) | (ip[13] << 16) | (ip[14] << 8) | ip[15]) >>> 0
-        return this.#hasScratchIpv6()
-      }
-      throw new IpError('invalid-length', 'IP byte length must be 4 or 16')
+    if (this.#v6.matchIpv6(SCRATCH_WORDS) !== 0) {
+      return true
     }
-
-    throw new IpError('invalid-ip', 'Invalid IP address')
+    return (
+      this.#unwrapIpv4Mapped &&
+      SCRATCH_WORDS[0] === 0 &&
+      SCRATCH_WORDS[1] === 0 &&
+      SCRATCH_WORDS[2] === 0xffff &&
+      this.#v4.entryCount > 0 &&
+      this.#v4.matchIpv4(SCRATCH_WORDS[3]) !== 0
+    )
   }
 }
 
@@ -978,8 +778,7 @@ export class IpTrie {
  * Build a fast O(32)/O(128) boolean allowlist/denylist matcher function from
  * an iterable of CIDRs and/or bare IP addresses.
  *
- * By default (`unwrapIpv4Mapped: true`), IPv4-mapped IPv6 inputs
- * (`::ffff:a.b.c.d`, `::ffff:xxxx:yyyy`, or 16-byte wire buffers) also match
+ * By default (`unwrapIpv4Mapped: true`), IPv4-mapped IPv6 inputs also match
  * IPv4 entries so denylists cannot be bypassed via dual-stack notation.
  *
  * @param {Iterable<string | Cidr>} cidrs

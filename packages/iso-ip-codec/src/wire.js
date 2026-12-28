@@ -122,9 +122,8 @@ export function writeIpv6(ip, out, offset = 0, options = undefined) {
   assertBufferRange(out, offset, 16)
 
   if (typeof ip === 'string') {
-    const allowZoneId = options?.allowZoneId === true
     if (!parseIpv6Raw(ip, 0, ip.length, SCRATCH_GROUPS)) {
-      const end = resolveIpv6End(ip, allowZoneId)
+      const end = resolveIpv6End(ip, options?.allowZoneId === true)
       if (end === ip.length || !parseIpv6Raw(ip, 0, end, SCRATCH_GROUPS)) {
         throw new IpError('invalid-ipv6', 'Invalid IPv6 address')
       }
@@ -204,11 +203,7 @@ export function encodeIpv6(ip, options) {
  */
 export function decodeIpv6(bytes, options) {
   assertExactBuffer(bytes, 16)
-  for (let i = 0; i < 8; i++) {
-    const o = i * 2
-    SCRATCH_GROUPS[i] = (bytes[o] << 8) | bytes[o + 1]
-  }
-  return formatGroupsToIpv6(SCRATCH_GROUPS, options?.ipv4Mapped !== false)
+  return readIpv6(bytes, 0, options)
 }
 
 /**
@@ -227,10 +222,9 @@ export function writeIp(ip, out, offset = 0, options = undefined) {
   if (typeof ip !== 'string') {
     throw new IpError('invalid-ip', 'Invalid IP address')
   }
-  if (ip.includes(':')) {
-    return writeIpv6(ip, out, offset, options)
-  }
-  return writeIpv4(ip, out, offset)
+  return ip.includes(':')
+    ? writeIpv6(ip, out, offset, options)
+    : writeIpv4(ip, out, offset)
 }
 
 /**
@@ -254,7 +248,7 @@ export function readIp(
   if (!(bytes instanceof Uint8Array)) {
     throw new IpError('invalid-buffer', 'Expected a Uint8Array')
   }
-  if (!Number.isInteger(offset) || offset < 0 || offset > bytes.length) {
+  if (offset >>> 0 !== offset || offset > bytes.length) {
     throw new IpError('invalid-buffer', 'Buffer offset out of bounds')
   }
   const len = length === undefined ? bytes.length - offset : length
@@ -278,10 +272,7 @@ export function encodeIp(ip, options) {
   if (typeof ip !== 'string') {
     throw new IpError('invalid-ip', 'Invalid IP address')
   }
-  if (ip.includes(':')) {
-    return encodeIpv6(ip, options)
-  }
-  return encodeIpv4(ip)
+  return ip.includes(':') ? encodeIpv6(ip, options) : encodeIpv4(ip)
 }
 
 /**

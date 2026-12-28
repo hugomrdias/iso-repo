@@ -1,5 +1,5 @@
 /**
- * Zero-allocation internal IPv4/IPv6 parsing and formatting primitives.
+ * Zero-allocation internal IPv4/IPv6 parsing, validation, and formatting primitives.
  *
  * All hot paths avoid regexes, intermediate arrays, and substring slicing.
  *
@@ -14,8 +14,7 @@ import { IpError } from './errors.js'
  * @type {Int8Array}
  */
 export const HEX_TABLE = /* @__PURE__ */ (() => {
-  const table = new Int8Array(128)
-  table.fill(-1)
+  const table = new Int8Array(128).fill(-1)
   for (let i = 0; i <= 9; i++) {
     table[0x30 + i] = i
   }
@@ -27,8 +26,7 @@ export const HEX_TABLE = /* @__PURE__ */ (() => {
 })()
 
 /**
- * Pre-formatted decimal strings for `0..255` to avoid repeated integer-to-string
- * conversions during IPv4 formatting.
+ * Pre-formatted decimal strings for `0..255`.
  *
  * @type {readonly string[]}
  */
@@ -36,34 +34,12 @@ export const OCTET_STR = /* @__PURE__ */ Array.from({ length: 256 }, (_, i) =>
   String(i)
 )
 
-/**
- * Lowercase hex digit strings for `0..15`.
- *
- * @type {readonly string[]}
- */
-export const HEX_CHAR = /* @__PURE__ */ [
-  '0',
-  '1',
-  '2',
-  '3',
-  '4',
-  '5',
-  '6',
-  '7',
-  '8',
-  '9',
-  'a',
-  'b',
-  'c',
-  'd',
-  'e',
-  'f',
-]
+/** Lowercase hexadecimal alphabet. */
+export const HEX_CHARS = '0123456789abcdef'
 
 /**
  * Reusable module-level 8-hextet scratch buffer for synchronous, zero-alloc
- * IPv6 parsing and formatting. Safe because JS execution is single-threaded
- * and no function using this buffer yields or invokes user callbacks.
+ * IPv6 parsing and formatting.
  *
  * @type {Uint16Array}
  */
@@ -83,6 +59,63 @@ export const SCRATCH_WORDS = /* @__PURE__ */ new Uint32Array(4)
  * @type {bigint}
  */
 export const MAX_UINT128 = (1n << 128n) - 1n
+
+/**
+ * Read 4 big-endian bytes at `offset` as an unsigned 32-bit integer.
+ *
+ * @param {Uint8Array} bytes
+ * @param {number} offset
+ * @returns {number}
+ */
+export function bytesToUint32(bytes, offset) {
+  return (
+    ((bytes[offset] << 24) |
+      (bytes[offset + 1] << 16) |
+      (bytes[offset + 2] << 8) |
+      bytes[offset + 3]) >>>
+    0
+  )
+}
+
+/**
+ * Load 16 big-endian bytes at `offset` into 8 16-bit groups.
+ *
+ * @param {Uint8Array} bytes
+ * @param {number} offset
+ * @param {Uint16Array} groupsOut
+ */
+export function bytesToGroups(bytes, offset, groupsOut) {
+  for (let i = 0; i < 8; i++) {
+    const o = offset + i * 2
+    groupsOut[i] = (bytes[o] << 8) | bytes[o + 1]
+  }
+}
+
+/**
+ * Load 16 big-endian bytes into 4 32-bit words.
+ *
+ * @param {Uint8Array} bytes
+ * @param {Uint32Array} wordsOut
+ */
+export function bytesToWords(bytes, wordsOut) {
+  wordsOut[0] = bytesToUint32(bytes, 0)
+  wordsOut[1] = bytesToUint32(bytes, 4)
+  wordsOut[2] = bytesToUint32(bytes, 8)
+  wordsOut[3] = bytesToUint32(bytes, 12)
+}
+
+/**
+ * Pack 8 16-bit big-endian groups into 4 32-bit words.
+ *
+ * @param {Uint16Array} groups
+ * @param {Uint32Array} wordsOut
+ */
+export function groupsToWords(groups, wordsOut) {
+  wordsOut[0] = ((groups[0] << 16) | groups[1]) >>> 0
+  wordsOut[1] = ((groups[2] << 16) | groups[3]) >>> 0
+  wordsOut[2] = ((groups[4] << 16) | groups[5]) >>> 0
+  wordsOut[3] = ((groups[6] << 16) | groups[7]) >>> 0
+}
 
 /**
  * Parse a strict dotted-quad IPv4 slice `str[start..end)` into an unsigned
@@ -159,9 +192,6 @@ export function parseIpv4Raw(str, start, end) {
 /**
  * Validate an RFC 4007 IPv6 zone identifier slice `str[start..end)`.
  *
- * Throws `IpError('invalid-zone-id', ...)` if empty or containing disallowed
- * characters (control chars, whitespace, `%`, `/`, `[`, `]`, or non-ASCII).
- *
  * @param {string} str
  * @param {number} start
  * @param {number} end
@@ -172,7 +202,6 @@ export function assertValidZoneIdSlice(str, start, end) {
   }
   for (let i = start; i < end; i++) {
     const c = str.charCodeAt(i)
-    // Printable ASCII excluding whitespace, '%', '/', '[', ']'
     if (
       c <= 0x20 ||
       c >= 0x7f ||
@@ -187,11 +216,8 @@ export function assertValidZoneIdSlice(str, start, end) {
 }
 
 /**
- * Validate and find the end index before an optional `%zone` suffix.
- *
- * Returns the end index of the IPv6 address part (`start..end`), or throws
- * `IpError('invalid-zone-id', ...)` if `%` is present when disallowed or if
- * the zone identifier is malformed.
+ * Find the end index before an optional `%zone` suffix, throwing
+ * `IpError('invalid-zone-id')` if disallowed or malformed.
  *
  * @param {string} str
  * @param {boolean} allowZoneId
@@ -213,11 +239,30 @@ export function resolveIpv6End(str, allowZoneId) {
 }
 
 /**
- * Parse a strict RFC 4291 IPv6 slice `str[start..end)` (without zone ID) into
- * 8 16-bit big-endian hextets in `groupsOut`.
+ * Parse an IPv6 string (with optional `%zone` when `allowZoneId` is `true`)
+ * into `groupsOut`, returning the index before `%` (or `str.length`).
  *
- * Returns `true` on success (all 8 elements of `groupsOut` are written), or
- * `false` if malformed. Performs zero heap allocations.
+ * Checks the no-zone fast path first so normal IPv6 strings pay no `indexOf('%')`.
+ *
+ * @param {string} str
+ * @param {boolean} allowZoneId
+ * @param {Uint16Array} groupsOut
+ * @returns {number}
+ */
+export function parseIpv6WithZone(str, allowZoneId, groupsOut) {
+  if (parseIpv6Raw(str, 0, str.length, groupsOut)) {
+    return str.length
+  }
+  const end = resolveIpv6End(str, allowZoneId)
+  if (end === str.length || !parseIpv6Raw(str, 0, end, groupsOut)) {
+    throw new IpError('invalid-ipv6', 'Invalid IPv6 address')
+  }
+  return end
+}
+
+/**
+ * Parse a strict RFC 4291 IPv6 slice `str[start..end)` (without zone ID) into
+ * 8 16-bit big-endian hextets in `groupsOut`. Performs zero heap allocations.
  *
  * @param {string} str
  * @param {number} start
@@ -242,14 +287,7 @@ export function parseIpv6Raw(str, start, end, groupsOut) {
     compressIdx = 0
     pos += 2
     if (pos === end) {
-      groupsOut[0] = 0
-      groupsOut[1] = 0
-      groupsOut[2] = 0
-      groupsOut[3] = 0
-      groupsOut[4] = 0
-      groupsOut[5] = 0
-      groupsOut[6] = 0
-      groupsOut[7] = 0
+      groupsOut.fill(0)
       return true
     }
     if (str.charCodeAt(pos) === 0x3a) {
@@ -295,7 +333,6 @@ export function parseIpv6Raw(str, start, end, groupsOut) {
       }
       groupsOut[groupCount++] = v4 >>> 16
       groupsOut[groupCount++] = v4 & 0xffff
-      pos = end
       break
     }
 
@@ -308,15 +345,12 @@ export function parseIpv6Raw(str, start, end, groupsOut) {
       break
     }
 
-    // Consume ':'
     pos++
     if (pos === end) {
-      // Single trailing colon is invalid
       return false
     }
     if (str.charCodeAt(pos) === 0x3a) {
       if (compressIdx !== -1) {
-        // Multiple '::' occurrences
         return false
       }
       compressIdx = groupCount
@@ -325,7 +359,6 @@ export function parseIpv6Raw(str, start, end, groupsOut) {
         break
       }
       if (str.charCodeAt(pos) === 0x3a) {
-        // Triple colon ':::'
         return false
       }
     }
@@ -334,8 +367,6 @@ export function parseIpv6Raw(str, start, end, groupsOut) {
   if (compressIdx === -1) {
     return groupCount === 8
   }
-
-  // '::' must compress at least one 16-bit group
   if (groupCount >= 8) {
     return false
   }
@@ -347,7 +378,6 @@ export function parseIpv6Raw(str, start, end, groupsOut) {
   for (let i = compressIdx; i < compressIdx + zeros; i++) {
     groupsOut[i] = 0
   }
-
   return true
 }
 
@@ -363,12 +393,6 @@ export function formatUint32ToIpv4(value) {
 
 /**
  * Format 8 16-bit hextets into an RFC 5952 canonical IPv6 string.
- *
- * - Lowercase hex with no leading zeros in hextets (RFC 5952 §4.1, §4.3)
- * - Compresses the longest run of `>= 2` zero hextets with leftmost tie-break
- *   (RFC 5952 §4.2)
- * - Uses embedded IPv4 dotted-quad for `::ffff:0:0/96` when `ipv4Mapped` is
- *   `true` (RFC 5952 §5)
  *
  * @param {Uint16Array} groups
  * @param {boolean} ipv4Mapped
@@ -396,7 +420,6 @@ export function formatGroupsToIpv6(groups, ipv4Mapped) {
     return `::ffff:${OCTET_STR[g6 >>> 8]}.${OCTET_STR[g6 & 0xff]}.${OCTET_STR[g7 >>> 8]}.${OCTET_STR[g7 & 0xff]}`
   }
 
-  // Find longest consecutive run of zero groups of length >= 2 (leftmost wins ties)
   let bestStart = -1
   let bestLen = 1
   let curStart = -1
@@ -422,7 +445,6 @@ export function formatGroupsToIpv6(groups, ipv4Mapped) {
   if (bestLen === 8) {
     return '::'
   }
-
   if (bestStart === -1) {
     return `${g0.toString(16)}:${g1.toString(16)}:${g2.toString(16)}:${g3.toString(16)}:${g4.toString(16)}:${g5.toString(16)}:${g6.toString(16)}:${g7.toString(16)}`
   }
@@ -466,18 +488,12 @@ export function groupsToBigInt(groups) {
  * @param {Uint16Array} groupsOut
  */
 export function bigIntToGroups(value, groupsOut) {
-  const w3 = Number(value & 0xffffffffn)
-  const w2 = Number((value >> 32n) & 0xffffffffn)
-  const w1 = Number((value >> 64n) & 0xffffffffn)
-  const w0 = Number((value >> 96n) & 0xffffffffn)
-  groupsOut[0] = w0 >>> 16
-  groupsOut[1] = w0 & 0xffff
-  groupsOut[2] = w1 >>> 16
-  groupsOut[3] = w1 & 0xffff
-  groupsOut[4] = w2 >>> 16
-  groupsOut[5] = w2 & 0xffff
-  groupsOut[6] = w3 >>> 16
-  groupsOut[7] = w3 & 0xffff
+  for (let i = 3; i >= 0; i--) {
+    const w = Number(value & 0xffffffffn)
+    groupsOut[i * 2] = w >>> 16
+    groupsOut[i * 2 + 1] = w & 0xffff
+    value >>= 32n
+  }
 }
 
 /**

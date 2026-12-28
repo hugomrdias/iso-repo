@@ -6,16 +6,23 @@
  * and IPv6 transition/tunneling mechanisms (IPv4-mapped, IPv4-translated,
  * IPv4-compatible, NAT64, 6to4, Teredo).
  *
+ * Single source of truth: both `classify*` and zero-alloc `isPublic` /
+ * `isPrivate` / `isSpecialUse` share the exact same range classifiers via
+ * bit-packed integer codes.
+ *
  * @module
  */
 
 import { IpError } from './errors.js'
 import {
   bigIntToGroups,
+  bytesToGroups,
+  bytesToUint32,
   formatUint32ToIpv4,
   MAX_UINT128,
   parseIpv4Raw,
   parseIpv6Raw,
+  parseIpv6WithZone,
   resolveIpv6End,
   SCRATCH_GROUPS,
 } from './internal.js'
@@ -29,513 +36,297 @@ import {
  * } from './types.js'
  */
 
+// Bit-packed classification flags (low 5 bits = range index 0..31)
+const RANGE_MASK = 31
+const FLAG_PUBLIC = 32
+const FLAG_SPECIAL = 64
+const FLAG_PRIVATE = 128
+const FLAG_EMBEDDED = 256
+
+/** @type {readonly Ipv4Range[]} */
+const V4_RANGES = [
+  'unicast',
+  'unspecified',
+  'private',
+  'carrier-grade-nat',
+  'loopback',
+  'cloud-metadata',
+  'link-local',
+  'ietf-protocol',
+  'documentation',
+  'as112',
+  'amt',
+  '6to4-relay',
+  'benchmarking',
+  'multicast',
+  'broadcast',
+  'reserved',
+]
+
+/** @type {readonly Ipv6Range[]} */
+const V6_RANGES = [
+  'unicast',
+  'unspecified',
+  'loopback',
+  'ipv4-mapped',
+  'ipv4-translated',
+  'ipv4-compatible',
+  'nat64',
+  'discard',
+  'teredo',
+  'benchmarking',
+  'documentation',
+  'orchid',
+  'ietf-protocol',
+  '6to4',
+  'as112',
+  'amt',
+  'cloud-metadata',
+  'unique-local',
+  'link-local',
+  'site-local',
+  'multicast',
+  'reserved',
+]
+
 /**
- * Classify an unsigned 32-bit IPv4 integer into its IANA / cloud-metadata range.
+ * Scratch state populated synchronously whenever `classifyIpv6Code` returns a
+ * code with `FLAG_EMBEDDED`.
+ */
+let embeddedV4 = 0
+let embeddedV4Code = 0
+
+/**
+ * Classify an unsigned 32-bit IPv4 integer into a packed `(rangeIdx | flags)`
+ * integer with zero heap allocations.
  *
  * @param {number} v4
- * @returns {Ipv4Range}
+ * @returns {number}
  */
-export function classifyIpv4Uint32Range(v4) {
+function classifyIpv4Code(v4) {
   const first = v4 >>> 24
-
-  // 0.0.0.0/8 - "This network" / Unspecified (RFC 1122 / RFC 6890)
   if (first === 0) {
-    return 'unspecified'
+    return 1 | FLAG_SPECIAL // 0.0.0.0/8 unspecified
   }
-  // 10.0.0.0/8 - Private-Use (RFC 1918)
   if (first === 10) {
-    return 'private'
+    return 2 | FLAG_SPECIAL | FLAG_PRIVATE // 10.0.0.0/8 private
   }
-  // 100.64.0.0/10 - Shared Address Space / CGNAT (RFC 6598)
-  if ((v4 & 0xffc00000) >>> 0 === 0x64400000) {
-    return 'carrier-grade-nat'
+  if (v4 >>> 22 === 0x191) {
+    return 3 | FLAG_SPECIAL // 100.64.0.0/10 CGNAT
   }
-  // 127.0.0.0/8 - Loopback (RFC 1122)
   if (first === 127) {
-    return 'loopback'
+    return 4 | FLAG_SPECIAL // 127.0.0.0/8 loopback
   }
-  // 169.254.0.0/16 - Link-Local (RFC 3927) & Cloud Metadata (169.254.169.254)
-  if (v4 >>> 16 === 0xa9fe) {
-    return v4 === 0xa9fea9fe ? 'cloud-metadata' : 'link-local'
+  const top16 = v4 >>> 16
+  if (top16 === 0xa9fe) {
+    return ((v4 & 0xffff) === 0xa9fe ? 5 : 6) | FLAG_SPECIAL // metadata / link-local
   }
-  // 172.16.0.0/12 - Private-Use (RFC 1918)
-  if ((v4 & 0xfff00000) >>> 0 === 0xac100000) {
-    return 'private'
+  if (v4 >>> 20 === 0xac1) {
+    return 2 | FLAG_SPECIAL | FLAG_PRIVATE // 172.16.0.0/12 private
   }
-  // 192.0.0.0/24 - IETF Protocol Assignments (RFC 6890)
+  if (top16 === 0xc0a8) {
+    return 2 | FLAG_SPECIAL | FLAG_PRIVATE // 192.168.0.0/16 private
+  }
   const top24 = v4 >>> 8
   if (top24 === 0xc00000) {
-    return 'ietf-protocol'
+    // 192.0.0.0/24 IETF Protocol; .9 (PCP) and .10 (TURN) are globally reachable
+    const last = v4 & 0xff
+    return last === 9 || last === 10
+      ? 7 | FLAG_PUBLIC | FLAG_SPECIAL
+      : 7 | FLAG_SPECIAL
   }
-  // 192.0.2.0/24 - Documentation TEST-NET-1 (RFC 5737)
-  if (top24 === 0xc00002) {
-    return 'documentation'
+  if (top24 === 0xc00002 || top24 === 0xc63364 || top24 === 0xcb0071) {
+    return 8 | FLAG_SPECIAL // TEST-NET-1/2/3 documentation
   }
-  // 192.31.196.0/24 - AS112-v4 (RFC 7535, globally reachable special-purpose)
-  if (top24 === 0xc01fc4) {
-    return 'as112'
+  if (top24 === 0xc01fc4 || top24 === 0xc0af30) {
+    return 9 | FLAG_PUBLIC | FLAG_SPECIAL // AS112-v4 / Direct Delegation AS112
   }
-  // 192.52.193.0/24 - AMT (RFC 7450, globally reachable special-purpose)
   if (top24 === 0xc034c1) {
-    return 'amt'
+    return 10 | FLAG_PUBLIC | FLAG_SPECIAL // 192.52.193.0/24 AMT
   }
-  // 192.88.99.0/24 - 6to4 Relay Anycast (Deprecated, RFC 7526)
   if (top24 === 0xc05863) {
-    return '6to4-relay'
+    return 11 | FLAG_SPECIAL // 192.88.99.0/24 deprecated 6to4 relay
   }
-  // 192.168.0.0/16 - Private-Use (RFC 1918)
-  if (v4 >>> 16 === 0xc0a8) {
-    return 'private'
+  if (v4 >>> 17 === 0x6309) {
+    return 12 | FLAG_SPECIAL // 198.18.0.0/15 benchmarking
   }
-  // 192.175.48.0/24 - Direct Delegation AS112 Service (RFC 7534, globally reachable)
-  if (top24 === 0xc0af30) {
-    return 'as112'
-  }
-  // 198.18.0.0/15 - Benchmarking (RFC 2544)
-  if ((v4 & 0xfffe0000) >>> 0 === 0xc6120000) {
-    return 'benchmarking'
-  }
-  // 198.51.100.0/24 - Documentation TEST-NET-2 (RFC 5737)
-  if (top24 === 0xc63364) {
-    return 'documentation'
-  }
-  // 203.0.113.0/24 - Documentation TEST-NET-3 (RFC 5737)
-  if (top24 === 0xcb0071) {
-    return 'documentation'
-  }
-  // 224.0.0.0/4 - Multicast (RFC 5771)
   const top4 = v4 >>> 28
   if (top4 === 0xe) {
-    return 'multicast'
+    return 13 | FLAG_SPECIAL // 224.0.0.0/4 multicast
   }
-  // 255.255.255.255/32 - Limited Broadcast (RFC 919)
-  if (v4 === 0xffffffff) {
-    return 'broadcast'
-  }
-  // 240.0.0.0/4 - Reserved for Future Use (RFC 1112)
   if (top4 === 0xf) {
-    return 'reserved'
+    return (~v4 === 0 ? 14 : 15) | FLAG_SPECIAL // broadcast / reserved
   }
-
-  return 'unicast'
+  return 0 | FLAG_PUBLIC // unicast
 }
 
 /**
- * Return `true` if `v4` is an IANA globally-reachable IPv4 special-purpose
- * address (`192.0.0.9/32`, `192.0.0.10/32`, `192.31.196.0/24`,
- * `192.52.193.0/24`, `192.175.48.0/24`).
+ * Helper to record an embedded IPv4 address for IPv6 transition prefixes.
  *
+ * @param {number} rangeIdx
  * @param {number} v4
- * @param {Ipv4Range} range
- * @returns {boolean}
+ * @returns {number}
  */
-function isGloballyReachableSpecialIpv4(v4, range) {
-  return (
-    range === 'as112' ||
-    range === 'amt' ||
-    v4 === 0xc0000009 ||
-    v4 === 0xc000000a
-  )
+function embeddedCode(rangeIdx, v4) {
+  const v4Code = classifyIpv4Code(v4)
+  embeddedV4 = v4
+  embeddedV4Code = v4Code
+  return rangeIdx | FLAG_SPECIAL | FLAG_EMBEDDED | (v4Code & FLAG_PRIVATE)
 }
 
 /**
- * Build an {@link IpClassification} from a uint32 IPv4 value.
- *
- * @param {number} v4
- * @returns {IpClassification}
- */
-function buildIpv4Classification(v4) {
-  const range = classifyIpv4Uint32Range(v4)
-  const isSpecialUse = range !== 'unicast'
-  const isPublic = !isSpecialUse || isGloballyReachableSpecialIpv4(v4, range)
-  return {
-    version: 4,
-    range,
-    isPublic,
-    isPrivate: range === 'private',
-    isSpecialUse,
-  }
-}
-
-/**
- * Classify 4 32-bit big-endian IPv6 words `(w0, w1, w2, w3)`.
+ * Classify 4 32-bit big-endian IPv6 words into a packed `(rangeIdx | flags)`
+ * integer with zero heap allocations.
  *
  * @param {number} w0
  * @param {number} w1
  * @param {number} w2
  * @param {number} w3
- * @returns {IpClassification}
- */
-function classifyIpv6Words(w0, w1, w2, w3) {
-  if (w0 === 0 && w1 === 0) {
-    if (w2 === 0) {
-      // ::/128 - Unspecified
-      if (w3 === 0) {
-        return {
-          version: 6,
-          range: 'unspecified',
-          isPublic: false,
-          isPrivate: false,
-          isSpecialUse: true,
-        }
-      }
-      // ::1/128 - Loopback
-      if (w3 === 1) {
-        return {
-          version: 6,
-          range: 'loopback',
-          isPublic: false,
-          isPrivate: false,
-          isSpecialUse: true,
-        }
-      }
-      // ::/96 - IPv4-compatible (deprecated RFC 4291)
-      const embeddedRange = classifyIpv4Uint32Range(w3)
-      return {
-        version: 6,
-        range: 'ipv4-compatible',
-        isPublic: false,
-        isPrivate: embeddedRange === 'private',
-        isSpecialUse: true,
-        embeddedIpv4: formatUint32ToIpv4(w3),
-        embeddedRange,
-      }
-    }
-    // ::ffff:0:0/96 - IPv4-mapped (RFC 4291)
-    if (w2 === 0xffff) {
-      const embeddedRange = classifyIpv4Uint32Range(w3)
-      return {
-        version: 6,
-        range: 'ipv4-mapped',
-        isPublic: false,
-        isPrivate: embeddedRange === 'private',
-        isSpecialUse: true,
-        embeddedIpv4: formatUint32ToIpv4(w3),
-        embeddedRange,
-      }
-    }
-    // ::ffff:0:0:0/96 - IPv4-translated (RFC 2765)
-    if (w2 === 0xffff0000) {
-      const embeddedRange = classifyIpv4Uint32Range(w3)
-      return {
-        version: 6,
-        range: 'ipv4-translated',
-        isPublic: false,
-        isPrivate: embeddedRange === 'private',
-        isSpecialUse: true,
-        embeddedIpv4: formatUint32ToIpv4(w3),
-        embeddedRange,
-      }
-    }
-  }
-
-  // 64:ff9b::/96 - NAT64 Well-Known Prefix (RFC 6052)
-  if (w0 === 0x0064ff9b && w1 === 0 && w2 === 0) {
-    const embeddedRange = classifyIpv4Uint32Range(w3)
-    return {
-      version: 6,
-      range: 'nat64',
-      isPublic: false,
-      isPrivate: embeddedRange === 'private',
-      isSpecialUse: true,
-      embeddedIpv4: formatUint32ToIpv4(w3),
-      embeddedRange,
-    }
-  }
-
-  // 64:ff9b:1::/48 - NAT64 Local-Use Prefix (RFC 8215)
-  if (w0 === 0x0064ff9b && w1 >>> 16 === 0x0001) {
-    return {
-      version: 6,
-      range: 'nat64',
-      isPublic: false,
-      isPrivate: false,
-      isSpecialUse: true,
-    }
-  }
-
-  // 100::/64 - Discard-Only Address Block (RFC 6666)
-  if (w0 === 0x01000000 && w1 === 0) {
-    return {
-      version: 6,
-      range: 'discard',
-      isPublic: false,
-      isPrivate: false,
-      isSpecialUse: true,
-    }
-  }
-
-  // 2000::/3 - Global Unicast space (excluding IANA special ranges below)
-  if (w0 >>> 29 === 1) {
-    // 2001::/32 - Teredo (RFC 4380): client IPv4 is obfuscated via XOR 0xffffffff in w3
-    if (w0 === 0x20010000) {
-      const embeddedV4 = ~w3 >>> 0
-      const embeddedRange = classifyIpv4Uint32Range(embeddedV4)
-      return {
-        version: 6,
-        range: 'teredo',
-        isPublic: false,
-        isPrivate: embeddedRange === 'private',
-        isSpecialUse: true,
-        embeddedIpv4: formatUint32ToIpv4(embeddedV4),
-        embeddedRange,
-      }
-    }
-    // 2001:2::/48 - Benchmarking (RFC 5180)
-    if (w0 === 0x20010002 && w1 >>> 16 === 0) {
-      return {
-        version: 6,
-        range: 'benchmarking',
-        isPublic: false,
-        isPrivate: false,
-        isSpecialUse: true,
-      }
-    }
-    // 2001:3::/32 - AMT (RFC 7450, globally reachable)
-    if (w0 === 0x20010003) {
-      return {
-        version: 6,
-        range: 'amt',
-        isPublic: true,
-        isPrivate: false,
-        isSpecialUse: true,
-      }
-    }
-    // 2001:4:112::/48 - AS112-v6 (RFC 7535, globally reachable)
-    if (w0 === 0x20010004 && w1 >>> 16 === 0x0112) {
-      return {
-        version: 6,
-        range: 'as112',
-        isPublic: true,
-        isPrivate: false,
-        isSpecialUse: true,
-      }
-    }
-    // 2001:10::/28 (deprecated ORCHID, not globally reachable)
-    // 2001:20::/28 (ORCHIDv2, RFC 7343, globally reachable)
-    const top28 = (w0 & 0xfffffff0) >>> 0
-    if (top28 === 0x20010010) {
-      return {
-        version: 6,
-        range: 'orchid',
-        isPublic: false,
-        isPrivate: false,
-        isSpecialUse: true,
-      }
-    }
-    if (top28 === 0x20010020) {
-      return {
-        version: 6,
-        range: 'orchid',
-        isPublic: true,
-        isPrivate: false,
-        isSpecialUse: true,
-      }
-    }
-    // 2001:30::/28 - Drone Remote ID Protocol Entity Tags (RFC 9374, globally reachable)
-    if (top28 === 0x20010030) {
-      return {
-        version: 6,
-        range: 'ietf-protocol',
-        isPublic: true,
-        isPrivate: false,
-        isSpecialUse: true,
-      }
-    }
-    // 2001::/23 - IETF Protocol Assignments (RFC 2928 / RFC 6890)
-    // Exceptions: 2001:1::1/128 (PCP Anycast), 2001:1::2/128 (TURN Anycast),
-    // 2001:1::3/128 (DNS-SD Anycast) are globally reachable per IANA.
-    if ((w0 & 0xfffffe00) >>> 0 === 0x20010000) {
-      const isGlobalAnycast =
-        w0 === 0x20010001 && w1 === 0 && w2 === 0 && w3 >= 1 && w3 <= 3
-      return {
-        version: 6,
-        range: 'ietf-protocol',
-        isPublic: isGlobalAnycast,
-        isPrivate: false,
-        isSpecialUse: true,
-      }
-    }
-    // 2001:db8::/32 (RFC 3849) & 3fff::/20 (RFC 9637) - Documentation
-    if (w0 === 0x20010db8 || (w0 & 0xfffff000) >>> 0 === 0x3fff0000) {
-      return {
-        version: 6,
-        range: 'documentation',
-        isPublic: false,
-        isPrivate: false,
-        isSpecialUse: true,
-      }
-    }
-    // 2002::/16 - 6to4 (RFC 3056, deprecated RFC 7526): IPv4 in bits 16..47
-    if (w0 >>> 16 === 0x2002) {
-      const embeddedV4 = (((w0 & 0xffff) << 16) | (w1 >>> 16)) >>> 0
-      const embeddedRange = classifyIpv4Uint32Range(embeddedV4)
-      return {
-        version: 6,
-        range: '6to4',
-        isPublic: false,
-        isPrivate: embeddedRange === 'private',
-        isSpecialUse: true,
-        embeddedIpv4: formatUint32ToIpv4(embeddedV4),
-        embeddedRange,
-      }
-    }
-    // 2620:4f:8000::/48 - Direct Delegation AS112 Service (RFC 7534, globally reachable)
-    if (w0 === 0x2620004f && w1 >>> 16 === 0x8000) {
-      return {
-        version: 6,
-        range: 'as112',
-        isPublic: true,
-        isPrivate: false,
-        isSpecialUse: true,
-      }
-    }
-    return {
-      version: 6,
-      range: 'unicast',
-      isPublic: true,
-      isPrivate: false,
-      isSpecialUse: false,
-    }
-  }
-
-  // fc00::/7 - Unique Local Address (RFC 4193) & AWS EC2 IPv6 IMDS (fd00:ec2::254)
-  if (w0 >>> 25 === 0x7e) {
-    /** @type {Ipv6Range} */
-    const range =
-      w0 === 0xfd000ec2 && w1 === 0 && w2 === 0 && w3 === 0x0254
-        ? 'cloud-metadata'
-        : 'unique-local'
-    return {
-      version: 6,
-      range,
-      isPublic: false,
-      isPrivate: true,
-      isSpecialUse: true,
-    }
-  }
-
-  // fe80::/10 - Link-Local Unicast (RFC 4291)
-  if (w0 >>> 22 === 0x3fa) {
-    return {
-      version: 6,
-      range: 'link-local',
-      isPublic: false,
-      isPrivate: false,
-      isSpecialUse: true,
-    }
-  }
-
-  // fec0::/10 - Site-Local (deprecated RFC 3879)
-  if (w0 >>> 22 === 0x3fb) {
-    return {
-      version: 6,
-      range: 'site-local',
-      isPublic: false,
-      isPrivate: false,
-      isSpecialUse: true,
-    }
-  }
-
-  // ff00::/8 - Multicast (RFC 4291)
-  if (w0 >>> 24 === 0xff) {
-    return {
-      version: 6,
-      range: 'multicast',
-      isPublic: false,
-      isPrivate: false,
-      isSpecialUse: true,
-    }
-  }
-
-  // All remaining space outside 2000::/3 is IETF Reserved
-  return {
-    version: 6,
-    range: 'reserved',
-    isPublic: false,
-    isPrivate: false,
-    isSpecialUse: true,
-  }
-}
-
-/**
- * Load 8 hextets from `SCRATCH_GROUPS` and classify as IPv6.
- *
- * @returns {IpClassification}
- */
-function classifyScratchIpv6() {
-  const w0 = ((SCRATCH_GROUPS[0] << 16) | SCRATCH_GROUPS[1]) >>> 0
-  const w1 = ((SCRATCH_GROUPS[2] << 16) | SCRATCH_GROUPS[3]) >>> 0
-  const w2 = ((SCRATCH_GROUPS[4] << 16) | SCRATCH_GROUPS[5]) >>> 0
-  const w3 = ((SCRATCH_GROUPS[6] << 16) | SCRATCH_GROUPS[7]) >>> 0
-  return classifyIpv6Words(w0, w1, w2, w3)
-}
-
-/**
- * Parse a `string | number | Uint8Array` IPv4 value into uint32, throwing
- * `IpError` on invalid input.
- *
- * @param {string | number | Uint8Array} ip
  * @returns {number}
  */
-function toIpv4Uint32(ip) {
-  if (typeof ip === 'string') {
-    const v4 = parseIpv4Raw(ip, 0, ip.length)
-    if (v4 === -1) {
-      throw new IpError('invalid-ipv4', 'Invalid IPv4 address')
+function classifyIpv6Code(w0, w1, w2, w3) {
+  if (w0 === 0 && w1 === 0) {
+    if (w2 === 0) {
+      if (w3 === 0) {
+        return 1 | FLAG_SPECIAL // ::/128 unspecified
+      }
+      if (w3 === 1) {
+        return 2 | FLAG_SPECIAL // ::1/128 loopback
+      }
+      return embeddedCode(5, w3) // ::/96 ipv4-compatible
     }
-    return v4
-  }
-  if (typeof ip === 'number') {
-    if (!Number.isInteger(ip) || ip < 0 || ip > 0xffffffff) {
-      throw new IpError('invalid-ipv4', 'Invalid IPv4 integer value')
+    if (w2 === 0xffff) {
+      return embeddedCode(3, w3) // ::ffff:0:0/96 ipv4-mapped
     }
-    return ip >>> 0
-  }
-  if (ip instanceof Uint8Array) {
-    if (ip.length !== 4) {
-      throw new IpError('invalid-length', 'Expected a 4-byte Uint8Array')
+    if (w2 === 0xffff0000) {
+      return embeddedCode(4, w3) // ::ffff:0:0:0/96 ipv4-translated
     }
-    return ((ip[0] << 24) | (ip[1] << 16) | (ip[2] << 8) | ip[3]) >>> 0
   }
-  throw new IpError('invalid-ipv4', 'Invalid IPv4 address')
+  if (w0 === 0x0064ff9b) {
+    if (w1 === 0 && w2 === 0) {
+      return embeddedCode(6, w3) // 64:ff9b::/96 NAT64 well-known
+    }
+    if (w1 >>> 16 === 0x0001) {
+      return 6 | FLAG_SPECIAL // 64:ff9b:1::/48 NAT64 local-use
+    }
+  }
+  if (w0 === 0x01000000 && w1 === 0) {
+    return 7 | FLAG_SPECIAL // 100::/64 discard
+  }
+  if (w0 >>> 29 === 1) {
+    // 2000::/3 global unicast space (excluding IANA special-purpose allocations)
+    if (w0 === 0x20010000) {
+      return embeddedCode(8, ~w3 >>> 0) // 2001::/32 Teredo (XORed client IPv4)
+    }
+    if (w0 === 0x20010002 && w1 >>> 16 === 0) {
+      return 9 | FLAG_SPECIAL // 2001:2::/48 benchmarking
+    }
+    if (w0 === 0x20010003) {
+      return 15 | FLAG_PUBLIC | FLAG_SPECIAL // 2001:3::/32 AMT
+    }
+    if (w0 === 0x20010004 && w1 >>> 16 === 0x0112) {
+      return 14 | FLAG_PUBLIC | FLAG_SPECIAL // 2001:4:112::/48 AS112-v6
+    }
+    const top28 = (w0 & 0xfffffff0) >>> 0
+    if (top28 === 0x20010010) {
+      return 11 | FLAG_SPECIAL // 2001:10::/28 deprecated ORCHID
+    }
+    if (top28 === 0x20010020) {
+      return 11 | FLAG_PUBLIC | FLAG_SPECIAL // 2001:20::/28 ORCHIDv2
+    }
+    if (top28 === 0x20010030) {
+      return 12 | FLAG_PUBLIC | FLAG_SPECIAL // 2001:30::/28 Drone DETs
+    }
+    if ((w0 & 0xfffffe00) >>> 0 === 0x20010000) {
+      // 2001::/23 IETF Protocol; 2001:1::1..3 are globally reachable anycast
+      return w0 === 0x20010001 && w1 === 0 && w2 === 0 && w3 >= 1 && w3 <= 3
+        ? 12 | FLAG_PUBLIC | FLAG_SPECIAL
+        : 12 | FLAG_SPECIAL
+    }
+    if (w0 === 0x20010db8 || (w0 & 0xfffff000) >>> 0 === 0x3fff0000) {
+      return 10 | FLAG_SPECIAL // 2001:db8::/32 & 3fff::/20 documentation
+    }
+    if (w0 >>> 16 === 0x2002) {
+      return embeddedCode(13, (((w0 & 0xffff) << 16) | (w1 >>> 16)) >>> 0) // 2002::/16 6to4
+    }
+    if (w0 === 0x2620004f && w1 >>> 16 === 0x8000) {
+      return 14 | FLAG_PUBLIC | FLAG_SPECIAL // 2620:4f:8000::/48 Direct AS112
+    }
+    return 0 | FLAG_PUBLIC // unicast
+  }
+  if (w0 >>> 25 === 0x7e) {
+    // fc00::/7 ULA & fd00:ec2::254 AWS EC2 IPv6 IMDS
+    const idx =
+      w0 === 0xfd000ec2 && w1 === 0 && w2 === 0 && w3 === 0x0254 ? 16 : 17
+    return idx | FLAG_SPECIAL | FLAG_PRIVATE
+  }
+  if (w0 >>> 22 === 0x3fa) {
+    return 18 | FLAG_SPECIAL // fe80::/10 link-local
+  }
+  if (w0 >>> 22 === 0x3fb) {
+    return 19 | FLAG_SPECIAL // fec0::/10 site-local
+  }
+  if (w0 >>> 24 === 0xff) {
+    return 20 | FLAG_SPECIAL // ff00::/8 multicast
+  }
+  return 21 | FLAG_SPECIAL // IETF reserved
 }
 
 /**
- * Parse a `string | bigint | Uint8Array` IPv6 value into `SCRATCH_GROUPS`,
- * throwing `IpError` on invalid input.
+ * Materialize an {@link IpClassification} from a packed IPv4 code.
  *
- * @param {string | bigint | Uint8Array} ip
- * @param {ParseIpOptions} [options]
+ * @param {number} code
+ * @returns {IpClassification}
  */
-function loadIpv6IntoScratch(ip, options) {
-  if (typeof ip === 'string') {
-    if (!parseIpv6Raw(ip, 0, ip.length, SCRATCH_GROUPS)) {
-      const end = resolveIpv6End(ip, options?.allowZoneId === true)
-      if (end === ip.length || !parseIpv6Raw(ip, 0, end, SCRATCH_GROUPS)) {
-        throw new IpError('invalid-ipv6', 'Invalid IPv6 address')
-      }
-    }
-    return
+function materializeIpv4(code) {
+  return {
+    version: 4,
+    range: V4_RANGES[code & RANGE_MASK],
+    isPublic: (code & FLAG_PUBLIC) !== 0,
+    isPrivate: (code & FLAG_PRIVATE) !== 0,
+    isSpecialUse: (code & FLAG_SPECIAL) !== 0,
   }
-  if (typeof ip === 'bigint') {
-    if (ip < 0n || ip > MAX_UINT128) {
-      throw new IpError('invalid-ipv6', 'Invalid IPv6 bigint value')
+}
+
+/**
+ * Materialize an {@link IpClassification} from a packed IPv6 code.
+ *
+ * @param {number} code
+ * @returns {IpClassification}
+ */
+function materializeIpv6(code) {
+  if ((code & FLAG_EMBEDDED) !== 0) {
+    return {
+      version: 6,
+      range: V6_RANGES[code & RANGE_MASK],
+      isPublic: (code & FLAG_PUBLIC) !== 0,
+      isPrivate: (code & FLAG_PRIVATE) !== 0,
+      isSpecialUse: (code & FLAG_SPECIAL) !== 0,
+      embeddedIpv4: formatUint32ToIpv4(embeddedV4),
+      embeddedRange: V4_RANGES[embeddedV4Code & RANGE_MASK],
     }
-    bigIntToGroups(ip, SCRATCH_GROUPS)
-    return
   }
-  if (ip instanceof Uint8Array) {
-    if (ip.length !== 16) {
-      throw new IpError('invalid-length', 'Expected a 16-byte Uint8Array')
-    }
-    for (let i = 0; i < 8; i++) {
-      const o = i * 2
-      SCRATCH_GROUPS[i] = (ip[o] << 8) | ip[o + 1]
-    }
-    return
+  return {
+    version: 6,
+    range: V6_RANGES[code & RANGE_MASK],
+    isPublic: (code & FLAG_PUBLIC) !== 0,
+    isPrivate: (code & FLAG_PRIVATE) !== 0,
+    isSpecialUse: (code & FLAG_SPECIAL) !== 0,
   }
-  throw new IpError('invalid-ipv6', 'Invalid IPv6 address')
+}
+
+/**
+ * Classify 8 hextets currently loaded in `SCRATCH_GROUPS` into a packed code.
+ *
+ * @returns {number}
+ */
+function classifyScratchIpv6Code() {
+  return classifyIpv6Code(
+    ((SCRATCH_GROUPS[0] << 16) | SCRATCH_GROUPS[1]) >>> 0,
+    ((SCRATCH_GROUPS[2] << 16) | SCRATCH_GROUPS[3]) >>> 0,
+    ((SCRATCH_GROUPS[4] << 16) | SCRATCH_GROUPS[5]) >>> 0,
+    ((SCRATCH_GROUPS[6] << 16) | SCRATCH_GROUPS[7]) >>> 0
+  )
 }
 
 /**
@@ -545,23 +336,51 @@ function loadIpv6IntoScratch(ip, options) {
  * @returns {IpClassification}
  */
 export function classifyIpv4(ip) {
-  return buildIpv4Classification(toIpv4Uint32(ip))
+  let v4
+  if (typeof ip === 'string') {
+    v4 = parseIpv4Raw(ip, 0, ip.length)
+    if (v4 === -1) {
+      throw new IpError('invalid-ipv4', 'Invalid IPv4 address')
+    }
+  } else if (
+    typeof ip === 'number' &&
+    Number.isInteger(ip) &&
+    ip >= 0 &&
+    ip <= 0xffffffff
+  ) {
+    v4 = ip >>> 0
+  } else if (ip instanceof Uint8Array) {
+    if (ip.length !== 4) {
+      throw new IpError('invalid-length', 'Expected a 4-byte Uint8Array')
+    }
+    v4 = bytesToUint32(ip, 0)
+  } else {
+    throw new IpError('invalid-ipv4', 'Invalid IPv4 address')
+  }
+  return materializeIpv4(classifyIpv4Code(v4))
 }
 
 /**
  * Classify an IPv6 address (string, uint128 `bigint`, or 16-byte `Uint8Array`).
- *
- * Detects IPv4-mapped, IPv4-translated, IPv4-compatible, NAT64, 6to4, Teredo,
- * ULA, cloud metadata (`fd00:ec2::254`), loopback, link-local, documentation,
- * benchmarking, multicast, and reserved ranges.
  *
  * @param {string | bigint | Uint8Array} ip
  * @param {ParseIpOptions} [options]
  * @returns {IpClassification}
  */
 export function classifyIpv6(ip, options) {
-  loadIpv6IntoScratch(ip, options)
-  return classifyScratchIpv6()
+  if (typeof ip === 'string') {
+    parseIpv6WithZone(ip, options?.allowZoneId === true, SCRATCH_GROUPS)
+  } else if (typeof ip === 'bigint' && ip >= 0n && ip <= MAX_UINT128) {
+    bigIntToGroups(ip, SCRATCH_GROUPS)
+  } else if (ip instanceof Uint8Array) {
+    if (ip.length !== 16) {
+      throw new IpError('invalid-length', 'Expected a 16-byte Uint8Array')
+    }
+    bytesToGroups(ip, 0, SCRATCH_GROUPS)
+  } else {
+    throw new IpError('invalid-ipv6', 'Invalid IPv6 address')
+  }
+  return materializeIpv6(classifyScratchIpv6Code())
 }
 
 /**
@@ -580,174 +399,75 @@ export function classifyIp(ip, options) {
     if (v4 === -1) {
       throw new IpError('invalid-ip', 'Invalid IP address')
     }
-    return buildIpv4Classification(v4)
+    return materializeIpv4(classifyIpv4Code(v4))
   }
   if (ip instanceof Uint8Array) {
     if (ip.length === 4) {
-      return classifyIpv4(ip)
+      return materializeIpv4(classifyIpv4Code(bytesToUint32(ip, 0)))
     }
     if (ip.length === 16) {
-      return classifyIpv6(ip, options)
+      bytesToGroups(ip, 0, SCRATCH_GROUPS)
+      return materializeIpv6(classifyScratchIpv6Code())
     }
     throw new IpError('invalid-length', 'IP byte length must be 4 or 16')
   }
   throw new IpError('invalid-ip', 'Invalid IP address')
 }
 
-const FLAG_PUBLIC = 1
-const FLAG_SPECIAL = 2
-const FLAG_PRIVATE = 4
-
 /**
- * Convert an IPv4 value + range into classification bitflags (`FLAG_PUBLIC`,
- * `FLAG_SPECIAL`, `FLAG_PRIVATE`).
- *
- * @param {number} v4
- * @param {Ipv4Range} range
- * @returns {number}
- */
-function ipv4RangeToFlags(v4, range) {
-  if (range === 'unicast') {
-    return FLAG_PUBLIC
-  }
-  if (isGloballyReachableSpecialIpv4(v4, range)) {
-    return FLAG_PUBLIC | FLAG_SPECIAL
-  }
-  return range === 'private' ? FLAG_SPECIAL | FLAG_PRIVATE : FLAG_SPECIAL
-}
-
-/**
- * Zero-allocation classification bitmask for `isPublic` / `isPrivate` /
- * `isSpecialUse`:
- * - `0` = invalid
- * - bit 0 (`1`) = `isPublic`
- * - bit 1 (`2`) = `isSpecialUse`
- * - bit 2 (`4`) = `isPrivate`
- *
- * @param {number} w0
- * @param {number} w1
- * @param {number} w2
- * @param {number} w3
- * @returns {number}
- */
-function classifyIpv6Flags(w0, w1, w2, w3) {
-  if (w0 === 0 && w1 === 0) {
-    if (w2 === 0) {
-      if (w3 <= 1) {
-        return FLAG_SPECIAL
-      }
-      return classifyIpv4Uint32Range(w3) === 'private'
-        ? FLAG_SPECIAL | FLAG_PRIVATE
-        : FLAG_SPECIAL
-    }
-    if (w2 === 0xffff || w2 === 0xffff0000) {
-      return classifyIpv4Uint32Range(w3) === 'private'
-        ? FLAG_SPECIAL | FLAG_PRIVATE
-        : FLAG_SPECIAL
-    }
-  }
-  if (w0 === 0x0064ff9b && w1 === 0 && w2 === 0) {
-    return classifyIpv4Uint32Range(w3) === 'private'
-      ? FLAG_SPECIAL | FLAG_PRIVATE
-      : FLAG_SPECIAL
-  }
-  if (w0 >>> 29 === 1) {
-    if (w0 === 0x20010000) {
-      return classifyIpv4Uint32Range(~w3 >>> 0) === 'private'
-        ? FLAG_SPECIAL | FLAG_PRIVATE
-        : FLAG_SPECIAL
-    }
-    if (w0 === 0x20010002 && w1 >>> 16 === 0) {
-      return FLAG_SPECIAL
-    }
-    if (w0 === 0x20010003 || (w0 === 0x20010004 && w1 >>> 16 === 0x0112)) {
-      return FLAG_PUBLIC | FLAG_SPECIAL
-    }
-    const top28 = (w0 & 0xfffffff0) >>> 0
-    if (top28 === 0x20010020 || top28 === 0x20010030) {
-      return FLAG_PUBLIC | FLAG_SPECIAL
-    }
-    if (top28 === 0x20010010) {
-      return FLAG_SPECIAL
-    }
-    if ((w0 & 0xfffffe00) >>> 0 === 0x20010000) {
-      if (w0 === 0x20010001 && w1 === 0 && w2 === 0 && w3 >= 1 && w3 <= 3) {
-        return FLAG_PUBLIC | FLAG_SPECIAL
-      }
-      return FLAG_SPECIAL
-    }
-    if (w0 === 0x20010db8 || (w0 & 0xfffff000) >>> 0 === 0x3fff0000) {
-      return FLAG_SPECIAL
-    }
-    if (w0 >>> 16 === 0x2002) {
-      const embeddedV4 = (((w0 & 0xffff) << 16) | (w1 >>> 16)) >>> 0
-      return classifyIpv4Uint32Range(embeddedV4) === 'private'
-        ? FLAG_SPECIAL | FLAG_PRIVATE
-        : FLAG_SPECIAL
-    }
-    if (w0 === 0x2620004f && w1 >>> 16 === 0x8000) {
-      return FLAG_PUBLIC | FLAG_SPECIAL
-    }
-    return FLAG_PUBLIC
-  }
-  if (w0 >>> 25 === 0x7e) {
-    return FLAG_SPECIAL | FLAG_PRIVATE
-  }
-  return FLAG_SPECIAL
-}
-
-/**
- * Zero-allocation total classification flags (`0` = invalid, bit 0 = public,
- * bit 1 = special-use, bit 2 = private).
+ * Slow path for `tryClassifyCode` handling IPv6 strings and `Uint8Array` inputs.
  *
  * @param {string | Uint8Array} ip
  * @param {ParseIpOptions} [options]
  * @returns {number}
  */
-function tryClassifyFlags(ip, options) {
+function tryClassifyCodeSlow(ip, options) {
   if (typeof ip === 'string') {
-    if (ip.includes(':')) {
-      if (!parseIpv6Raw(ip, 0, ip.length, SCRATCH_GROUPS)) {
-        if (options?.allowZoneId !== true) {
-          return 0
-        }
-        let end
-        try {
-          end = resolveIpv6End(ip, true)
-        } catch {
-          return 0
-        }
-        if (end === ip.length || !parseIpv6Raw(ip, 0, end, SCRATCH_GROUPS)) {
-          return 0
-        }
+    if (!parseIpv6Raw(ip, 0, ip.length, SCRATCH_GROUPS)) {
+      if (options?.allowZoneId !== true) {
+        return 0
       }
-      const w0 = ((SCRATCH_GROUPS[0] << 16) | SCRATCH_GROUPS[1]) >>> 0
-      const w1 = ((SCRATCH_GROUPS[2] << 16) | SCRATCH_GROUPS[3]) >>> 0
-      const w2 = ((SCRATCH_GROUPS[4] << 16) | SCRATCH_GROUPS[5]) >>> 0
-      const w3 = ((SCRATCH_GROUPS[6] << 16) | SCRATCH_GROUPS[7]) >>> 0
-      return classifyIpv6Flags(w0, w1, w2, w3)
+      let end
+      try {
+        end = resolveIpv6End(ip, true)
+      } catch {
+        return 0
+      }
+      if (end === ip.length || !parseIpv6Raw(ip, 0, end, SCRATCH_GROUPS)) {
+        return 0
+      }
     }
-    const v4 = parseIpv4Raw(ip, 0, ip.length)
-    if (v4 === -1) {
-      return 0
-    }
-    return ipv4RangeToFlags(v4, classifyIpv4Uint32Range(v4))
+    return classifyScratchIpv6Code()
   }
   if (ip instanceof Uint8Array) {
     if (ip.length === 4) {
-      const v4 = ((ip[0] << 24) | (ip[1] << 16) | (ip[2] << 8) | ip[3]) >>> 0
-      return ipv4RangeToFlags(v4, classifyIpv4Uint32Range(v4))
+      return classifyIpv4Code(bytesToUint32(ip, 0))
     }
     if (ip.length === 16) {
-      const w0 = ((ip[0] << 24) | (ip[1] << 16) | (ip[2] << 8) | ip[3]) >>> 0
-      const w1 = ((ip[4] << 24) | (ip[5] << 16) | (ip[6] << 8) | ip[7]) >>> 0
-      const w2 = ((ip[8] << 24) | (ip[9] << 16) | (ip[10] << 8) | ip[11]) >>> 0
-      const w3 =
-        ((ip[12] << 24) | (ip[13] << 16) | (ip[14] << 8) | ip[15]) >>> 0
-      return classifyIpv6Flags(w0, w1, w2, w3)
+      return classifyIpv6Code(
+        bytesToUint32(ip, 0),
+        bytesToUint32(ip, 4),
+        bytesToUint32(ip, 8),
+        bytesToUint32(ip, 12)
+      )
     }
   }
   return 0
+}
+
+/**
+ * Zero-allocation total classification returning packed flags (`0` on invalid).
+ *
+ * @param {string | Uint8Array} ip
+ * @param {ParseIpOptions} [options]
+ * @returns {number}
+ */
+function tryClassifyCode(ip, options) {
+  if (typeof ip === 'string' && !ip.includes(':')) {
+    const v4 = parseIpv4Raw(ip, 0, ip.length)
+    return v4 === -1 ? 0 : classifyIpv4Code(v4)
+  }
+  return tryClassifyCodeSlow(ip, options)
 }
 
 /**
@@ -769,7 +489,7 @@ function tryClassifyFlags(ip, options) {
  * @returns {boolean}
  */
 export function isPublic(ip, options) {
-  return (tryClassifyFlags(ip, options) & FLAG_PUBLIC) !== 0
+  return (tryClassifyCode(ip, options) & FLAG_PUBLIC) !== 0
 }
 
 /**
@@ -782,7 +502,7 @@ export function isPublic(ip, options) {
  * @returns {boolean}
  */
 export function isPrivate(ip, options) {
-  return (tryClassifyFlags(ip, options) & FLAG_PRIVATE) !== 0
+  return (tryClassifyCode(ip, options) & FLAG_PRIVATE) !== 0
 }
 
 /**
@@ -794,15 +514,13 @@ export function isPrivate(ip, options) {
  * @returns {boolean}
  */
 export function isSpecialUse(ip, options) {
-  return (tryClassifyFlags(ip, options) & FLAG_SPECIAL) !== 0
+  return (tryClassifyCode(ip, options) & FLAG_SPECIAL) !== 0
 }
 
 /**
  * Unwrap an IPv4-mapped IPv6 address (`::ffff:0:0/96`) to its canonical IPv4
  * dotted-quad string, or return `null` if `ip` is a valid non-mapped IPv6 or
- * IPv4 address.
- *
- * Throws `IpError` if `ip` is not a valid IP address.
+ * IPv4 address. Throws `IpError` if `ip` is invalid.
  *
  * @param {string | bigint | Uint8Array} ip
  * @param {ParseIpOptions} [options]
@@ -816,14 +534,8 @@ export function unwrapIpv4Mapped(ip, options) {
       }
       return null
     }
-    const end = resolveIpv6End(ip, options?.allowZoneId === true)
-    if (!parseIpv6Raw(ip, 0, end, SCRATCH_GROUPS)) {
-      throw new IpError('invalid-ipv6', 'Invalid IPv6 address')
-    }
-  } else if (typeof ip === 'bigint') {
-    if (ip < 0n || ip > MAX_UINT128) {
-      throw new IpError('invalid-ipv6', 'Invalid IPv6 bigint value')
-    }
+    parseIpv6WithZone(ip, options?.allowZoneId === true, SCRATCH_GROUPS)
+  } else if (typeof ip === 'bigint' && ip >= 0n && ip <= MAX_UINT128) {
     bigIntToGroups(ip, SCRATCH_GROUPS)
   } else if (ip instanceof Uint8Array) {
     if (ip.length === 4) {
@@ -832,10 +544,7 @@ export function unwrapIpv4Mapped(ip, options) {
     if (ip.length !== 16) {
       throw new IpError('invalid-length', 'IP byte length must be 4 or 16')
     }
-    for (let i = 0; i < 8; i++) {
-      const o = i * 2
-      SCRATCH_GROUPS[i] = (ip[o] << 8) | ip[o + 1]
-    }
+    bytesToGroups(ip, 0, SCRATCH_GROUPS)
   } else {
     throw new IpError('invalid-ip', 'Invalid IP address')
   }
@@ -848,8 +557,9 @@ export function unwrapIpv4Mapped(ip, options) {
     SCRATCH_GROUPS[4] === 0 &&
     SCRATCH_GROUPS[5] === 0xffff
   ) {
-    const v4 = ((SCRATCH_GROUPS[6] << 16) | SCRATCH_GROUPS[7]) >>> 0
-    return formatUint32ToIpv4(v4)
+    return formatUint32ToIpv4(
+      ((SCRATCH_GROUPS[6] << 16) | SCRATCH_GROUPS[7]) >>> 0
+    )
   }
   return null
 }
