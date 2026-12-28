@@ -110,36 +110,47 @@ Measured with [`bench/bench.js`](./bench/bench.js) (`tinybench` + forced-GC `--e
 
 | Implementation                                                    | Time (ms) | Throughput (MiB/s) | Heap Δ (MiB) |
 | :---------------------------------------------------------------- | --------: | -----------------: | -----------: |
-| `iso-xml` `parseObject` (`Uint8Array` + `maxBytes` + UTF-8 + XXE) |  **82.0** |          **150.8** |     **29.2** |
-| `iso-xml` `parseObject` (`string`)                                |  **92.2** |          **134.2** |     **29.2** |
-| `iso-xml` `parse` (DOM)                                           |     123.6 |              100.1 |        149.8 |
-| `iso-xml` `streamElementsSync` (64 KiB chunks)                    |     172.4 |               71.7 |         29.0 |
-| `saxes` (SAX only)                                                |     112.2 |              110.2 |         21.6 |
-| `@rgrove/parse-xml` (DOM only)                                    |     278.1 |               44.5 |        207.6 |
-| `@rgrove/parse-xml` + toObject                                    |     414.4 |               29.8 |        244.8 |
-| `fast-xml-parser`                                                 |     610.5 |               20.3 |        121.5 |
+| `iso-xml` `parseObject` (`Uint8Array` + `maxBytes` + UTF-8 + XXE) |  **79.1** |          **156.5** |     **29.2** |
+| `iso-xml` `parseObject` (`string`)                                |  **84.0** |          **147.2** |     **29.3** |
+| `iso-xml` `parse` (DOM)                                           |     119.5 |              103.5 |        150.0 |
+| `iso-xml` `streamElementsSync` (64 KiB chunks)                    |     168.0 |               73.6 |         40.7 |
+| `saxes` (SAX only)                                                |     106.2 |              116.5 |         21.6 |
+| `@rgrove/parse-xml` (DOM only)                                    |     262.6 |               47.1 |        210.7 |
+| `@rgrove/parse-xml` + toObject                                    |     391.4 |               31.6 |        239.1 |
+| `fast-xml-parser`                                                 |     573.5 |               21.6 |        122.1 |
 
-### Medium Payloads (Throughput in MiB/s)
+### Common XML Formats — Throughput (MiB/s)
 
-| Implementation                 | CAMT.053 (1k entries, 1.24 MiB) | IBKR Flex (1k rows, 289 KiB) | Entity-heavy (2k items, 309 KiB) |
-| :----------------------------- | ------------------------------: | ---------------------------: | -------------------------------: |
-| `iso-xml` `parse` (DOM)        |                       **177.8** |                    **164.3** |                        **130.6** |
-| `iso-xml` `parseObject`        |                       **146.4** |                    **103.8** |                         **93.5** |
-| `iso-xml` `scanXml` (SAX)      |                           124.9 |                         81.7 |                             86.7 |
-| `saxes` (SAX only)             |                           134.6 |                        110.3 |                             88.6 |
-| `@rgrove/parse-xml` (DOM only) |                            59.1 |                         57.3 |                             44.0 |
-| `@rgrove/parse-xml` + toObject |                            32.0 |                         36.2 |                             35.0 |
-| `xml2js`                       |                            37.3 |                         53.4 |                             54.9 |
-| `fast-xml-parser`              |                            22.0 |                         31.6 |                             31.8 |
+| Implementation                 | CAMT.053 (1.24 MiB) | RSS 2.0 (322 KiB) | Sitemap (541 KiB) | Maven POM (230 KiB) | SOAP 1.2 (261 KiB) |
+| :----------------------------- | ------------------: | ----------------: | ----------------: | ------------------: | -----------------: |
+| `iso-xml` `parse` (DOM)        |           **178.7** |         **208.9** |         **186.4** |           **184.6** |          **175.2** |
+| `iso-xml` `parseObject`        |           **150.9** |         **178.5** |         **134.5** |           **162.2** |          **124.2** |
+| `iso-xml` `scanXml` (SAX)      |               125.6 |             124.1 |             106.6 |               128.5 |              101.8 |
+| `saxes` (SAX only)             |               137.1 |             173.1 |             141.7 |               149.6 |              134.2 |
+| `@rgrove/parse-xml` (DOM only) |                63.8 |              90.1 |              68.8 |                67.8 |               62.2 |
+| `@rgrove/parse-xml` + toObject |                33.6 |              61.1 |              42.9 |                47.0 |               40.4 |
+| `xml2js`                       |                38.4 |              67.5 |              45.1 |                49.3 |               45.5 |
+| `fast-xml-parser`              |                22.7 |              40.0 |              27.7 |                29.6 |               25.6 |
+
+| Implementation                 | GPX 1.1 (299 KiB) | SVG (337 KiB) | IBKR Flex (289 KiB) | Entity-heavy (309 KiB) |
+| :----------------------------- | ----------------: | ------------: | ------------------: | ---------------------: |
+| `iso-xml` `parse` (DOM)        |         **164.8** |     **145.6** |           **163.3** |              **139.4** |
+| `iso-xml` `parseObject`        |         **109.9** |      **87.9** |           **102.0** |               **98.2** |
+| `iso-xml` `scanXml` (SAX)      |              99.6 |          78.5 |                82.6 |                   90.0 |
+| `saxes` (SAX only)             |             118.9 |         100.5 |               110.8 |                   92.3 |
+| `@rgrove/parse-xml` (DOM only) |              52.1 |          52.0 |                60.5 |                   47.8 |
+| `@rgrove/parse-xml` + toObject |              33.6 |          29.1 |                38.1 |                   37.6 |
+| `xml2js`                       |              35.8 |          35.2 |                55.5 |                   58.7 |
+| `fast-xml-parser`              |              19.8 |          21.7 |                32.7 |                   33.3 |
 
 ### Serialization (1,000 CAMT.053 entries, 1.24 MiB)
 
 | Implementation                 | Mean (ms) | Throughput (MiB/s) |
 | :----------------------------- | --------: | -----------------: |
-| `iso-xml` `stringify` (AST)    | **11.54** |          **107.2** |
-| `fast-xml-parser` `XMLBuilder` |     16.46 |               75.1 |
-| `iso-xml` `stringifyObject`    |     19.79 |               62.5 |
-| `xml2js` `Builder`             |     32.45 |               38.1 |
+| `iso-xml` `stringify` (AST)    | **11.73** |          **105.4** |
+| `fast-xml-parser` `XMLBuilder` |     14.64 |               84.5 |
+| `iso-xml` `stringifyObject`    |     15.48 |               79.9 |
+| `xml2js` `Builder`             |     31.16 |               39.7 |
 
 Run locally:
 

@@ -168,6 +168,165 @@ function buildEntityHeavy(count) {
   return `<?xml version="1.0" encoding="UTF-8"?>\n<Catalog>\n${items}\n</Catalog>`
 }
 
+function buildRss(itemCount) {
+  const items = Array.from(
+    { length: itemCount },
+    (_, i) => `    <item>
+      <title>Release Notes v${i}.0 &amp; Migration Guide</title>
+      <link>https://example.org/blog/release-${i}</link>
+      <guid isPermaLink="true">https://example.org/blog/release-${i}</guid>
+      <pubDate>Mon, 28 Dec 2026 03:00:00 GMT</pubDate>
+      <dc:creator>Engineering Team</dc:creator>
+      <category domain="https://example.org/tags">xml</category>
+      <category domain="https://example.org/tags">performance</category>
+      <description><![CDATA[<p>Benchmarks for <strong>release ${i}</strong> covering streaming &amp; zero-copy parsing.</p><ul><li>Item A &lt;1ms</li><li>Item B &gt;100 MiB/s</li></ul>]]></description>
+    </item>`
+  ).join('\n')
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:atom="http://www.w3.org/2005/Atom">
+  <channel>
+    <title>Example Engineering Feed</title>
+    <link>https://example.org/blog</link>
+    <atom:link href="https://example.org/rss.xml" rel="self" type="application/rss+xml"/>
+    <description>Updates &amp; announcements</description>
+    <language>en-us</language>
+${items}
+  </channel>
+</rss>`
+}
+
+function buildSoap(recordCount) {
+  const records = Array.from(
+    { length: recordCount },
+    (
+      _,
+      i
+    ) => `      <ord:Order ord:id="ORD-${i}" ord:status="CONFIRMED" ord:currency="EUR">
+        <ord:Customer cust:tier="enterprise">
+          <cust:Id>CUST-${i}</cust:Id>
+          <cust:Name>Acme &amp; Sons #${i}</cust:Name>
+          <cust:Email>ops+${i}@example.com</cust:Email>
+        </ord:Customer>
+        <ord:LineItems>
+          <ord:Item sku="SKU-${i}-A" qty="2" unitPrice="49.95">Widget Alpha</ord:Item>
+          <ord:Item sku="SKU-${i}-B" qty="1" unitPrice="129.00">Widget Beta</ord:Item>
+        </ord:LineItems>
+      </ord:Order>`
+  ).join('\n')
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<soap:Envelope xmlns:soap="http://www.w3.org/2003/05/soap-envelope" xmlns:wsse="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd" xmlns:ord="urn:example:orders:v2" xmlns:cust="urn:example:customers:v1">
+  <soap:Header>
+    <wsse:Security soap:mustUnderstand="true">
+      <wsse:UsernameToken>
+        <wsse:Username>service-account</wsse:Username>
+        <wsse:Nonce>a1b2c3d4e5f6</wsse:Nonce>
+      </wsse:UsernameToken>
+    </wsse:Security>
+  </soap:Header>
+  <soap:Body>
+    <ord:BatchResponse ord:requestId="REQ-2026-001">
+${records}
+    </ord:BatchResponse>
+  </soap:Body>
+</soap:Envelope>`
+}
+
+function buildSvg(shapeCount) {
+  const shapes = Array.from(
+    { length: shapeCount },
+    (_, i) =>
+      `    <g id="layer-${i}" transform="translate(${i % 100},${Math.floor(i / 100) * 12})" opacity="0.92">` +
+      `<path d="M10 10 H ${90 + (i % 40)} V ${80 + (i % 30)} H 10 Z" fill="#2563eb" stroke="#1e293b" stroke-width="1.5" stroke-linecap="round"/>` +
+      `<circle cx="${12 + (i % 20)}" cy="${14 + (i % 20)}" r="4.5" fill="#f59e0b"/></g>`
+  ).join('\n')
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800" width="1200" height="800">
+  <title>Synthetic Vector Map</title>
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#1e293b"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="800" fill="url(#bg)"/>
+  <g id="root-canvas">
+${shapes}
+  </g>
+</svg>`
+}
+
+function buildSitemap(urlCount) {
+  const urls = Array.from(
+    { length: urlCount },
+    (_, i) => `  <url>
+    <loc>https://example.org/docs/section-${Math.floor(i / 50)}/article-${i}</loc>
+    <lastmod>2026-12-28T00:00:00Z</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+    <xhtml:link rel="alternate" hreflang="en" href="https://example.org/en/article-${i}"/>
+    <xhtml:link rel="alternate" hreflang="pt" href="https://example.org/pt/article-${i}"/>
+  </url>`
+  ).join('\n')
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">
+${urls}
+</urlset>`
+}
+
+function buildGpx(pointCount) {
+  const points = Array.from(
+    { length: pointCount },
+    (_, i) =>
+      `      <trkpt lat="${(38.7223 + i * 0.0001).toFixed(6)}" lon="${(-9.1393 + i * 0.00012).toFixed(6)}"><ele>${(42.5 + (i % 120) * 0.3).toFixed(1)}</ele><time>2026-07-23T08:${String(Math.floor(i / 60) % 60).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}Z</time></trkpt>`
+  ).join('\n')
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="iso-xml-bench" xmlns="http://www.topografix.com/GPX/1/1">
+  <metadata>
+    <name>Lisbon Coastal Loop</name>
+    <time>2026-07-23T08:00:00Z</time>
+  </metadata>
+  <trk>
+    <name>Segment 1</name>
+    <trkseg>
+${points}
+    </trkseg>
+  </trk>
+</gpx>`
+}
+
+function buildMavenPom(depCount) {
+  const deps = Array.from(
+    { length: depCount },
+    (_, i) => `    <!-- dependency ${i} -->
+    <dependency>
+      <groupId>org.example.module${i % 12}</groupId>
+      <artifactId>service-core-${i}</artifactId>
+      <version>2.${i % 10}.${i % 7}</version>
+      <scope>${i % 5 === 0 ? 'test' : 'compile'}</scope>
+      <exclusions>
+        <exclusion>
+          <groupId>commons-logging</groupId>
+          <artifactId>commons-logging</artifactId>
+        </exclusion>
+      </exclusions>
+    </dependency>`
+  ).join('\n')
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>org.example</groupId>
+  <artifactId>platform-monolith</artifactId>
+  <version>1.0.0-SNAPSHOT</version>
+  <properties>
+    <java.version>21</java.version>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+  </properties>
+  <dependencies>
+${deps}
+  </dependencies>
+</project>`
+}
+
 // Osorik-equivalent DOM -> plain-object conversion for apples-to-apples baseline
 const CAMT_REPEATING = new Set([
   'Stmt',
@@ -229,15 +388,31 @@ const xml2jsParser = xml2js
   ? new xml2js.Parser({ explicitArray: false, attrkey: '$', charkey: '#text' })
   : undefined
 
-async function runSuite(title, xml, { time = 500, isCamt = true } = {}) {
+async function runSuite(
+  title,
+  xml,
+  { time = 400, repeating = CAMT_REPEATING, streamTag } = {}
+) {
   const byteSize = new TextEncoder().encode(xml).byteLength
   const sizeMiB = byteSize / (1024 * 1024)
   console.log(`\n=== ${title} (${(byteSize / 1024).toFixed(1)} KiB) ===`)
 
-  const bench = new Bench({ time, warmupTime: 150 })
+  const isoOpts = { ...objectParseOptions, repeatingTags: repeating }
+  const localFxp = fxp
+    ? new fxp.XMLParser({
+        ignoreAttributes: false,
+        attributeNamePrefix: '@_',
+        parseTagValue: false,
+        parseAttributeValue: false,
+        removeNSPrefix: true,
+        isArray: (name) => repeating.has(name),
+      })
+    : undefined
+
+  const bench = new Bench({ time, warmupTime: 120 })
 
   bench.add('iso-xml parseObject', () => {
-    parseObject(xml, isoCamtOpts)
+    parseObject(xml, isoOpts)
   })
   bench.add('iso-xml parse (DOM)', () => {
     parse(xml)
@@ -251,12 +426,12 @@ async function runSuite(title, xml, { time = 500, isCamt = true } = {}) {
     })
     return n
   })
-  if (isCamt) {
-    bench.add('iso-xml streamElementsSync (<Ntry>)', () => {
+  if (streamTag) {
+    bench.add(`iso-xml streamElementsSync (<${streamTag}>)`, () => {
       let n = 0
       for (const _item of streamElementsSync(xml, {
-        ...isoCamtOpts,
-        match: 'Ntry',
+        ...isoOpts,
+        match: streamTag,
       })) {
         n++
       }
@@ -268,14 +443,14 @@ async function runSuite(title, xml, { time = 500, isCamt = true } = {}) {
     bench.add('@rgrove/parse-xml (DOM only)', () => {
       rgrove.parseXml(xml)
     })
-    bench.add('@rgrove/parse-xml + toObject (osorik)', () => {
+    bench.add('@rgrove/parse-xml + toObject', () => {
       const { root } = rgrove.parseXml(xml)
-      return { [root.name]: rgroveToObject(root, CAMT_REPEATING) }
+      return { [root.name]: rgroveToObject(root, repeating) }
     })
   }
-  if (fxpParser) {
+  if (localFxp) {
     bench.add('fast-xml-parser', () => {
-      fxpParser.parse(xml)
+      localFxp.parse(xml)
     })
   }
   if (saxes) {
@@ -330,17 +505,58 @@ const camtSmall = buildCamt(10)
 const camtMedium = buildCamt(1_000)
 const camtLarge = buildCamt(10_000)
 const ibkrMedium = buildIbkr(1_000)
+const rssFeed = buildRss(500)
+const soapEnvelope = buildSoap(500)
+const svgGraphic = buildSvg(1_500)
+const sitemapXml = buildSitemap(1_500)
+const gpxTrack = buildGpx(3_000)
+const mavenPom = buildMavenPom(600)
 const entityHeavy = buildEntityHeavy(2_000)
 
-await runSuite('Small CAMT.053 (10 entries)', camtSmall, { time: 400 })
-await runSuite('Medium CAMT.053 (1,000 entries)', camtMedium, { time: 600 })
-await runSuite('Medium IBKR Flex (1,000 attr-heavy rows)', ibkrMedium, {
-  time: 600,
-  isCamt: false,
+await runSuite('Small CAMT.053 (10 entries)', camtSmall, {
+  time: 300,
+  streamTag: 'Ntry',
+})
+await runSuite('Medium CAMT.053 (1,000 entries)', camtMedium, {
+  time: 400,
+  streamTag: 'Ntry',
+})
+await runSuite('IBKR Flex Query (1,000 attr-heavy rows)', ibkrMedium, {
+  time: 400,
+  repeating: new Set(['FlexStatement', 'CashTransaction']),
+  streamTag: 'CashTransaction',
+})
+await runSuite('RSS 2.0 Feed (500 CDATA items)', rssFeed, {
+  time: 400,
+  repeating: new Set(['item', 'category']),
+  streamTag: 'item',
+})
+await runSuite('SOAP 1.2 Envelope (500 namespaced orders)', soapEnvelope, {
+  time: 400,
+  repeating: new Set(['Order', 'Item']),
+  streamTag: 'Order',
+})
+await runSuite('SVG Vector Graphics (1,500 shape groups)', svgGraphic, {
+  time: 400,
+  repeating: new Set(['g']),
+})
+await runSuite('XML Sitemap (1,500 URLs + hreflang)', sitemapXml, {
+  time: 400,
+  repeating: new Set(['url', 'link']),
+  streamTag: 'url',
+})
+await runSuite('GPX 1.1 GPS Track (3,000 trackpoints)', gpxTrack, {
+  time: 400,
+  repeating: new Set(['trkpt']),
+  streamTag: 'trkpt',
+})
+await runSuite('Maven pom.xml (600 dependencies + comments)', mavenPom, {
+  time: 400,
+  repeating: new Set(['dependency', 'exclusion']),
 })
 await runSuite('Entity-heavy XML (2,000 items)', entityHeavy, {
-  time: 500,
-  isCamt: false,
+  time: 400,
+  repeating: new Set(['Item']),
 })
 
 // Large 10,000-entry CAMT.053 (~12 MiB): latency + heap amplification comparison
