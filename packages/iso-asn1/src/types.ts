@@ -147,8 +147,12 @@ export interface DecodeFirstResult {
  */
 export interface EncodeOptions {
   /**
-   * Sort `SET` / `SET OF` children into canonical DER order (X.690 §11.5–11.6).
+   * Sort `SET` / `SET OF` children into canonical DER octet order (X.690 §11.6).
    * Defaults to `true`.
+   *
+   * When encoding a schema-defined `SET` (X.690 §11.5) with distinct tags whose
+   * tag order differs from encoded octet order, supply children in tag order
+   * with `sortSets: false`.
    */
   sortSets?: boolean
   /** Maximum container nesting depth. Defaults to `64`. */
@@ -218,8 +222,8 @@ export interface ValueDecodeOptions {
 export interface PemBlock {
   /** Encapsulation label (e.g. `'CERTIFICATE'`, `'PUBLIC KEY'`, `'PRIVATE KEY'`). */
   label: string
-  /** Decoded DER payload bytes. */
-  bytes: Uint8Array
+  /** Decoded DER payload bytes (always freshly allocated `ArrayBuffer`-backed). */
+  bytes: Uint8Array<ArrayBuffer>
 }
 
 /**
@@ -268,14 +272,14 @@ export interface AlgorithmIdentifier {
 /**
  * Decoded `SubjectPublicKeyInfo` (SPKI, RFC 5280 §4.1).
  */
-export interface SpkiInfo {
+export interface SpkiInfo<T extends ArrayBufferLike = ArrayBuffer> {
   algorithm: AlgorithmIdentifier
   /** Zero-copy view of the subject public key bytes (from BIT STRING with 0 unused bits). */
-  publicKey: Uint8Array
+  publicKey: Uint8Array<T>
   /** Named curve OID when `algorithm.algorithm` is `ecPublicKey` (`1.2.840.10045.2.1`) and parameters is an OID. */
   namedCurve?: string
   /** Zero-copy view of the complete DER-encoded SPKI bytes (usable directly with WebCrypto `importKey('spki', ...)`). */
-  raw: Uint8Array
+  raw: Uint8Array<T>
 }
 
 /**
@@ -286,27 +290,27 @@ export interface SpkiInput {
   algorithm: string | { algorithm: string; parameters?: Asn1NodeInput }
   /** Public key bytes to wrap in a BIT STRING (0 unused bits). */
   publicKey: Uint8Array
-  /** Optional named curve OID (used as parameters when `algorithm` is `ecPublicKey`). */
+  /** Optional named curve OID (required when `algorithm` is `ecPublicKey` without explicit parameters). */
   namedCurve?: string
 }
 
 /**
  * Decoded PKCS#8 `PrivateKeyInfo` / RFC 5958 `OneAsymmetricKey`.
  */
-export interface Pkcs8Info {
+export interface Pkcs8Info<T extends ArrayBufferLike = ArrayBuffer> {
   /** Version (`0` for v1 PKCS#8, `1` for v2 OneAsymmetricKey). */
   version: 0 | 1
   algorithm: AlgorithmIdentifier
   /** Zero-copy view of the inner private key OCTET STRING bytes. */
-  privateKey: Uint8Array
+  privateKey: Uint8Array<T>
   /** Named curve OID when `algorithm.algorithm` is `ecPublicKey` and parameters is an OID. */
   namedCurve?: string
   /** Optional `[0]` attributes nodes. */
   attributes?: Asn1Node[]
   /** Optional `[1]` public key bytes (only present when `version === 1`). */
-  publicKey?: Uint8Array
+  publicKey?: Uint8Array<T>
   /** Zero-copy view of the complete DER-encoded PKCS#8 bytes. */
-  raw: Uint8Array
+  raw: Uint8Array<T>
 }
 
 /**
@@ -319,7 +323,7 @@ export interface Pkcs8Input {
   algorithm: string | { algorithm: string; parameters?: Asn1NodeInput }
   /** Inner private key bytes to wrap in an OCTET STRING. */
   privateKey: Uint8Array
-  /** Optional named curve OID (used as parameters when `algorithm` is `ecPublicKey`). */
+  /** Optional named curve OID (required when `algorithm` is `ecPublicKey` without explicit parameters). */
   namedCurve?: string
   /** Optional `[0]` attributes nodes. */
   attributes?: readonly Asn1NodeInput[]
@@ -340,7 +344,7 @@ export interface RdnAttribute {
 /**
  * Parsed X.500 `DistinguishedName` (`SEQUENCE OF SET OF AttributeTypeAndValue`).
  */
-export interface DistinguishedName {
+export interface DistinguishedName<T extends ArrayBufferLike = ArrayBuffer> {
   /** Ordered RDNs (each RDN is a non-empty list of attributes). */
   rdns: RdnAttribute[][]
   /** Common Name (`CN`, OID `2.5.4.3`) if present. */
@@ -358,33 +362,33 @@ export interface DistinguishedName {
   /** RFC 4514-style formatted distinguished name string. */
   text: string
   /** Zero-copy view of the DER-encoded `Name`. */
-  raw: Uint8Array
+  raw: Uint8Array<T>
 }
 
 /**
  * Parsed X.509v3 extension.
  */
-export interface X509Extension {
+export interface X509Extension<T extends ArrayBufferLike = ArrayBuffer> {
   oid: string
   critical: boolean
   /** Zero-copy view of the `extnValue` OCTET STRING contents. */
-  value: Uint8Array
+  value: Uint8Array<T>
   /** Zero-copy view of the complete DER-encoded `Extension` SEQUENCE. */
-  raw: Uint8Array
+  raw: Uint8Array<T>
 }
 
 /**
  * Parsed Subject Alternative Name (`GeneralName`, RFC 5280 §4.2.1.6).
  */
-export type SubjectAltName =
+export type SubjectAltName<T extends ArrayBufferLike = ArrayBuffer> =
   | { type: 'dns'; value: string }
   | { type: 'email'; value: string }
   | { type: 'uri'; value: string }
-  | { type: 'ip'; value: string; bytes: Uint8Array }
+  | { type: 'ip'; value: string; bytes: Uint8Array<T> }
   | { type: 'rid'; value: string }
-  | { type: 'dirName'; value: DistinguishedName }
-  | { type: 'otherName'; oid: string; value: Uint8Array }
-  | { type: 'unknown'; tagNumber: number; value: Uint8Array }
+  | { type: 'dirName'; value: DistinguishedName<T> }
+  | { type: 'otherName'; oid: string; value: Uint8Array<T> }
+  | { type: 'unknown'; tagNumber: number; value: Uint8Array<T> }
 
 /**
  * Parsed X.509 `BasicConstraints` extension (OID `2.5.29.19`).
@@ -411,36 +415,36 @@ export type KeyUsageName =
 /**
  * Read-only parsed X.509 Certificate (RFC 5280).
  */
-export interface X509Certificate {
+export interface X509Certificate<T extends ArrayBufferLike = ArrayBuffer> {
   /** Certificate version (`1`, `2`, or `3`). */
   version: 1 | 2 | 3
   /** Zero-copy view of the DER INTEGER serial number content octets. */
-  serialNumber: Uint8Array
+  serialNumber: Uint8Array<T>
   /** Lowercase hex representation of the serial number. */
   serialNumberHex: string
   /** Outer `signatureAlgorithm` (validated to match `tbsCertificate.signature`). */
   signatureAlgorithm: AlgorithmIdentifier
-  issuer: DistinguishedName
+  issuer: DistinguishedName<T>
   validity: {
     notBefore: Date
     notAfter: Date
   }
-  subject: DistinguishedName
-  subjectPublicKeyInfo: SpkiInfo
-  issuerUniqueId?: Uint8Array
-  subjectUniqueId?: Uint8Array
-  extensions: X509Extension[]
-  subjectAltNames: SubjectAltName[]
+  subject: DistinguishedName<T>
+  subjectPublicKeyInfo: SpkiInfo<T>
+  issuerUniqueId?: Uint8Array<T>
+  subjectUniqueId?: Uint8Array<T>
+  extensions: X509Extension<T>[]
+  subjectAltNames: SubjectAltName<T>[]
   basicConstraints?: BasicConstraints
   keyUsage?: KeyUsageName[]
   extKeyUsage?: string[]
-  subjectKeyIdentifier?: Uint8Array
+  subjectKeyIdentifier?: Uint8Array<T>
   /** Zero-copy view of the `signatureValue` BIT STRING bytes (0 unused bits). */
-  signature: Uint8Array
+  signature: Uint8Array<T>
   /** Zero-copy view of the exact `TBSCertificate` DER TLV bytes for signature verification. */
-  tbsBytes: Uint8Array
+  tbsBytes: Uint8Array<T>
   /** Zero-copy view of the complete DER-encoded certificate. */
-  raw: Uint8Array
+  raw: Uint8Array<T>
 }
 
 /**
@@ -454,23 +458,24 @@ export interface CsrAttribute {
 /**
  * Read-only parsed PKCS#10 Certificate Signing Request (RFC 2986).
  */
-export interface X509Csr {
+export interface X509Csr<T extends ArrayBufferLike = ArrayBuffer> {
   /** CSR version (RFC 2986 requires `0`). */
   version: 0
-  subject: DistinguishedName
-  subjectPublicKeyInfo: SpkiInfo
+  subject: DistinguishedName<T>
+  subjectPublicKeyInfo: SpkiInfo<T>
   attributes: CsrAttribute[]
   /** Extensions extracted from PKCS#9 `extensionRequest` (`1.2.840.113549.1.9.14`), if present. */
-  extensions: X509Extension[]
-  subjectAltNames: SubjectAltName[]
+  extensions: X509Extension<T>[]
+  subjectAltNames: SubjectAltName<T>[]
   basicConstraints?: BasicConstraints
   keyUsage?: KeyUsageName[]
   extKeyUsage?: string[]
+  subjectKeyIdentifier?: Uint8Array<T>
   signatureAlgorithm: AlgorithmIdentifier
   /** Zero-copy view of the CSR `signature` BIT STRING bytes (0 unused bits). */
-  signature: Uint8Array
+  signature: Uint8Array<T>
   /** Zero-copy view of the exact `CertificationRequestInfo` DER TLV bytes for signature verification. */
-  tbsBytes: Uint8Array
+  tbsBytes: Uint8Array<T>
   /** Zero-copy view of the complete DER-encoded CSR. */
-  raw: Uint8Array
+  raw: Uint8Array<T>
 }

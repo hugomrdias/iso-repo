@@ -15,6 +15,7 @@ import {
   asn1Set,
   asn1UtcTime,
   asn1Utf8String,
+  berDecodeOptions,
   decode,
   encode,
 } from '../src/index.js'
@@ -368,10 +369,10 @@ describe('iso-asn1/pki — X.509 Certificate & PKCS#10 CSR parsing + WebCrypto v
       ]
     )
 
-    // End-to-end WebCrypto verification directly from parsed tbsBytes & SPKI!
+    // End-to-end WebCrypto verification directly from parsed tbsBytes & SPKI (zero BufferSource casts!)
     const verifyKey = await subtle.importKey(
       'spki',
-      /** @type {BufferSource} */ (cert.subjectPublicKeyInfo.raw),
+      cert.subjectPublicKeyInfo.raw,
       { name: 'ECDSA', namedCurve: 'P-256' },
       false,
       ['verify']
@@ -380,7 +381,7 @@ describe('iso-asn1/pki — X.509 Certificate & PKCS#10 CSR parsing + WebCrypto v
       { name: 'ECDSA', hash: 'SHA-256' },
       verifyKey,
       ecdsaDerToRaw(cert.signature, 32),
-      /** @type {BufferSource} */ (cert.tbsBytes)
+      cert.tbsBytes
     )
     assert.equal(verified, true)
   })
@@ -399,6 +400,7 @@ describe('iso-asn1/pki — X.509 Certificate & PKCS#10 CSR parsing + WebCrypto v
         asn1Context(2, new TextEncoder().encode('csr.example.com')),
       ])
     )
+    const csrSkiBytes = new Uint8Array(20).fill(0x55)
     const extReqAttr = asn1Sequence([
       asn1Oid(Oid.EXTENSION_REQUEST),
       asn1Set([
@@ -406,6 +408,10 @@ describe('iso-asn1/pki — X.509 Certificate & PKCS#10 CSR parsing + WebCrypto v
           asn1Sequence([
             asn1Oid(Oid.SUBJECT_ALT_NAME),
             asn1OctetString(sanVal),
+          ]),
+          asn1Sequence([
+            asn1Oid(Oid.SUBJECT_KEY_IDENTIFIER),
+            asn1OctetString(encode(asn1OctetString(csrSkiBytes))),
           ]),
         ]),
       ]),
@@ -445,16 +451,17 @@ describe('iso-asn1/pki — X.509 Certificate & PKCS#10 CSR parsing + WebCrypto v
     assert.equal(csr.subject.organization, 'Iso CSR Org')
     assert.equal(csr.subjectPublicKeyInfo.namedCurve, Oid.P256)
     assert.equal(csr.attributes.length, 1)
-    assert.equal(csr.extensions.length, 1)
+    assert.equal(csr.extensions.length, 2)
     assert.deepEqual(csr.subjectAltNames, [
       { type: 'dns', value: 'csr.example.com' },
     ])
+    assert.deepEqual(csr.subjectKeyIdentifier, csrSkiBytes)
     assert.deepEqual(csr.tbsBytes, criBytes)
 
-    // Verify CSR self-signature with WebCrypto
+    // Verify CSR self-signature with WebCrypto (zero BufferSource casts!)
     const verifyKey = await subtle.importKey(
       'spki',
-      /** @type {BufferSource} */ (csr.subjectPublicKeyInfo.raw),
+      csr.subjectPublicKeyInfo.raw,
       { name: 'ECDSA', namedCurve: 'P-256' },
       false,
       ['verify']
@@ -463,7 +470,7 @@ describe('iso-asn1/pki — X.509 Certificate & PKCS#10 CSR parsing + WebCrypto v
       { name: 'ECDSA', hash: 'SHA-256' },
       verifyKey,
       ecdsaDerToRaw(csr.signature, 32),
-      /** @type {BufferSource} */ (csr.tbsBytes)
+      csr.tbsBytes
     )
     assert.equal(verified, true)
   })
@@ -814,6 +821,77 @@ describe('iso-asn1/pki — X.509 Certificate & PKCS#10 CSR parsing + WebCrypto v
       (err) =>
         err instanceof Asn1Error && err.code === 'NON_CANONICAL_SET_ORDER'
     )
+
+    // 11. EC SPKI/PKCS#8 encoding without namedCurve or explicit parameters must throw
+    assert.throws(
+      () =>
+        encodeSpki({
+          algorithm: Oid.EC_PUBLIC_KEY,
+          publicKey: new Uint8Array(65),
+        }),
+      (err) => err instanceof Asn1Error && err.code === 'INVALID_SPKI'
+    )
+    assert.throws(
+      () =>
+        encodePkcs8({
+          algorithm: Oid.EC_PUBLIC_KEY,
+          privateKey: new Uint8Array(32),
+        }),
+      (err) => err instanceof Asn1Error && err.code === 'INVALID_PKCS8'
+    )
+
+    // 12. Non-string X.500 DN AttributeValue (e.g. x500UniqueIdentifier BIT STRING) falls back to RFC 4514 #hex
+    const dnWithBitString = asn1Sequence([
+      asn1Set([
+        asn1Sequence([asn1Oid(Oid.CN), asn1Utf8String('binary-dn.example')]),
+      ]),
+      asn1Set([
+        asn1Sequence([
+          asn1Oid('2.5.4.45'),
+          asn1BitString(new Uint8Array([0xab, 0xcd]), 0),
+        ]),
+      ]),
+    ])
+    const binDnCert = encode(
+      asn1Sequence([
+        asn1Sequence([
+          asn1Integer(1),
+          asn1Sequence([asn1Oid(Oid.ED25519)]),
+          dnWithBitString,
+          validity,
+          dnWithBitString,
+          spkiNode,
+        ]),
+        asn1Sequence([asn1Oid(Oid.ED25519)]),
+        asn1BitString(new Uint8Array(64), 0),
+      ])
+    )
+    const parsedBinDn = parseCertificate(binDnCert)
+    assert.equal(parsedBinDn.subject.commonName, 'binary-dn.example')
+    assert.equal(parsedBinDn.subject.rdns[1][0].value, '#030300abcd')
+    assert.equal(
+      parsedBinDn.subject.text,
+      'CN=binary-dn.example, 2.5.4.45=#030300abcd'
+    )
+
+    // 13. BER constructed OCTET STRING privateKey decodes cleanly under berDecodeOptions
+    const berConstructedPkcs8 = encode(
+      asn1Sequence([
+        asn1Integer(0),
+        asn1Sequence([asn1Oid(Oid.ED25519)]),
+        {
+          tagClass: 0,
+          constructed: true,
+          tagNumber: 4,
+          children: [
+            asn1OctetString(new Uint8Array([1, 2])),
+            asn1OctetString(new Uint8Array([3, 4])),
+          ],
+        },
+      ])
+    )
+    const berPkcs8 = decodePkcs8(berConstructedPkcs8, berDecodeOptions)
+    assert.deepEqual(berPkcs8.privateKey, new Uint8Array([1, 2, 3, 4]))
 
     // Suppress unused helper warning
     assert.equal(asn1Ia5String('a').value[0], 97)

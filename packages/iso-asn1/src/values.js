@@ -648,12 +648,65 @@ export function decodeBitString(input, options) {
 }
 
 /**
- * Decode an ASN.1 OCTET STRING node or content bytes (zero-copy view).
+ * Decode an ASN.1 OCTET STRING node or content bytes (zero-copy view for
+ * primitive DER encodings; concatenates nested chunks for BER constructed
+ * OCTET STRINGs when `{ strict: false }`).
  *
  * @param {Asn1Node | Uint8Array} input
+ * @param {ValueDecodeOptions} [options]
  * @returns {Uint8Array}
  */
-export function decodeOctetString(input) {
+export function decodeOctetString(input, options) {
+  if (
+    !(input instanceof Uint8Array) &&
+    input.tagClass === TagClass.UNIVERSAL &&
+    input.tagNumber === Tag.OCTET_STRING &&
+    input.constructed
+  ) {
+    if (options?.strict ?? true) {
+      throw new Asn1Error(
+        'CONSTRUCTED_STRING_IN_DER',
+        'Constructed OCTET STRING is not allowed in DER',
+        input.offset
+      )
+    }
+    /** @type {Uint8Array[]} */
+    const parts = []
+    let totalLen = 0
+    /** @type {Asn1Node[]} */
+    const stack = [input]
+    while (stack.length > 0) {
+      const cur = /** @type {Asn1Node} */ (stack.pop())
+      if (
+        cur.tagClass !== TagClass.UNIVERSAL ||
+        cur.tagNumber !== Tag.OCTET_STRING
+      ) {
+        throw new Asn1Error(
+          'UNEXPECTED_TAG',
+          'Expected OCTET STRING chunk inside constructed OCTET STRING',
+          cur.offset
+        )
+      }
+      if (cur.constructed) {
+        const ch = cur.children
+        if (ch !== undefined) {
+          for (let i = ch.length - 1; i >= 0; i--) {
+            stack.push(ch[i])
+          }
+        }
+      } else {
+        parts.push(cur.value)
+        totalLen += cur.value.length
+      }
+    }
+    const out = new Uint8Array(totalLen)
+    let pos = 0
+    for (let i = 0; i < parts.length; i++) {
+      out.set(parts[i], pos)
+      pos += parts[i].length
+    }
+    return out
+  }
   return unwrapUniversalPrimitive(input, Tag.OCTET_STRING).bytes
 }
 

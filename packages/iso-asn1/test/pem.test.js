@@ -134,6 +134,14 @@ describe('iso-asn1/pem (RFC 7468)', () => {
       (err) => err instanceof Asn1Error && err.code === 'INVALID_PEM'
     )
 
+    // Malformed BEGIN line (e.g. trailing space) in a bundle must throw instead of silently dropping a cert
+    const validPem = encodePem('CERTIFICATE', new Uint8Array([1, 2, 3]))
+    const malformedBundle = `${validPem}\n-----BEGIN CERTIFICATE----- \nAQID\n-----END CERTIFICATE-----\n`
+    assert.throws(
+      () => decodePemAll(malformedBundle),
+      (err) => err instanceof Asn1Error && err.code === 'INVALID_PEM'
+    )
+
     // Leading/trailing non-whitespace rejected by default in decodePem
     assert.throws(
       () => decodePem(`garbage\n${encodePem('TEST', new Uint8Array([1]))}`),

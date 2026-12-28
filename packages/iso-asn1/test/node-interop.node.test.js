@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { generateKeyPairSync, X509Certificate } from 'node:crypto'
 import { describe, it } from 'node:test'
+import { rootCertificates } from 'node:tls'
 import {
   asn1BitString,
   asn1Boolean,
@@ -191,5 +192,16 @@ describe('Node.js OpenSSL (node:crypto) interop', () => {
       isoCert.subjectAltNames.map((s) => `${s.type}:${s.value}`),
       ['dns:openssl-check.example', 'ip:10.0.0.1']
     )
+  })
+
+  it('parses every Mozilla/Node TLS root CA certificate without error', () => {
+    assert.ok(rootCertificates.length > 50)
+    for (const pem of rootCertificates) {
+      const { bytes } = decodePem(pem, { expectedLabel: 'CERTIFICATE' })
+      const cert = parseCertificate(bytes)
+      assert.ok(cert.subject.rdns.length > 0)
+      assert.ok(cert.tbsBytes.length > 0)
+      assert.ok(cert.subjectPublicKeyInfo.raw.length > 0)
+    }
   })
 })

@@ -139,7 +139,7 @@ function normalizePemInput(input, maxBytes) {
  * @param {string} str
  * @param {number} start
  * @param {number} end
- * @returns {Uint8Array}
+ * @returns {Uint8Array<ArrayBuffer>}
  */
 function decodeStrictBase64(str, start, end) {
   const maxOut = ((end - start) >>> 2) * 3 + 3
@@ -261,11 +261,17 @@ function findNextPemBlock(str, searchFrom, allowExplanatoryText) {
         : rawLineEnd
     const nextLine = lineEndIdx === -1 ? len : lineEndIdx + 1
 
-    if (
-      lineEnd - pos > BEGIN_PREFIX.length + BOUNDARY_SUFFIX.length &&
-      str.startsWith(BEGIN_PREFIX, pos) &&
-      str.startsWith(BOUNDARY_SUFFIX, lineEnd - BOUNDARY_SUFFIX.length)
-    ) {
+    if (str.startsWith(BEGIN_PREFIX, pos)) {
+      if (
+        lineEnd - pos <= BEGIN_PREFIX.length + BOUNDARY_SUFFIX.length ||
+        !str.startsWith(BOUNDARY_SUFFIX, lineEnd - BOUNDARY_SUFFIX.length)
+      ) {
+        throw new Asn1Error(
+          'INVALID_PEM',
+          'Malformed PEM BEGIN encapsulation boundary',
+          pos
+        )
+      }
       const label = str.slice(
         pos + BEGIN_PREFIX.length,
         lineEnd - BOUNDARY_SUFFIX.length
@@ -301,11 +307,17 @@ function findNextPemBlock(str, searchFrom, allowExplanatoryText) {
             : curRawEnd
         const afterEndLine = curNl === -1 ? len : curNl + 1
 
-        if (
-          curEnd - cur > END_PREFIX.length + BOUNDARY_SUFFIX.length &&
-          str.startsWith(END_PREFIX, cur) &&
-          str.startsWith(BOUNDARY_SUFFIX, curEnd - BOUNDARY_SUFFIX.length)
-        ) {
+        if (str.startsWith(END_PREFIX, cur)) {
+          if (
+            curEnd - cur <= END_PREFIX.length + BOUNDARY_SUFFIX.length ||
+            !str.startsWith(BOUNDARY_SUFFIX, curEnd - BOUNDARY_SUFFIX.length)
+          ) {
+            throw new Asn1Error(
+              'INVALID_PEM',
+              'Malformed PEM END encapsulation boundary',
+              cur
+            )
+          }
           const endLabel = str.slice(
             cur + END_PREFIX.length,
             curEnd - BOUNDARY_SUFFIX.length
@@ -329,6 +341,14 @@ function findNextPemBlock(str, searchFrom, allowExplanatoryText) {
       throw new Asn1Error(
         'INVALID_PEM',
         'Missing PEM END encapsulation boundary',
+        pos
+      )
+    }
+
+    if (str.startsWith(END_PREFIX, pos)) {
+      throw new Asn1Error(
+        'INVALID_PEM',
+        'Unexpected PEM END boundary without matching BEGIN',
         pos
       )
     }

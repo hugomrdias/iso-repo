@@ -253,9 +253,10 @@ function readPkiVersion(node, errorCode, maxVersion, label) {
 /**
  * Slice the complete raw TLV of `node` from `source` (zero copy).
  *
- * @param {Uint8Array} source
+ * @template {ArrayBufferLike} [T=ArrayBuffer]
+ * @param {Uint8Array<T>} source
  * @param {Asn1Node} node
- * @returns {Uint8Array}
+ * @returns {Uint8Array<T>}
  */
 function sliceNodeRaw(source, node) {
   return source.subarray(node.offset, node.offset + node.byteLength)
@@ -325,9 +326,10 @@ function parseAlgorithmIdentifier(node, errorCode) {
  *
  * @param {string | { algorithm: string, parameters?: Asn1NodeInput }} algInput
  * @param {string | undefined} namedCurve
+ * @param {import('./types.js').Asn1ErrorCode} errorCode
  * @returns {Asn1NodeInput}
  */
-function buildAlgorithmIdentifierNode(algInput, namedCurve) {
+function buildAlgorithmIdentifierNode(algInput, namedCurve, errorCode) {
   const algorithm = typeof algInput === 'string' ? algInput : algInput.algorithm
   const explicitParams =
     typeof algInput === 'string' ? undefined : algInput.parameters
@@ -340,7 +342,13 @@ function buildAlgorithmIdentifierNode(algInput, namedCurve) {
   } else if (algorithm === Oid.RSA_ENCRYPTION) {
     // RFC 3279 §2.3.1: rsaEncryption parameters MUST be NULL
     fields.push(asn1Null())
-  } else if (algorithm === Oid.EC_PUBLIC_KEY && namedCurve !== undefined) {
+  } else if (algorithm === Oid.EC_PUBLIC_KEY) {
+    if (namedCurve === undefined) {
+      throw new Asn1Error(
+        errorCode,
+        'EC key requires namedCurve OID or explicit AlgorithmIdentifier parameters'
+      )
+    }
     fields.push(asn1Oid(namedCurve))
   }
   // Ed25519 / Ed448 / X25519 / X448: RFC 8410 §3 requires parameters to be absent
@@ -370,10 +378,11 @@ function extractNamedCurve(alg) {
 /**
  * Decode an SPKI (`SubjectPublicKeyInfo`) node inside `source`.
  *
+ * @template {ArrayBufferLike} [T=ArrayBuffer]
  * @param {Asn1Node} node
- * @param {Uint8Array} source
+ * @param {Uint8Array<T>} source
  * @param {import('./types.js').Asn1ErrorCode} errorCode
- * @returns {SpkiInfo}
+ * @returns {SpkiInfo<T>}
  */
 function parseSpkiNode(node, source, errorCode) {
   const ch = expectSequence(node, errorCode, 'SubjectPublicKeyInfo')
@@ -394,10 +403,10 @@ function parseSpkiNode(node, source, errorCode) {
     )
   }
   const namedCurve = extractNamedCurve(algorithm)
-  /** @type {SpkiInfo} */
+  /** @type {SpkiInfo<T>} */
   const info = {
     algorithm,
-    publicKey: bitStr.bytes,
+    publicKey: /** @type {Uint8Array<T>} */ (bitStr.bytes),
     raw: sliceNodeRaw(source, node),
   }
   if (namedCurve !== undefined) {
@@ -409,9 +418,10 @@ function parseSpkiNode(node, source, errorCode) {
 /**
  * Decode a DER-encoded `SubjectPublicKeyInfo` (SPKI, RFC 5280 §4.1).
  *
- * @param {Uint8Array} der
+ * @template {ArrayBufferLike} [T=ArrayBuffer]
+ * @param {Uint8Array<T>} der
  * @param {DecodeOptions} [options]
- * @returns {SpkiInfo}
+ * @returns {SpkiInfo<T>}
  */
 export function decodeSpki(der, options) {
   const root = decode(der, options)
@@ -434,7 +444,8 @@ export function encodeSpki(input) {
   }
   const algNode = buildAlgorithmIdentifierNode(
     input.algorithm,
-    input.namedCurve
+    input.namedCurve,
+    'INVALID_SPKI'
   )
   return encode(asn1Sequence([algNode, asn1BitString(input.publicKey, 0)]))
 }
@@ -444,9 +455,10 @@ export function encodeSpki(input) {
  *
  * Privacy-safe: errors never interpolate private key bytes.
  *
- * @param {Uint8Array} der
+ * @template {ArrayBufferLike} [T=ArrayBuffer]
+ * @param {Uint8Array<T>} der
  * @param {DecodeOptions} [options]
- * @returns {Pkcs8Info}
+ * @returns {Pkcs8Info<T>}
  */
 export function decodePkcs8(der, options) {
   const strict = options?.strict ?? true
@@ -465,10 +477,12 @@ export function decodePkcs8(der, options) {
     readPkiVersion(ch[0], 'INVALID_PKCS8', 1, 'PrivateKeyInfo')
   )
   const algorithm = parseAlgorithmIdentifier(ch[1], 'INVALID_PKCS8')
-  const privateKey = decodeOctetString(ch[2])
+  const privateKey = /** @type {Uint8Array<T>} */ (
+    decodeOctetString(ch[2], { strict })
+  )
   const namedCurve = extractNamedCurve(algorithm)
 
-  /** @type {Pkcs8Info} */
+  /** @type {Pkcs8Info<T>} */
   const info = {
     version,
     algorithm,
@@ -527,7 +541,7 @@ export function decodePkcs8(der, options) {
         ch[idx].offset
       )
     }
-    info.publicKey = pubBits.bytes
+    info.publicKey = /** @type {Uint8Array<T>} */ (pubBits.bytes)
     idx++
   }
 
@@ -574,7 +588,11 @@ export function encodePkcs8(input) {
   /** @type {Asn1NodeInput[]} */
   const fields = [
     asn1Integer(version),
-    buildAlgorithmIdentifierNode(input.algorithm, input.namedCurve),
+    buildAlgorithmIdentifierNode(
+      input.algorithm,
+      input.namedCurve,
+      'INVALID_PKCS8'
+    ),
     asn1OctetString(input.privateKey),
   ]
 
@@ -911,12 +929,44 @@ function escapeDnValue(val) {
 }
 
 /**
- * Parse an X.500 `DistinguishedName` (`SEQUENCE OF SET OF AttributeTypeAndValue`).
+ * Check whether an `Asn1Node` is a universal primitive character string tag
+ * supported by `decodeString()`.
  *
  * @param {Asn1Node} node
- * @param {Uint8Array} source
+ * @returns {boolean}
+ */
+function isAsn1StringNode(node) {
+  if (node.tagClass !== TagClass.UNIVERSAL || node.constructed) {
+    return false
+  }
+  switch (node.tagNumber) {
+    case Tag.UTF8_STRING:
+    case Tag.PRINTABLE_STRING:
+    case Tag.IA5_STRING:
+    case Tag.VISIBLE_STRING:
+    case Tag.NUMERIC_STRING:
+    case Tag.T61_STRING:
+    case Tag.GENERAL_STRING:
+    case Tag.GRAPHIC_STRING:
+    case Tag.VIDEOTEX_STRING:
+    case Tag.BMP_STRING:
+    case Tag.UNIVERSAL_STRING: {
+      return true
+    }
+    default: {
+      return false
+    }
+  }
+}
+
+/**
+ * Parse an X.500 `DistinguishedName` (`SEQUENCE OF SET OF AttributeTypeAndValue`).
+ *
+ * @template {ArrayBufferLike} [T=ArrayBuffer]
+ * @param {Asn1Node} node
+ * @param {Uint8Array<T>} source
  * @param {import('./types.js').Asn1ErrorCode} errorCode
- * @returns {DistinguishedName}
+ * @returns {DistinguishedName<T>}
  */
 function parseDistinguishedName(node, source, errorCode) {
   const rdnNodes = expectSequence(node, errorCode, 'Name')
@@ -986,7 +1036,11 @@ function parseDistinguishedName(node, source, errorCode) {
       }
       const oid = decodeOid(oidNode.value)
       const valNode = atv[1]
-      const value = decodeString(valNode)
+      const isStr = isAsn1StringNode(valNode)
+      // RFC 4514 §2.4: non-string AttributeValues serialize as `#<hex of DER TLV>`
+      const value = isStr
+        ? decodeString(valNode)
+        : `#${toHex(sliceNodeRaw(source, valNode))}`
       const shortName = DN_SHORT_NAMES[oid]
 
       /** @type {RdnAttribute} */
@@ -995,7 +1049,9 @@ function parseDistinguishedName(node, source, errorCode) {
         attr.shortName = shortName
       }
       attrs.push(attr)
-      rdnText.push(`${shortName ?? oid}=${escapeDnValue(value)}`)
+      rdnText.push(
+        `${shortName ?? oid}=${isStr ? escapeDnValue(value) : value}`
+      )
 
       if (oid === Oid.CN && commonName === undefined) {
         commonName = value
@@ -1016,7 +1072,7 @@ function parseDistinguishedName(node, source, errorCode) {
     textParts.push(rdnText.join('+'))
   }
 
-  /** @type {DistinguishedName} */
+  /** @type {DistinguishedName<T>} */
   const dn = {
     rdns,
     text: textParts.join(', '),
@@ -1097,15 +1153,16 @@ function decodeAsciiBytes(bytes, offset, errorCode) {
 /**
  * Parse a `SubjectAltName` extension value (`SEQUENCE OF GeneralName`).
  *
- * @param {Uint8Array} extBytes
+ * @template {ArrayBufferLike} [T=ArrayBuffer]
+ * @param {Uint8Array<T>} extBytes
  * @param {DecodeOptions | undefined} decodeOptions
  * @param {import('./types.js').Asn1ErrorCode} errorCode
- * @returns {SubjectAltName[]}
+ * @returns {SubjectAltName<T>[]}
  */
 function parseSubjectAltName(extBytes, decodeOptions, errorCode) {
   const seq = decode(extBytes, decodeOptions)
   const items = expectSequence(seq, errorCode, 'SubjectAltName')
-  /** @type {SubjectAltName[]} */
+  /** @type {SubjectAltName<T>[]} */
   const sans = []
 
   for (let i = 0; i < items.length; i++) {
@@ -1132,7 +1189,11 @@ function parseSubjectAltName(extBytes, decodeOptions, errorCode) {
           )
         }
         const oid = decodeOid(item.children[0].value)
-        sans.push({ type: 'otherName', oid, value: item.children[1].value })
+        sans.push({
+          type: 'otherName',
+          oid,
+          value: /** @type {Uint8Array<T>} */ (item.children[1].value),
+        })
         break
       }
       case 1: {
@@ -1207,7 +1268,7 @@ function parseSubjectAltName(extBytes, decodeOptions, errorCode) {
         sans.push({
           type: 'ip',
           value: formatIpAddress(item.value, item.offset, errorCode),
-          bytes: item.value,
+          bytes: /** @type {Uint8Array<T>} */ (item.value),
         })
         break
       }
@@ -1229,7 +1290,7 @@ function parseSubjectAltName(extBytes, decodeOptions, errorCode) {
         sans.push({
           type: 'unknown',
           tagNumber: item.tagNumber,
-          value: item.value,
+          value: /** @type {Uint8Array<T>} */ (item.value),
         })
         break
       }
@@ -1369,8 +1430,9 @@ function parseExtKeyUsage(extBytes, decodeOptions, errorCode) {
 /**
  * Parse an X.509 `Extensions` SEQUENCE and populate structured convenience fields.
  *
+ * @template {ArrayBufferLike} [T=ArrayBuffer]
  * @param {Asn1Node} extsSeqNode
- * @param {Uint8Array} source
+ * @param {Uint8Array<T>} source
  * @param {DecodeOptions | undefined} decodeOptions
  * @param {import('./types.js').Asn1ErrorCode} errorCode
  */
@@ -1382,12 +1444,12 @@ function parseExtensionsSequence(
 ) {
   const strict = decodeOptions?.strict ?? true
   const extNodes = expectSequence(extsSeqNode, errorCode, 'Extensions')
-  /** @type {X509Extension[]} */
+  /** @type {X509Extension<T>[]} */
   const extensions = []
   /** @type {Set<string>} */
   const seenOids = new Set()
 
-  /** @type {SubjectAltName[]} */
+  /** @type {SubjectAltName<T>[]} */
   let subjectAltNames = []
   /** @type {BasicConstraints | undefined} */
   let basicConstraints
@@ -1395,7 +1457,7 @@ function parseExtensionsSequence(
   let keyUsage
   /** @type {string[] | undefined} */
   let extKeyUsage
-  /** @type {Uint8Array | undefined} */
+  /** @type {Uint8Array<T> | undefined} */
   let subjectKeyIdentifier
 
   for (let i = 0; i < extNodes.length; i++) {
@@ -1446,7 +1508,9 @@ function parseExtensionsSequence(
       valueNode = fields[1]
     }
 
-    const value = decodeOctetString(valueNode)
+    const value = /** @type {Uint8Array<T>} */ (
+      decodeOctetString(valueNode, { strict })
+    )
     extensions.push({
       oid,
       critical,
@@ -1463,7 +1527,9 @@ function parseExtensionsSequence(
     } else if (oid === Oid.EXT_KEY_USAGE) {
       extKeyUsage = parseExtKeyUsage(value, decodeOptions, errorCode)
     } else if (oid === Oid.SUBJECT_KEY_IDENTIFIER) {
-      subjectKeyIdentifier = decodeOctetString(decode(value, decodeOptions))
+      subjectKeyIdentifier = /** @type {Uint8Array<T>} */ (
+        decodeOctetString(decode(value, decodeOptions), { strict })
+      )
     }
   }
 
@@ -1483,9 +1549,10 @@ function parseExtensionsSequence(
  * Exposes zero-copy `tbsBytes`, `signature`, and `subjectPublicKeyInfo.raw`
  * directly usable with WebCrypto `crypto.subtle.importKey` and `crypto.subtle.verify`.
  *
- * @param {Uint8Array} der
+ * @template {ArrayBufferLike} [T=ArrayBuffer]
+ * @param {Uint8Array<T>} der
  * @param {DecodeOptions} [options]
- * @returns {X509Certificate}
+ * @returns {X509Certificate<T>}
  */
 export function parseCertificate(der, options) {
   const strict = options?.strict ?? true
@@ -1651,13 +1718,13 @@ export function parseCertificate(der, options) {
     'INVALID_CERTIFICATE'
   )
 
-  /** @type {Uint8Array | undefined} */
+  /** @type {Uint8Array<T> | undefined} */
   let issuerUniqueId
-  /** @type {Uint8Array | undefined} */
+  /** @type {Uint8Array<T> | undefined} */
   let subjectUniqueId
-  /** @type {X509Extension[]} */
+  /** @type {X509Extension<T>[]} */
   let extensions = []
-  /** @type {SubjectAltName[]} */
+  /** @type {SubjectAltName<T>[]} */
   let subjectAltNames = []
   /** @type {BasicConstraints | undefined} */
   let basicConstraints
@@ -1665,7 +1732,7 @@ export function parseCertificate(der, options) {
   let keyUsage
   /** @type {string[] | undefined} */
   let extKeyUsage
-  /** @type {Uint8Array | undefined} */
+  /** @type {Uint8Array<T> | undefined} */
   let subjectKeyIdentifier
 
   if (
@@ -1680,7 +1747,9 @@ export function parseCertificate(der, options) {
         tbsFields[idx].offset
       )
     }
-    issuerUniqueId = decodeBitString(tbsFields[idx].value, { strict }).bytes
+    issuerUniqueId = /** @type {Uint8Array<T>} */ (
+      decodeBitString(tbsFields[idx].value, { strict }).bytes
+    )
     idx++
   }
 
@@ -1696,7 +1765,9 @@ export function parseCertificate(der, options) {
         tbsFields[idx].offset
       )
     }
-    subjectUniqueId = decodeBitString(tbsFields[idx].value, { strict }).bytes
+    subjectUniqueId = /** @type {Uint8Array<T>} */ (
+      decodeBitString(tbsFields[idx].value, { strict }).bytes
+    )
     idx++
   }
 
@@ -1747,10 +1818,10 @@ export function parseCertificate(der, options) {
     )
   }
 
-  /** @type {X509Certificate} */
+  /** @type {X509Certificate<T>} */
   const cert = {
     version,
-    serialNumber,
+    serialNumber: /** @type {Uint8Array<T>} */ (serialNumber),
     serialNumberHex,
     signatureAlgorithm: outerSigAlg,
     issuer,
@@ -1759,7 +1830,7 @@ export function parseCertificate(der, options) {
     subjectPublicKeyInfo,
     extensions,
     subjectAltNames,
-    signature: sigBits.bytes,
+    signature: /** @type {Uint8Array<T>} */ (sigBits.bytes),
     tbsBytes: sliceNodeRaw(der, tbsNode),
     raw: der,
   }
@@ -1791,11 +1862,13 @@ export function parseCertificate(der, options) {
  * read-only structured object.
  *
  * Automatically extracts requested X.509 extensions (SANs, BasicConstraints,
- * KeyUsage, ExtKeyUsage) from PKCS#9 `extensionRequest` (`1.2.840.113549.1.9.14`).
+ * KeyUsage, ExtKeyUsage, SubjectKeyIdentifier) from PKCS#9 `extensionRequest`
+ * (`1.2.840.113549.1.9.14`).
  *
- * @param {Uint8Array} der
+ * @template {ArrayBufferLike} [T=ArrayBuffer]
+ * @param {Uint8Array<T>} der
  * @param {DecodeOptions} [options]
- * @returns {X509Csr}
+ * @returns {X509Csr<T>}
  */
 export function parseCsr(der, options) {
   const strict = options?.strict ?? true
@@ -1862,9 +1935,9 @@ export function parseCsr(der, options) {
 
   /** @type {CsrAttribute[]} */
   const attributes = []
-  /** @type {X509Extension[]} */
+  /** @type {X509Extension<T>[]} */
   let extensions = []
-  /** @type {SubjectAltName[]} */
+  /** @type {SubjectAltName<T>[]} */
   let subjectAltNames = []
   /** @type {BasicConstraints | undefined} */
   let basicConstraints
@@ -1872,6 +1945,8 @@ export function parseCsr(der, options) {
   let keyUsage
   /** @type {string[] | undefined} */
   let extKeyUsage
+  /** @type {Uint8Array<T> | undefined} */
+  let subjectKeyIdentifier
   let seenExtensionRequest = false
 
   for (let i = 0; i < attrsNode.children.length; i++) {
@@ -1944,10 +2019,11 @@ export function parseCsr(der, options) {
       basicConstraints = parsedExts.basicConstraints
       keyUsage = parsedExts.keyUsage
       extKeyUsage = parsedExts.extKeyUsage
+      subjectKeyIdentifier = parsedExts.subjectKeyIdentifier
     }
   }
 
-  /** @type {X509Csr} */
+  /** @type {X509Csr<T>} */
   const csr = {
     version: 0,
     subject,
@@ -1956,7 +2032,7 @@ export function parseCsr(der, options) {
     extensions,
     subjectAltNames,
     signatureAlgorithm,
-    signature: sigBits.bytes,
+    signature: /** @type {Uint8Array<T>} */ (sigBits.bytes),
     tbsBytes: sliceNodeRaw(der, criNode),
     raw: der,
   }
@@ -1969,6 +2045,9 @@ export function parseCsr(der, options) {
   }
   if (extKeyUsage !== undefined) {
     csr.extKeyUsage = extKeyUsage
+  }
+  if (subjectKeyIdentifier !== undefined) {
+    csr.subjectKeyIdentifier = subjectKeyIdentifier
   }
 
   return csr
