@@ -59,10 +59,11 @@ function stripPadding(string) {
  *
  * @param {string} string
  * @param {Int8Array} table
+ * @param {boolean} allowPadding
  * @returns {Uint8Array}
  */
-function decode4(string, table) {
-  const end = stripPadding(string)
+function decode4(string, table, allowPadding) {
+  const end = allowPadding ? stripPadding(string) : string.length
   const pairs = end >> 1
   const out = new Uint8Array(pairs)
   const evenEnd = pairs << 1
@@ -111,14 +112,15 @@ function encode4(data, encodeTable) {
 }
 
 /**
- * Decode 5-bit (base32 / base32hex) string using lookup table.
+ * Decode 5-bit (base32 / base32lower / base32hex) string using lookup table.
  *
  * @param {string} string
  * @param {Int8Array} table
+ * @param {boolean} allowPadding
  * @returns {Uint8Array}
  */
-function decode5(string, table) {
-  const end = stripPadding(string)
+function decode5(string, table, allowPadding) {
+  const end = allowPadding ? stripPadding(string) : string.length
   const out = new Uint8Array(((end * 5) / 8) | 0)
   const end8 = end & ~7
   let i = 0
@@ -247,10 +249,11 @@ function encode5(data, encodeTable, pad) {
  *
  * @param {string} string
  * @param {Int8Array} table
+ * @param {boolean} allowPadding
  * @returns {Uint8Array}
  */
-function decode6(string, table) {
-  const end = stripPadding(string)
+function decode6(string, table, allowPadding) {
+  const end = allowPadding ? stripPadding(string) : string.length
   const out = new Uint8Array(((end * 6) / 8) | 0)
   const end4 = end & ~3
   let i = 0
@@ -363,10 +366,11 @@ function encode6(data, encodeTable, pad) {
  * @param {string} string - Encoded string
  * @param {number} bitsPerChar - Bits per character
  * @param {Int8Array} table - Character lookup table
+ * @param {boolean} allowPadding - Whether to strip trailing '=' padding
  * @returns {Uint8Array} - Decoded data
  */
-function decodeGeneric(string, bitsPerChar, table) {
-  const end = stripPadding(string)
+function decodeGeneric(string, bitsPerChar, table, allowPadding) {
+  const end = allowPadding ? stripPadding(string) : string.length
   const out = new Uint8Array(((end * bitsPerChar) / 8) | 0)
 
   let bits = 0
@@ -456,11 +460,12 @@ export const HAS_NATIVE_BASE64_SUPPORT = 'fromBase64' in Uint8Array
  * @param {string} base - Base
  * @param {boolean} [padding] - Padding
  * @param {((str: string) => string)} [normalize] - Normalize
+ * @param {boolean} [allowPadding] - Whether decode strips trailing '=' padding (defaults to true)
  * @returns {Codec} - Codec
  */
 
 // biome-ignore lint/style/useDefaultParameterLast: needed
-export function rfc4648(base, padding = false, normalize) {
+export function rfc4648(base, padding = false, normalize, allowPadding = true) {
   const [bits, alphabet] = bases[base]
   const decodeTable = buildDecodeTable(alphabet)
   const encodeTable = buildEncodeTable(alphabet)
@@ -475,16 +480,16 @@ export function rfc4648(base, padding = false, normalize) {
       base === 'base16' && HAS_NATIVE_HEX_SUPPORT
         ? (data) => data.toHex().toUpperCase()
         : (data) => encode4(data, encodeTable)
-    decodeFn = (str) => decode4(str, decodeTable)
+    decodeFn = (str) => decode4(str, decodeTable, allowPadding)
   } else if (bits === 5) {
     encodeFn = (data, pad) => encode5(data, encodeTable, pad)
-    decodeFn = (str) => decode5(str, decodeTable)
+    decodeFn = (str) => decode5(str, decodeTable, allowPadding)
   } else if (bits === 6) {
     encodeFn = (data, pad) => encode6(data, encodeTable, pad)
-    decodeFn = (str) => decode6(str, decodeTable)
+    decodeFn = (str) => decode6(str, decodeTable, allowPadding)
   } else {
     encodeFn = (data, pad) => encodeGeneric(data, encodeTable, bits, pad)
-    decodeFn = (str) => decodeGeneric(str, bits, decodeTable)
+    decodeFn = (str) => decodeGeneric(str, bits, decodeTable, allowPadding)
   }
 
   return {

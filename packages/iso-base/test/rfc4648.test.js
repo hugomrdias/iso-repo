@@ -24,6 +24,15 @@ const VECTORS = [
   ['base32', 'fooba', 'MZXW6YTB'],
   ['base32', 'foobar', 'MZXW6YTBOI'],
 
+  ['base32lower', '', ''],
+  ['base32lower', 'yes mani !', 'pfsxgidnmfxgsibb'],
+  ['base32lower', 'f', 'my'],
+  ['base32lower', 'fo', 'mzxq'],
+  ['base32lower', 'foo', 'mzxw6'],
+  ['base32lower', 'foob', 'mzxw6yq'],
+  ['base32lower', 'fooba', 'mzxw6ytb'],
+  ['base32lower', 'foobar', 'mzxw6ytboi'],
+
   ['base32hex', '', ''],
   ['base32hex', 'yes mani !', 'f5in683dc5n6i811'],
   ['base32hex', 'f', 'co======'],
@@ -151,5 +160,13 @@ describe('others', () => {
     const fbBase64 = rfc4648('base64')
     assert.throws(() => fbBase64.decode('Zm9!'), SyntaxError)
     assert.throws(() => fbBase64.decode('A'), SyntaxError)
+  })
+
+  it('base32lower strictly rejects padding, uppercase, and non-canonical trailing bits', () => {
+    assert.throws(() => BASES.base32lower.decode('my======'), SyntaxError)
+    assert.throws(() => BASES.base32lower.decode('MY'), SyntaxError)
+    assert.throws(() => BASES.base32lower.decode('a'), SyntaxError)
+    // Non-zero trailing pad bit for 2 chars (10 bits -> 1 byte + 2 pad bits)
+    assert.throws(() => BASES.base32lower.decode('mz'), SyntaxError)
   })
 })
