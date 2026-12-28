@@ -1,0 +1,31 @@
+{
+  "name": "iso-hash-bench",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "bench": "node run.js",
+    "bench:murmur3": "node murmur3.js",
+    "bench:crc32": "node crc32.js",
+    "bench:xxhash": "node xxhash.js",
+    "bench:misc": "node misc.js"
+  },
+  "dependencies": {
+    "@multiformats/murmur3": "latest",
+    "@node-rs/crc32": "latest",
+    "@node-rs/xxhash": "latest",
+    "@sindresorhus/fnv1a": "latest",
+    "adler-32": "latest",
+    "crc": "latest",
+    "crc-32": "latest",
+    "imurmurhash": "latest",
+    "js-xxhash": "latest",
+    "murmurhash": "latest",
+    "murmurhash-js": "latest",
+    "murmurhash3js": "latest",
+    "siphash": "latest",
+    "tinybench": "^6.2.5",
+    "xxh3-ts": "latest",
+    "xxhash-wasm": "latest",
+    "xxhashjs": "latest"
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "emitDeclarationOnly": true,
+    "outDir": "dist",
+    "target": "es2024",
+    "lib": ["ES2024", "DOM", "DOM.Iterable"],
+    "types": ["node"]
+  },
+  "include": ["src", "test", "package.json"],
+  "exclude": ["node_modules", "dist", "out", "bench"],
+  "typedocOptions": {
+    "entryPointStrategy": "resolve",
+    "entryPoints": [
+      "src/index.js",
+      "src/murmur3.js",
+      "src/crc32.js",
+      "src/xxhash.js",
+      "src/adler32.js",
+      "src/fnv1a.js",
+      "src/siphash.js"
+    ],
+    "includeVersion": true,
+    "excludeExternals": true,
+    "internalModule": "<internal>"
+  }
+}

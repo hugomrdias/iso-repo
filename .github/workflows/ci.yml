@@ -25,6 +25,7 @@ jobs:
           - iso-conf
           - iso-did
           - iso-effect
+          - iso-hash
           - iso-kv
           - iso-ledger
           - iso-passkeys
