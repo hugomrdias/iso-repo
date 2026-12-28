@@ -1,0 +1,70 @@
+name: Release queue
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/release-queue.yml]
+  # Label notification only. The privileged job checks out main, never PR code.
+  pull_request_target: # arbitre ignore=dangerous-triggers
+    branches: [main]
+    types: [labeled]
+  # Use completion as a wake-up only. Never consume artifacts or code from the run.
+  workflow_run: # arbitre ignore=dangerous-triggers
+    workflows: [CI, Release]
+    types: [completed]
+    branches: [main, "release-please--branches--main--components--*"]
+  workflow_dispatch:
+
+concurrency:
+  group: release-queue-${{ github.event_name }}-${{ github.event.pull_request.number || github.event.workflow_run.name || github.ref }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  label:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/github-script@v9
+        with:
+          script: |
+            const labels = await github.paginate(github.rest.issues.listLabelsForRepo, context.repo)
+            if (!labels.some(label => label.name === 'release:ready')) {
+              await github.rest.issues.createLabel({
+                ...context.repo, name: 'release:ready', color: '16834A',
+                description: 'Queue this Release Please PR for automatic merge and npm publication'
+              })
+            }
+
+  advance:
+    concurrency:
+      group: release-queue-merge
+      cancel-in-progress: false
+    if: >-
+      github.event_name == 'workflow_run' ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'pull_request_target' &&
+       github.event.label.name == 'release:ready' &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       startsWith(github.event.pull_request.head.ref, 'release-please--branches--main--components--'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      # Only run trusted main code. Never check out a PR or load CI artifacts.
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - uses: actions/github-script@v9
+        with:
+          # Merging with the built-in token would suppress the Release push trigger.
+          github-token: ${{ secrets.GH_TOKEN }}
+          script: |
+            const { advance } = require('./.github/scripts/release-queue.mjs')
+            const { stdout } = await exec.getExecOutput('git', ['rev-parse', 'HEAD'])
+            await advance(github, context.repo, stdout.trim(), core.info)
