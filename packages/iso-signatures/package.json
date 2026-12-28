@@ -96,7 +96,6 @@
   "devDependencies": {
     "@types/node": "catalog:",
     "playwright-test": "catalog:",
-    "type-fest": "catalog:",
     "typescript": "catalog:",
     "viem": "catalog:"
   },

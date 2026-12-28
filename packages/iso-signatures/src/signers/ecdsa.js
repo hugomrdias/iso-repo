@@ -198,9 +198,10 @@ export class ECDSASigner extends DID {
       false,
       ['sign']
     )
+    const { d: _d, ...verificationJwk } = jwk
     const publicKeyJWK = await webcrypto.subtle.importKey(
       'jwk',
-      { ...jwk, d: undefined },
+      verificationJwk,
       params,
       true,
       ['verify']
