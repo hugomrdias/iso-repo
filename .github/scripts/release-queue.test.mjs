@@ -144,6 +144,17 @@ test('green CI still waits for the release head to include main', async () => {
   assert.deepEqual(q.changes, [['squash', 2, 'refreshed']])
 })
 
+test('waits for pending checks and merges on the next clean run', async () => {
+  const q = setup()
+  q.ip.mergeable_state = 'unstable'
+  await q.tick()
+  assert.deepEqual(q.changes, [])
+
+  q.ip.mergeable_state = 'clean'
+  await q.tick()
+  assert.deepEqual(q.changes, [['squash', 2, 'head-2']])
+})
+
 test('an unavailable ancestry check prevents merging', async () => {
   const q = setup()
   q.api.repos.compareCommitsWithBasehead = () => {

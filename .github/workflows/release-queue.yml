@@ -13,9 +13,19 @@ on:
     types: [completed]
     branches: [main, "release-please--branches--main--components--*"]
   workflow_dispatch:
+    inputs:
+      label_pr:
+        description: PR number for concurrency only. Leave blank for manual runs.
+        type: string
+        required: false
 
 concurrency:
-  group: release-queue-${{ github.event_name }}-${{ github.event.pull_request.number || github.event.workflow_run.name || github.ref }}
+  # Wait for the matching label check without replacing other PRs' dispatches.
+  group: >-
+    release-queue-${{
+      github.event.label.name == 'release:ready' && github.event.pull_request.number ||
+      inputs.label_pr || github.event.workflow_run.name || github.run_id
+    }}
   cancel-in-progress: false
 
 permissions: {}
@@ -39,17 +49,34 @@ jobs:
               })
             }
 
+  dispatch:
+    if: >-
+      github.event_name == 'pull_request_target' &&
+      github.event.label.name == 'release:ready' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.event.pull_request.head.ref, 'release-please--branches--main--components--')
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      actions: write
+    steps:
+      - uses: actions/github-script@v9
+        with:
+          script: |
+            await github.rest.actions.createWorkflowDispatch({
+              ...context.repo,
+              workflow_id: 'release-queue.yml',
+              ref: 'main',
+              inputs: { label_pr: String(context.payload.pull_request.number) }
+            })
+
   advance:
     concurrency:
       group: release-queue-merge
       cancel-in-progress: false
     if: >-
       github.event_name == 'workflow_run' ||
-      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
-      (github.event_name == 'pull_request_target' &&
-       github.event.label.name == 'release:ready' &&
-       github.event.pull_request.head.repo.full_name == github.repository &&
-       startsWith(github.event.pull_request.head.ref, 'release-please--branches--main--components--'))
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

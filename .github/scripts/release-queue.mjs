@@ -250,7 +250,9 @@ export async function advance(github, repo, main, log, npm) {
       !labeled(pr, ready) ||
       !labeled(pr, 'autorelease: pending')
     ) {
-      log(`PR is no longer ready: ${name}`)
+      log(
+        `PR is no longer ready: ${name} (mergeable_state=${pr.mergeable_state})`
+      )
       continue
     }
     const result = await get(pulls.merge, {
