@@ -153,10 +153,7 @@ export interface PublicKeyCredentialCreationOptionsJSON {
  * https://w3c.github.io/webappsec-credential-management/#mediation-requirements
  */
 export type CredentialMediationRequirement =
-  | 'optional'
-  | 'required'
-  | 'silent'
-  | 'conditional'
+  'optional' | 'required' | 'silent' | 'conditional'
 
 /**
  * Webauthn CredentialRequestOptions
@@ -287,8 +284,7 @@ export interface RegistrationResponseJSON {
 }
 
 export type PublicKeyCredentialJSON =
-  | RegistrationResponseJSON
-  | AuthenticationResponseJSON
+  RegistrationResponseJSON | AuthenticationResponseJSON
 
 /**
  * @see https://w3c.github.io/webauthn/#dictdef-collectedclientdata
