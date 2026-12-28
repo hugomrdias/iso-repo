@@ -150,4 +150,18 @@ describe('iso-cbor/scanner (incremental boundary scanner)', () => {
       'non-canonical'
     )
   })
+
+  it('scans tags with 64-bit tag numbers >= 2^53 without false max-bytes errors', () => {
+    const tag53 = encode(new Tag(2n ** 53n, 1))
+    assert.equal(scanCborEnd(tag53), tag53.length)
+
+    const tagMax = encode(new Tag(0xffff_ffff_ffff_ffffn, 'ok'))
+    assert.equal(scanCborEnd(tagMax), tagMax.length)
+
+    // Still enforces maxBytes for the tagged item's actual byte length
+    assertCborError(
+      () => scanCborEnd(tag53, { maxBytes: tag53.length - 1 }),
+      'max-bytes'
+    )
+  })
 })

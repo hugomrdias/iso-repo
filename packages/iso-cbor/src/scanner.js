@@ -258,7 +258,7 @@ export class CborScanner {
     // Major types 4, 5, 6: array, map, tag.
     if (major === 4 || major === 5 || major === 6) {
       const subItems = major === 6 ? 1 : major === 5 ? val * 2 : val
-      if (overflowUint32 || subItems > remainingBudget) {
+      if ((major !== 6 && overflowUint32) || subItems > remainingBudget) {
         throw new CborError(
           'max-bytes',
           'CBOR container size exceeds maximum byte budget'
