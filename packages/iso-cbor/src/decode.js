@@ -45,6 +45,7 @@ const FRAME_TAG = 4
  * @property {boolean} rejectInvalidUtf8
  * @property {boolean} allowIndefinite
  * @property {boolean} allowUndefined
+ * @property {boolean} allowSimpleValues
  * @property {boolean} allowNaN
  * @property {boolean} allowInfinity
  * @property {boolean} allowBigInt
@@ -67,6 +68,7 @@ const DEFAULT_CONFIG = {
   rejectInvalidUtf8: true,
   allowIndefinite: false,
   allowUndefined: false,
+  allowSimpleValues: true,
   allowNaN: true,
   allowInfinity: true,
   allowBigInt: true,
@@ -100,6 +102,7 @@ function resolveConfig(options) {
     rejectInvalidUtf8: options.rejectInvalidUtf8 ?? true,
     allowIndefinite: options.allowIndefinite ?? false,
     allowUndefined: options.allowUndefined ?? false,
+    allowSimpleValues: options.allowSimpleValues ?? true,
     allowNaN: options.allowNaN ?? true,
     allowInfinity: options.allowInfinity ?? true,
     allowBigInt: options.allowBigInt ?? true,
@@ -526,6 +529,12 @@ function readMajor7Slow(buf, len, info, cfg) {
     return undefined
   }
   if (info < 20) {
+    if (!cfg.allowSimpleValues) {
+      throw new CborError(
+        'invalid-simple',
+        `Unassigned CBOR simple value ${info} is not permitted by this profile`
+      )
+    }
     return new Simple(info)
   }
   if (info === 24) {
@@ -537,6 +546,12 @@ function readMajor7Slow(buf, len, info, cfg) {
       throw new CborError(
         'invalid-simple',
         `Non-well-formed 2-byte CBOR simple value: ${sv}`
+      )
+    }
+    if (!cfg.allowSimpleValues) {
+      throw new CborError(
+        'invalid-simple',
+        `Unassigned CBOR simple value ${sv} is not permitted by this profile`
       )
     }
     return new Simple(sv)
@@ -1042,7 +1057,9 @@ function decodeCore(input, options, exact) {
             }
             if (top > maxTopUsed) maxTopUsed = top
             sKind[top] = FRAME_ARRAY
-            sContainer[top] = arrLen === -1 ? [] : new Array(arrLen)
+            // Cap preallocation: nested arrays can each claim the full remaining input.
+            sContainer[top] =
+              arrLen === -1 || arrLen > 1024 ? [] : new Array(arrLen)
             sRem[top] = arrLen
             sIdx[top] = 0
             continue decodeLoop
@@ -1431,6 +1448,18 @@ function decodeCore(input, options, exact) {
               }
               sPrevStart[top] = kStart
               sPrevEnd[top] = kEnd
+              // Distinct CBOR encodings (e.g. int 1 and float 1.0) still collide in JS Map.
+              if (
+                rejectDup &&
+                (value === null ||
+                  (typeof value !== 'object' && typeof value !== 'function')) &&
+                map.has(value)
+              ) {
+                throw new CborError(
+                  'duplicate-key',
+                  'Duplicate key in CBOR map'
+                )
+              }
             } else if (rejectDup) {
               const isPrimitive =
                 value === null ||

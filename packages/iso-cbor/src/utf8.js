@@ -10,8 +10,11 @@
 import { CborError } from './errors.js'
 
 const textEncoder = new TextEncoder()
-const fatalDecoder = new TextDecoder('utf-8', { fatal: true })
-const lenientDecoder = new TextDecoder('utf-8', { fatal: false })
+const fatalDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+const lenientDecoder = new TextDecoder('utf-8', {
+  fatal: false,
+  ignoreBOM: true,
+})
 const fromCharCode = String.fromCharCode
 
 /**
@@ -585,5 +588,25 @@ export function sortObjectKeys(keys) {
     }
     return 0
   })
+  // Lone surrogates in distinct JS keys normalize to identical U+FFFD UTF-8 bytes.
+  for (let i = 1; i < len; i++) {
+    const prev = /** @type {Uint8Array} */ (encoded.get(keys[i - 1]))
+    const cur = /** @type {Uint8Array} */ (encoded.get(keys[i]))
+    if (prev.length === cur.length) {
+      let same = true
+      for (let j = 0; j < prev.length; j++) {
+        if (prev[j] !== cur[j]) {
+          same = false
+          break
+        }
+      }
+      if (same) {
+        throw new CborError(
+          'duplicate-key',
+          'Object contains keys with identical UTF-8 encodings'
+        )
+      }
+    }
+  }
   return false
 }

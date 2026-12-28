@@ -19,6 +19,10 @@ const floatView = new DataView(floatBuf)
 const MAX_UINT32 = 0x1_0000_0000
 const MAX_UINT64 = 0xffff_ffff_ffff_ffffn
 
+const HEX_TABLE = Array.from({ length: 256 }, (_, i) =>
+  i.toString(16).padStart(2, '0')
+)
+
 /**
  * Byte length of a CBOR initial byte + argument for a non-negative integer.
  *
@@ -331,23 +335,14 @@ export function encodeBigIntBytes(value) {
  * @returns {bigint}
  */
 export function decodeBigIntBytes(bytes) {
-  let acc = 0n
-  let i = 0
   const len = bytes.length
-  while (i + 4 <= len) {
-    const chunk =
-      ((bytes[i] << 24) |
-        (bytes[i + 1] << 16) |
-        (bytes[i + 2] << 8) |
-        bytes[i + 3]) >>>
-      0
-    acc = (acc << 32n) | BigInt(chunk)
-    i += 4
+  if (len === 0) return 0n
+  // Single hex parse is O(n); repeated BigInt shifts are O(n^2) on large inputs.
+  let hex = '0x'
+  for (let i = 0; i < len; i++) {
+    hex += HEX_TABLE[bytes[i]]
   }
-  while (i < len) {
-    acc = (acc << 8n) | BigInt(bytes[i++])
-  }
-  return acc
+  return BigInt(hex)
 }
 
 /**

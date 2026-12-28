@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import * as dagCbor from '../src/dag.js'
-import { CborError, encode as coreEncode, Tag } from '../src/index.js'
+import { CborError, encode as coreEncode, Simple, Tag } from '../src/index.js'
 
 /**
  * @param {string} hex
@@ -188,5 +188,13 @@ describe('iso-cbor/dag (IPLD DAG-CBOR 0x71)', () => {
     const encoded = dagCbor.encode({ a: 1 })
     const combined = new Uint8Array([...encoded, 0xde, 0xad])
     assert.deepEqual(dagCbor.decodeFirst(combined), [{ a: 1 }, encoded.length])
+  })
+
+  it('rejects non-DAG-CBOR Tag, Simple, and Map values on encode and unassigned Simple on decode', () => {
+    assertCborError(() => dagCbor.encode(new Tag(1, 5)), 'unsupported-type')
+    assertCborError(() => dagCbor.encode(new Simple(16)), 'unsupported-type')
+    assertCborError(() => dagCbor.encode(new Map([[1, 2]])), 'unsupported-type')
+    assertCborError(() => dagCbor.decode(fromHex('f0')), 'invalid-simple')
+    assertCborError(() => dagCbor.decode(fromHex('f820')), 'invalid-simple')
   })
 })

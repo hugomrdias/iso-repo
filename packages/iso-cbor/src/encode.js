@@ -14,7 +14,13 @@ import {
   numberToFloat32,
   writeHead,
 } from './primitives.js'
-import { sortObjectKeys, utf8Length, writeUtf8 } from './utf8.js'
+import {
+  encodeUtf8,
+  isAscii,
+  sortObjectKeys,
+  utf8Length,
+  writeUtf8,
+} from './utf8.js'
 import { Simple, Tag } from './values.js'
 
 /**
@@ -38,6 +44,9 @@ const MIN_NEGINT64 = -0x1_0000_0000_0000_0000n // -2^64
  * @property {boolean} rejectFloats
  * @property {boolean} allowBigInt
  * @property {boolean} allowBignumTags
+ * @property {boolean} allowMaps
+ * @property {boolean} allowTags
+ * @property {boolean} allowSimpleValues
  * @property {number} maxDepth
  * @property {TagEncoder | undefined} encodeTag
  */
@@ -53,6 +62,9 @@ const DEFAULT_CONFIG = {
   rejectFloats: false,
   allowBigInt: true,
   allowBignumTags: true,
+  allowMaps: true,
+  allowTags: true,
+  allowSimpleValues: true,
   maxDepth: 128,
   encodeTag: undefined,
 }
@@ -79,6 +91,9 @@ function resolveConfig(options) {
     rejectFloats: options.rejectFloats ?? false,
     allowBigInt: options.allowBigInt ?? true,
     allowBignumTags: options.allowBignumTags ?? true,
+    allowMaps: options.allowMaps ?? true,
+    allowTags: options.allowTags ?? true,
+    allowSimpleValues: options.allowSimpleValues ?? true,
     maxDepth: options.maxDepth ?? 128,
     encodeTag: options.encodeTag,
   }
@@ -616,6 +631,30 @@ function writeValue(state, val, depth) {
         const keys = Object.keys(obj)
         const len = keys.length
         const asciiKeys = cfg.sortKeys !== false && sortObjectKeys(keys)
+        if (cfg.sortKeys === false && len > 1) {
+          /** @type {Set<string> | null} */
+          let seenNonAscii = null
+          for (let i = 0; i < len; i++) {
+            const k = keys[i]
+            if (!isAscii(k)) {
+              const utf8Bytes = encodeUtf8(k)
+              let sig = ''
+              for (let j = 0; j < utf8Bytes.length; j++) {
+                sig += String.fromCharCode(utf8Bytes[j])
+              }
+              if (seenNonAscii === null) {
+                seenNonAscii = new Set([sig])
+              } else if (seenNonAscii.has(sig)) {
+                throw new CborError(
+                  'duplicate-key',
+                  'Object contains keys with identical UTF-8 encodings'
+                )
+              } else {
+                seenNonAscii.add(sig)
+              }
+            }
+          }
+        }
         putHeadNum(state, 5, len)
         const nextDepth = depth + 1
         if (asciiKeys) {
@@ -634,6 +673,12 @@ function writeValue(state, val, depth) {
         return
       }
       if (val instanceof Map) {
+        if (!cfg.allowMaps) {
+          throw new CborError(
+            'unsupported-type',
+            'Map instances are not permitted by this CBOR profile'
+          )
+        }
         if (depth + 1 > cfg.maxDepth) {
           throw new CborError(
             'max-depth',
@@ -644,6 +689,12 @@ function writeValue(state, val, depth) {
         return
       }
       if (val instanceof Tag) {
+        if (!cfg.allowTags) {
+          throw new CborError(
+            'unsupported-type',
+            'Raw Tag instances are not permitted by this CBOR profile'
+          )
+        }
         if (depth + 1 > cfg.maxDepth) {
           throw new CborError(
             'max-depth',
@@ -656,6 +707,12 @@ function writeValue(state, val, depth) {
         return
       }
       if (val instanceof Simple) {
+        if (!cfg.allowSimpleValues) {
+          throw new CborError(
+            'unsupported-type',
+            'Simple values are not permitted by this CBOR profile'
+          )
+        }
         if (val.value < 24) {
           ensure(state, 1)
           state.buf[state.pos++] = 0xe0 | val.value

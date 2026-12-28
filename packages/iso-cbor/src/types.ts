@@ -121,6 +121,24 @@ export interface EncodeOptions {
    */
   allowBignumTags?: boolean
   /**
+   * Allow encoding JS `Map` instances.
+   *
+   * @default true
+   */
+  allowMaps?: boolean
+  /**
+   * Allow encoding raw `Tag` wrapper instances (does not affect `encodeTag` hooks).
+   *
+   * @default true
+   */
+  allowTags?: boolean
+  /**
+   * Allow encoding unassigned CBOR `Simple` values (`0..19`, `32..255`).
+   *
+   * @default true
+   */
+  allowSimpleValues?: boolean
+  /**
    * Maximum nesting depth allowed when encoding.
    *
    * @default 128
@@ -202,6 +220,12 @@ export interface DecodeOptions {
    * @default false
    */
   allowUndefined?: boolean
+  /**
+   * Allow unassigned CBOR simple values (`0..19`, `32..255`) to decode to `Simple`.
+   *
+   * @default true
+   */
+  allowSimpleValues?: boolean
   /**
    * Allow `NaN` floats.
    *

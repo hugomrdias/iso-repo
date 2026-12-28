@@ -107,6 +107,9 @@ function makeDagEncodeOptions(options) {
     allowUndefined: false,
     allowBigInt: true,
     allowBignumTags: false,
+    allowMaps: false,
+    allowTags: false,
+    allowSimpleValues: false,
     maxDepth: options?.maxDepth ?? 128,
     encodeTag: (val) => {
       const cidBytes = extractCid(val)
@@ -148,6 +151,7 @@ function makeDagDecodeOptions(options) {
     rejectInvalidUtf8: true,
     allowIndefinite: false,
     allowUndefined: false,
+    allowSimpleValues: false,
     allowNaN: false,
     allowInfinity: false,
     allowBigInt: options?.allowBigInt ?? true,

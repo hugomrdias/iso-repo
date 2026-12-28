@@ -393,4 +393,64 @@ describe('CBOR strictness, determinism, and security', () => {
       after: 3.75,
     })
   })
+
+  it('caps nested array preallocation to prevent OOM on hostile 9a heads', () => {
+    // 128 nested canonical uint32 array heads each claiming 70,000 elements
+    const depth = 128
+    const payload = new Uint8Array(depth * 5 + 80_000)
+    const view = new DataView(payload.buffer)
+    for (let i = 0; i < depth; i++) {
+      payload[i * 5] = 0x9a
+      view.setUint32(i * 5 + 1, 70_000, false)
+    }
+    // Truncated before 70,000 * 128 elements; fails cleanly without multi-GB prealloc
+    assertCborError(() => decode(payload), 'truncated')
+
+    // Legitimate array larger than the 1024 preallocation cap still decodes fully
+    const largeArr = Array.from({ length: 2000 }, (_, i) => i)
+    assert.deepEqual(decode(encode(largeArr)), largeArr)
+  })
+
+  it('decodes large Tag 2/3 bignums in linear time (no quadratic shift DoS)', () => {
+    const bigBytes = new Uint8Array(65_536).fill(0xab)
+    const encoded = new Uint8Array(1 + 5 + bigBytes.length)
+    encoded[0] = 0xc2 // Tag 2
+    encoded[1] = 0x5a // bstr uint32 length
+    new DataView(encoded.buffer).setUint32(2, bigBytes.length, false)
+    encoded.set(bigBytes, 6)
+
+    const t0 = performance.now()
+    const val = decode(encoded)
+    const elapsed = performance.now() - t0
+    assert.equal(typeof val, 'bigint')
+    assert.ok(elapsed < 1000, `64 KB bignum took too long: ${elapsed}ms`)
+  })
+
+  it('preserves leading U+FEFF BOM in decoded text strings', () => {
+    const withBom = '\ufeffabc'
+    assert.equal(decode(encode(withBom)), withBom)
+    const obj = { '\ufeffabc': 1, abc: 2 }
+    assert.deepEqual(decode(encode(obj), cdeDecodeOptions), obj)
+  })
+
+  it('rejects lone-surrogate object keys that collapse to duplicate UTF-8 CBOR keys', () => {
+    const dupSurrogates = { '\ud800': 1, '\ud801': 2 }
+    assertCborError(() => encode(dupSurrogates), 'duplicate-key')
+    assertCborError(
+      () => encode(dupSurrogates, { sortKeys: false }),
+      'duplicate-key'
+    )
+  })
+
+  it('rejects colliding integer and float keys in Map even under checkCanonicalOrder', () => {
+    // { 1: 10, 1.0: 11 } -> 0x01 < 0xf93c00 in CBOR bytes, but both become key `1` in JS Map
+    assertCborError(
+      () =>
+        decode(fromHex('a2010af93c000b'), {
+          ...cdeDecodeOptions,
+          useMaps: true,
+        }),
+      'duplicate-key'
+    )
+  })
 })
