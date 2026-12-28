@@ -4,7 +4,7 @@
   "packages": {
     "packages/iso-base": {},
     "packages/iso-cbor": {},
-    "packages/iso-yaml": {},
+    "packages/iso-yaml-codec": {},
     "packages/iso-did": {},
     "packages/iso-signatures": {},
     "packages/iso-passkeys": {},

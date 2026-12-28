@@ -32,7 +32,7 @@ jobs:
           - iso-ucan
           - iso-web
           - iso-websocket
-          - iso-yaml
+          - iso-yaml-codec
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/setup@v3

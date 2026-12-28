@@ -6,7 +6,7 @@
 
 - [iso-base](https://github.com/hugomrdias/iso-repo/tree/main/packages/iso-base) - Isomorphic utilities for webcrypto, rfc4648 encoding, leb128 encoding, utf8 encoding and buffer sources.
 - [iso-cbor](https://github.com/hugomrdias/iso-repo/tree/main/packages/iso-cbor) - Fast, strict, zero-dependency isomorphic CBOR (RFC 8949), CDE, COSE, DAG-CBOR, and streaming boundary scanner.
-- [iso-yaml](https://github.com/hugomrdias/iso-repo/tree/main/packages/iso-yaml) - Fast, strict, zero-dependency isomorphic YAML 1.2.2 codec and streaming multi-document scanner.
+- [iso-yaml-codec](https://github.com/hugomrdias/iso-repo/tree/main/packages/iso-yaml-codec) - Fast, strict, zero-dependency isomorphic YAML 1.2.2 codec and streaming multi-document scanner.
 - [iso-did](https://github.com/hugomrdias/iso-repo/tree/main/packages/iso-did) - Isomorphic did core, did key and did web tooling.
 - [iso-conf](https://github.com/hugomrdias/iso-repo/tree/main/packages/iso-conf) - Simple config handling with Standard Schema validation and extended JSON serialization
 - [iso-effect](https://github.com/hugomrdias/iso-repo/tree/main/packages/iso-effect) - Isomorphic effect runner with deduplication, rate limiting and persistent caching.
