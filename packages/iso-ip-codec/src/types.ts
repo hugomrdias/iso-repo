@@ -117,6 +117,7 @@ export type Ipv6Range =
   | 'ietf-protocol'
   | '6to4'
   | 'as112'
+  | 'amt'
   | 'cloud-metadata'
   | 'unique-local'
   | 'link-local'
@@ -217,6 +218,27 @@ export interface Ipv6Cidr {
  * Discriminated union of parsed IPv4 and IPv6 CIDR blocks.
  */
 export type Cidr = Ipv4Cidr | Ipv6Cidr
+
+/**
+ * Options for {@link IpTrie} and `createIpMatcher`.
+ */
+export interface IpTrieOptions {
+  /**
+   * Unwrap IPv4-mapped IPv6 addresses (`::ffff:0:0/96`) against IPv4 trie
+   * entries in addition to explicit IPv6 entries.
+   *
+   * When both an IPv6 entry (prefix `p6`) and an IPv4 entry (prefix `p4`,
+   * equivalent to IPv6 prefix `96 + p4`) match, the more specific prefix wins
+   * and explicit IPv6 entries win exact ties (`p6 >= 96 + p4`).
+   *
+   * Enabled by default so IPv4 denylists and allowlists cannot be bypassed via
+   * `::ffff:a.b.c.d` or `::ffff:xxxx:yyyy` notation. Set to `false` for strict
+   * literal version-isolated lookups.
+   *
+   * @default true
+   */
+  unwrapIpv4Mapped?: boolean
+}
 
 /**
  * Detailed longest-prefix match returned by `IpTrie.lookup`.

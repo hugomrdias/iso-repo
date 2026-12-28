@@ -121,6 +121,24 @@ export function classifyIpv4Uint32Range(v4) {
 }
 
 /**
+ * Return `true` if `v4` is an IANA globally-reachable IPv4 special-purpose
+ * address (`192.0.0.9/32`, `192.0.0.10/32`, `192.31.196.0/24`,
+ * `192.52.193.0/24`, `192.175.48.0/24`).
+ *
+ * @param {number} v4
+ * @param {Ipv4Range} range
+ * @returns {boolean}
+ */
+function isGloballyReachableSpecialIpv4(v4, range) {
+  return (
+    range === 'as112' ||
+    range === 'amt' ||
+    v4 === 0xc0000009 ||
+    v4 === 0xc000000a
+  )
+}
+
+/**
  * Build an {@link IpClassification} from a uint32 IPv4 value.
  *
  * @param {number} v4
@@ -129,7 +147,7 @@ export function classifyIpv4Uint32Range(v4) {
 function buildIpv4Classification(v4) {
   const range = classifyIpv4Uint32Range(v4)
   const isSpecialUse = range !== 'unicast'
-  const isPublic = !isSpecialUse || range === 'as112' || range === 'amt'
+  const isPublic = !isSpecialUse || isGloballyReachableSpecialIpv4(v4, range)
   return {
     version: 4,
     range,
@@ -273,9 +291,30 @@ function classifyIpv6Words(w0, w1, w2, w3) {
         isSpecialUse: true,
       }
     }
-    // 2001:10::/28 (ORCHID, RFC 4843) & 2001:20::/28 (ORCHIDv2, RFC 7343)
+    // 2001:3::/32 - AMT (RFC 7450, globally reachable)
+    if (w0 === 0x20010003) {
+      return {
+        version: 6,
+        range: 'amt',
+        isPublic: true,
+        isPrivate: false,
+        isSpecialUse: true,
+      }
+    }
+    // 2001:4:112::/48 - AS112-v6 (RFC 7535, globally reachable)
+    if (w0 === 0x20010004 && w1 >>> 16 === 0x0112) {
+      return {
+        version: 6,
+        range: 'as112',
+        isPublic: true,
+        isPrivate: false,
+        isSpecialUse: true,
+      }
+    }
+    // 2001:10::/28 (deprecated ORCHID, not globally reachable)
+    // 2001:20::/28 (ORCHIDv2, RFC 7343, globally reachable)
     const top28 = (w0 & 0xfffffff0) >>> 0
-    if (top28 === 0x20010010 || top28 === 0x20010020) {
+    if (top28 === 0x20010010) {
       return {
         version: 6,
         range: 'orchid',
@@ -284,12 +323,35 @@ function classifyIpv6Words(w0, w1, w2, w3) {
         isSpecialUse: true,
       }
     }
-    // 2001::/23 - IETF Protocol Assignments (RFC 2928 / RFC 6890)
-    if ((w0 & 0xfffffe00) >>> 0 === 0x20010000) {
+    if (top28 === 0x20010020) {
+      return {
+        version: 6,
+        range: 'orchid',
+        isPublic: true,
+        isPrivate: false,
+        isSpecialUse: true,
+      }
+    }
+    // 2001:30::/28 - Drone Remote ID Protocol Entity Tags (RFC 9374, globally reachable)
+    if (top28 === 0x20010030) {
       return {
         version: 6,
         range: 'ietf-protocol',
-        isPublic: false,
+        isPublic: true,
+        isPrivate: false,
+        isSpecialUse: true,
+      }
+    }
+    // 2001::/23 - IETF Protocol Assignments (RFC 2928 / RFC 6890)
+    // Exceptions: 2001:1::1/128 (PCP Anycast), 2001:1::2/128 (TURN Anycast),
+    // 2001:1::3/128 (DNS-SD Anycast) are globally reachable per IANA.
+    if ((w0 & 0xfffffe00) >>> 0 === 0x20010000) {
+      const isGlobalAnycast =
+        w0 === 0x20010001 && w1 === 0 && w2 === 0 && w3 >= 1 && w3 <= 3
+      return {
+        version: 6,
+        range: 'ietf-protocol',
+        isPublic: isGlobalAnycast,
         isPrivate: false,
         isSpecialUse: true,
       }
@@ -537,17 +599,18 @@ const FLAG_SPECIAL = 2
 const FLAG_PRIVATE = 4
 
 /**
- * Convert an IPv4 range into classification bitflags (`FLAG_PUBLIC`,
+ * Convert an IPv4 value + range into classification bitflags (`FLAG_PUBLIC`,
  * `FLAG_SPECIAL`, `FLAG_PRIVATE`).
  *
+ * @param {number} v4
  * @param {Ipv4Range} range
  * @returns {number}
  */
-function ipv4RangeToFlags(range) {
+function ipv4RangeToFlags(v4, range) {
   if (range === 'unicast') {
     return FLAG_PUBLIC
   }
-  if (range === 'as112' || range === 'amt') {
+  if (isGloballyReachableSpecialIpv4(v4, range)) {
     return FLAG_PUBLIC | FLAG_SPECIAL
   }
   return range === 'private' ? FLAG_SPECIAL | FLAG_PRIVATE : FLAG_SPECIAL
@@ -597,14 +660,23 @@ function classifyIpv6Flags(w0, w1, w2, w3) {
     if (w0 === 0x20010002 && w1 >>> 16 === 0) {
       return FLAG_SPECIAL
     }
+    if (w0 === 0x20010003 || (w0 === 0x20010004 && w1 >>> 16 === 0x0112)) {
+      return FLAG_PUBLIC | FLAG_SPECIAL
+    }
     const top28 = (w0 & 0xfffffff0) >>> 0
-    if (
-      top28 === 0x20010010 ||
-      top28 === 0x20010020 ||
-      (w0 & 0xfffffe00) >>> 0 === 0x20010000 ||
-      w0 === 0x20010db8 ||
-      (w0 & 0xfffff000) >>> 0 === 0x3fff0000
-    ) {
+    if (top28 === 0x20010020 || top28 === 0x20010030) {
+      return FLAG_PUBLIC | FLAG_SPECIAL
+    }
+    if (top28 === 0x20010010) {
+      return FLAG_SPECIAL
+    }
+    if ((w0 & 0xfffffe00) >>> 0 === 0x20010000) {
+      if (w0 === 0x20010001 && w1 === 0 && w2 === 0 && w3 >= 1 && w3 <= 3) {
+        return FLAG_PUBLIC | FLAG_SPECIAL
+      }
+      return FLAG_SPECIAL
+    }
+    if (w0 === 0x20010db8 || (w0 & 0xfffff000) >>> 0 === 0x3fff0000) {
       return FLAG_SPECIAL
     }
     if (w0 >>> 16 === 0x2002) {
@@ -659,12 +731,12 @@ function tryClassifyFlags(ip, options) {
     if (v4 === -1) {
       return 0
     }
-    return ipv4RangeToFlags(classifyIpv4Uint32Range(v4))
+    return ipv4RangeToFlags(v4, classifyIpv4Uint32Range(v4))
   }
   if (ip instanceof Uint8Array) {
     if (ip.length === 4) {
       const v4 = ((ip[0] << 24) | (ip[1] << 16) | (ip[2] << 8) | ip[3]) >>> 0
-      return ipv4RangeToFlags(classifyIpv4Uint32Range(v4))
+      return ipv4RangeToFlags(v4, classifyIpv4Uint32Range(v4))
     }
     if (ip.length === 16) {
       const w0 = ((ip[0] << 24) | (ip[1] << 16) | (ip[2] << 8) | ip[3]) >>> 0

@@ -146,6 +146,90 @@ describe('IpTrie & createIpMatcher', () => {
     assert.throws(() => isBlocked('fe80::1%eth0'), IpError)
   })
 
+  it('matches IPv4-mapped IPv6 addresses against IPv4 entries by default (prevents denylist bypass)', () => {
+    const isDenied = createIpMatcher([
+      '127.0.0.0/8',
+      '169.254.169.254',
+      'fc00::/7',
+    ])
+
+    // Dotted-quad, hex, and 16-byte wire forms all match IPv4 entries
+    assert.equal(isDenied('::ffff:127.0.0.1'), true)
+    assert.equal(isDenied('::ffff:7f00:1'), true)
+    assert.equal(isDenied(encodeIpv6('::ffff:127.0.0.1')), true)
+    assert.equal(isDenied('::ffff:169.254.169.254'), true)
+    assert.equal(isDenied('::ffff:a9fe:a9fe'), true)
+    assert.equal(isDenied(encodeIpv6('::ffff:169.254.169.254')), true)
+    assert.equal(isDenied('::ffff:8.8.8.8'), false)
+    assert.equal(isDenied(encodeIpv6('::ffff:8.8.8.8')), false)
+
+    // Precedence between explicit IPv6 entries and unwrapped IPv4 entries:
+    // p6 vs (96 + p4), with explicit IPv6 winning exact ties.
+    /** @type {IpTrie<string>} */
+    const trie = new IpTrie([
+      ['::/0', 'default-v6'],
+      ['::ffff:0:0/96', 'mapped-v6'],
+      ['127.0.0.0/8', 'loopback-v4'],
+      ['0.0.0.0/0', 'default-v4'],
+      ['::ffff:127.0.0.1/128', 'explicit-v6-host'],
+    ])
+    // Explicit ::ffff:127.0.0.1/128 (p6=128) beats 127.0.0.0/8 (96+8=104)
+    assert.equal(trie.match('::ffff:127.0.0.1'), 'explicit-v6-host')
+    assert.deepEqual(trie.lookup('::ffff:127.0.0.1'), {
+      value: 'explicit-v6-host',
+      prefix: 128,
+    })
+    // 127.0.0.0/8 (96+8=104) beats ::ffff:0:0/96 (p6=96) and ::/0 (p6=0)
+    assert.equal(trie.match('::ffff:127.0.0.2'), 'loopback-v4')
+    assert.equal(trie.match('::ffff:7f00:2'), 'loopback-v4')
+    assert.equal(trie.match(encodeIpv6('::ffff:127.0.0.2')), 'loopback-v4')
+    assert.deepEqual(trie.lookup('::ffff:127.0.0.2'), {
+      value: 'loopback-v4',
+      prefix: 8,
+    })
+    // Tie at 96: ::ffff:0:0/96 (p6=96) beats 0.0.0.0/0 (96+0=96)
+    assert.equal(trie.match('::ffff:8.8.8.8'), 'mapped-v6')
+
+    // Opt-out via unwrapIpv4Mapped: false keeps strict version isolation
+    const literalMatcher = createIpMatcher(['127.0.0.0/8'], {
+      unwrapIpv4Mapped: false,
+    })
+    assert.equal(literalMatcher('127.0.0.1'), true)
+    assert.equal(literalMatcher('::ffff:127.0.0.1'), false)
+    assert.equal(literalMatcher(encodeIpv6('::ffff:127.0.0.1')), false)
+
+    /** @type {IpTrie<string>} */
+    const literalTrie = new IpTrie([['127.0.0.0/8', 'v4']], {
+      unwrapIpv4Mapped: false,
+    })
+    assert.equal(literalTrie.match('::ffff:127.0.0.1'), undefined)
+  })
+
+  it('reclaims value slots and leaf nodes across repeated add/delete churn', () => {
+    /** @type {IpTrie<string>} */
+    const trie = new IpTrie()
+    // Same-prefix and distinct-prefix churn should maintain exact correctness
+    for (let i = 0; i < 5000; i++) {
+      const a = 10 + (i % 50)
+      const b = (i >>> 6) & 0xff
+      const c = i & 0xff
+      const cidr = `${a}.${b}.${c}.0/24`
+      trie.add(cidr, `v-${i}`)
+      assert.equal(trie.match(`${a}.${b}.${c}.1`), `v-${i}`)
+      assert.equal(trie.delete(cidr), true)
+      assert.equal(trie.match(`${a}.${b}.${c}.1`), undefined)
+    }
+    assert.equal(trie.size, 0)
+
+    // Re-insert overlapping prefixes after recycling to verify recycled nodes are clean
+    trie.add('10.0.0.0/8', 'ten').add('10.1.0.0/16', 'ten-one')
+    assert.equal(trie.size, 2)
+    assert.equal(trie.match('10.1.2.3'), 'ten-one')
+    assert.equal(trie.match('10.2.2.3'), 'ten')
+    assert.equal(trie.delete('10.1.0.0/16'), true)
+    assert.equal(trie.match('10.1.2.3'), 'ten')
+  })
+
   it('matches a brute-force reference oracle across 500 randomized IPv4 and IPv6 CIDRs', () => {
     // Deterministic PRNG (xorshift32)
     let seed = 0x12345678

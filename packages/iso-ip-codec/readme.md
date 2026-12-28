@@ -106,6 +106,7 @@ routes.lookup('10.20.30.40') // { value: 'production', prefix: 16 }
 
 const isDenied = createIpMatcher(['127.0.0.0/8', '169.254.169.254', 'fc00::/7'])
 isDenied('169.254.169.254') // true
+isDenied('::ffff:169.254.169.254') // true (IPv4-mapped unwrapped by default)
 ```
 
 ## Benchmarks

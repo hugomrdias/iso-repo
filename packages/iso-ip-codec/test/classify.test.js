@@ -74,15 +74,24 @@ describe('SSRF-hardened IPv4 classification', () => {
     }
   })
 
-  it('classifies globally-reachable IANA special-purpose IPv4 & IPv6 ranges (AS112, AMT) consistently', () => {
+  it('classifies globally-reachable IANA special-purpose IPv4 & IPv6 ranges (AS112, AMT, ORCHIDv2, Anycast) consistently', () => {
     /** @type {[string, 4 | 6, string][]} */
     const specialPublic = [
+      ['192.0.0.9', 4, 'ietf-protocol'],
+      ['192.0.0.10', 4, 'ietf-protocol'],
       ['192.31.196.0', 4, 'as112'],
       ['192.31.196.255', 4, 'as112'],
       ['192.52.193.0', 4, 'amt'],
       ['192.52.193.255', 4, 'amt'],
       ['192.175.48.0', 4, 'as112'],
       ['192.175.48.255', 4, 'as112'],
+      ['2001:1::1', 6, 'ietf-protocol'],
+      ['2001:1::2', 6, 'ietf-protocol'],
+      ['2001:1::3', 6, 'ietf-protocol'],
+      ['2001:3::1', 6, 'amt'],
+      ['2001:4:112::1', 6, 'as112'],
+      ['2001:20::1', 6, 'orchid'],
+      ['2001:30::1', 6, 'ietf-protocol'],
       ['2620:4f:8000::', 6, 'as112'],
       ['2620:4f:8000:ffff:ffff:ffff:ffff:ffff', 6, 'as112'],
     ]
@@ -132,8 +141,7 @@ describe('SSRF-hardened IPv6 classification & transition unwrapping', () => {
       ['100::1', 'discard', false, false],
       ['2001:2::1', 'benchmarking', false, false],
       ['2001:10::1', 'orchid', false, false],
-      ['2001:20::1', 'orchid', false, false],
-      ['2001:1::1', 'ietf-protocol', false, false],
+      ['2001:1::4', 'ietf-protocol', false, false],
       ['2001:db8::1', 'documentation', false, false],
       ['3fff::1', 'documentation', false, false],
       [
