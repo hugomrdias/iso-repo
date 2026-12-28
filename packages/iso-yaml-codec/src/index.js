@@ -1,5 +1,5 @@
 /**
- * `iso-yaml`: Fast, strict, zero-dependency isomorphic YAML 1.2 codec.
+ * `iso-yaml-codec`: Fast, strict, zero-dependency isomorphic YAML 1.2 codec.
  *
  * @module
  */

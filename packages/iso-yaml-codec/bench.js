@@ -206,7 +206,7 @@ function bench(label, bytes, fn, durationMs = 300) {
 }
 
 console.log(
-  `iso-yaml benchmark (${process.versions.bun ? `Bun ${process.versions.bun}` : `Node ${process.version}`})\n`
+  `iso-yaml-codec benchmark (${process.versions.bun ? `Bun ${process.versions.bun}` : `Node ${process.version}`})\n`
 )
 bench('Parse: Small config (316 B)', Buffer.byteLength(smallConfig), () =>
   parse(smallConfig)

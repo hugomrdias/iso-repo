@@ -1,5 +1,5 @@
 /**
- * Type definitions for `iso-yaml`.
+ * Type definitions for `iso-yaml-codec`.
  *
  * @module
  */

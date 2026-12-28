@@ -1,14 +1,15 @@
 {
-  "name": "iso-yaml",
+  "name": "iso-yaml-codec",
   "type": "module",
   "version": "0.1.0",
   "description": "Fast, strict, zero-dependency isomorphic YAML 1.2 codec and streaming multi-document scanner",
   "author": "Hugo Dias <hugomrdias@gmail.com> (hugodias.me)",
   "license": "MIT",
-  "homepage": "https://github.com/hugomrdias/iso-repo/tree/main/packages/iso-yaml",
+  "homepage": "https://github.com/hugomrdias/iso-repo/tree/main/packages/iso-yaml-codec",
   "repository": {
-    "url": "hugomrdias/iso-repo",
-    "directory": "packages/iso-yaml"
+    "type": "git",
+    "url": "git+https://github.com/hugomrdias/iso-repo.git",
+    "directory": "packages/iso-yaml-codec"
   },
   "bugs": {
     "url": "https://github.com/hugomrdias/iso-repo/issues"
