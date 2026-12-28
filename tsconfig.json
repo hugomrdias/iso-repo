@@ -6,6 +6,7 @@
       "packages/iso-base",
       "packages/iso-cbor",
       "packages/iso-hash",
+      "packages/iso-yaml-codec",
       "packages/iso-passkeys",
       "packages/iso-did",
       "packages/iso-signatures",

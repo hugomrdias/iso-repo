@@ -1,0 +1,89 @@
+{
+  "name": "iso-yaml-codec",
+  "type": "module",
+  "version": "0.1.0",
+  "description": "Fast, strict, zero-dependency isomorphic YAML 1.2 codec and streaming multi-document scanner",
+  "author": "Hugo Dias <hugomrdias@gmail.com> (hugodias.me)",
+  "license": "MIT",
+  "homepage": "https://github.com/hugomrdias/iso-repo/tree/main/packages/iso-yaml-codec",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hugomrdias/iso-repo.git",
+    "directory": "packages/iso-yaml-codec"
+  },
+  "bugs": {
+    "url": "https://github.com/hugomrdias/iso-repo/issues"
+  },
+  "keywords": [
+    "yaml",
+    "yaml-1.2",
+    "parser",
+    "stringify",
+    "scanner",
+    "streaming",
+    "isomorphic",
+    "zero-dependency",
+    "strict"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./src/index.js"
+    },
+    "./parse": {
+      "types": "./dist/src/parse.d.ts",
+      "default": "./src/parse.js"
+    },
+    "./stringify": {
+      "types": "./dist/src/stringify.d.ts",
+      "default": "./src/stringify.js"
+    },
+    "./scanner": {
+      "types": "./dist/src/scanner.d.ts",
+      "default": "./src/scanner.js"
+    },
+    "./types": {
+      "types": "./dist/src/types.d.ts"
+    }
+  },
+  "main": "src/index.js",
+  "types": "dist/src/index.d.ts",
+  "sideEffects": false,
+  "typesVersions": {
+    "*": {
+      "parse": [
+        "dist/src/parse"
+      ],
+      "stringify": [
+        "dist/src/stringify"
+      ],
+      "scanner": [
+        "dist/src/scanner"
+      ],
+      "types": [
+        "dist/src/types"
+      ]
+    }
+  },
+  "files": [
+    "src",
+    "dist/src/**/*.d.ts",
+    "dist/src/**/*.d.ts.map"
+  ],
+  "scripts": {
+    "lint": "tsc --build && biome check --no-errors-on-unmatched --files-ignore-unknown=true .",
+    "test": "tsc --build && pnpm run test:node && pnpm run test:browser",
+    "test:node": "playwright-test 'test/**/!(*.browser).test.js' --mode node --test-timeout 60000",
+    "test:browser": "playwright-test 'test/**/!(*.node).test.js' --test-timeout 60000"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "playwright-test": "catalog:",
+    "typescript": "catalog:",
+    "yaml-test-suite": "^0.2.1"
+  },
+  "publishConfig": {
+    "provenance": true
+  }
+}
