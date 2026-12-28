@@ -4,7 +4,7 @@
  * @module
  */
 
-import { CsvError } from './errors.js'
+import { CsvError, csvError } from './errors.js'
 
 /**
  * @import {
@@ -26,12 +26,9 @@ export const DEFAULT_MAX_FIELD_LENGTH = 1_048_576
 /**
  * Strict RFC 4180 CSV options preset.
  *
- * Enforces strict quoting, consistent column counts across rows, duplicate
- * header rejection, UTF-8 BOM stripping, and default resource limits.
- *
  * @type {Readonly<CsvParseObjectsOptions>}
  */
-export const strictCsvOptions = Object.freeze({
+export const strictCsvOptions = /* @__PURE__ */ Object.freeze({
   delimiter: ',',
   quote: '"',
   strictQuotes: true,
@@ -52,19 +49,18 @@ export const strictCsvOptions = Object.freeze({
  *
  * @type {Readonly<CsvParseOptions & CsvStringifyOptions>}
  */
-export const tsvOptions = Object.freeze({
+export const tsvOptions = /* @__PURE__ */ Object.freeze({
   delimiter: '\t',
   quote: '"',
   strictQuotes: true,
 })
 
 /**
- * Semicolon-delimited CSV preset (common in European spreadsheets and bank exports),
- * compatible with both parsers and serializers.
+ * Semicolon-delimited CSV preset compatible with both parsers and serializers.
  *
  * @type {Readonly<CsvParseOptions & CsvStringifyOptions>}
  */
-export const semicolonCsvOptions = Object.freeze({
+export const semicolonCsvOptions = /* @__PURE__ */ Object.freeze({
   delimiter: ';',
   quote: '"',
   strictQuotes: true,
@@ -145,77 +141,47 @@ export function validateLimit(value, fallback, name) {
 }
 
 /**
- * Validate a single UTF-16 code unit delimiter character.
- *
- * @param {string | undefined} value
- * @returns {string}
- */
-function resolveDelimiter(value) {
-  const delim = value === undefined ? ',' : value
-  if (typeof delim !== 'string' || delim.length !== 1) {
-    throw new CsvError(
-      'invalid-options',
-      'delimiter must be a single character'
-    )
-  }
-  const code = delim.charCodeAt(0)
-  if (code === 10 || code === 13) {
-    throw new CsvError(
-      'invalid-options',
-      'delimiter cannot be a newline character'
-    )
-  }
-  return delim
-}
-
-/**
- * Validate a quote character (`false` or `''` disables quoting).
+ * Validate a single UTF-16 code unit character option, optionally allowing empty/false.
  *
  * @param {string | false | undefined} value
- * @param {number} delimCode
+ * @param {string} fallback
+ * @param {boolean} allowEmpty
+ * @param {number} deny1
+ * @param {number} deny2
+ * @param {string} name
  * @returns {string}
  */
-function resolveQuote(value, delimCode) {
-  if (value === undefined) return '"'
-  if (value === false || value === '') return ''
+function resolveChar(value, fallback, allowEmpty, deny1, deny2, name) {
+  if (value === undefined) return fallback
+  if (allowEmpty && (value === false || value === '')) return ''
   if (typeof value !== 'string' || value.length !== 1) {
-    throw new CsvError(
-      'invalid-options',
-      'quote must be a single character, empty string, or false'
-    )
+    throw new CsvError('invalid-options', `${name} must be a single character`)
   }
   const code = value.charCodeAt(0)
-  if (code === 10 || code === 13 || code === delimCode) {
+  if (code === 10 || code === 13 || code === deny1 || code === deny2) {
     throw new CsvError(
       'invalid-options',
-      'quote cannot match delimiter or newline characters'
+      `${name} conflicts with delimiter, quote, or newline`
     )
   }
   return value
 }
 
 /**
- * Validate an optional single-character comment prefix.
+ * Validate that `value` is an array of strings.
  *
- * @param {string | undefined} value
- * @param {number} delimCode
- * @param {number} quoteCode
- * @returns {string}
+ * @param {unknown} value
+ * @param {string} name
+ * @returns {readonly string[]}
  */
-function resolveComment(value, delimCode, quoteCode) {
-  if (value === undefined || value === '') return ''
-  if (typeof value !== 'string' || value.length !== 1) {
-    throw new CsvError(
-      'invalid-options',
-      'comment must be a single character or empty string'
-    )
+export function assertStringArray(value, name) {
+  if (!Array.isArray(value)) {
+    throw new CsvError('invalid-options', `${name} must be an array`)
   }
-  const code = value.charCodeAt(0)
-  if (code === 10 || code === 13 || code === delimCode || code === quoteCode) {
-    throw new CsvError(
-      'invalid-options',
-      'comment cannot match delimiter, quote, or newline characters'
-    )
+  for (let i = 0; i < value.length; i++) {
+    if (typeof value[i] !== 'string') {
+      throw new CsvError('invalid-options', `${name} entries must be strings`)
+    }
   }
   return value
 }
@@ -227,12 +193,26 @@ function resolveComment(value, delimCode, quoteCode) {
  * @returns {ResolvedParseConfig}
  */
 export function normalizeParseOptions(options) {
-  const delimiter = resolveDelimiter(options?.delimiter)
+  const delimiter = resolveChar(
+    options?.delimiter,
+    ',',
+    false,
+    -1,
+    -1,
+    'delimiter'
+  )
   const delimCode = delimiter.charCodeAt(0)
-  const quote = resolveQuote(options?.quote, delimCode)
+  const quote = resolveChar(options?.quote, '"', true, delimCode, -1, 'quote')
   const hasQuote = quote.length === 1
   const quoteCode = hasQuote ? quote.charCodeAt(0) : -1
-  const comment = resolveComment(options?.comment, delimCode, quoteCode)
+  const comment = resolveChar(
+    options?.comment,
+    '',
+    true,
+    delimCode,
+    quoteCode,
+    'comment'
+  )
   const hasComment = comment.length === 1
   const commentCode = hasComment ? comment.charCodeAt(0) : -1
 
@@ -296,18 +276,8 @@ export function normalizeParseOptions(options) {
 export function normalizeObjectOptions(options) {
   const base = normalizeParseOptions(options)
   const headers = options?.headers ?? true
-  if (headers !== true && !Array.isArray(headers)) {
-    throw new CsvError(
-      'invalid-options',
-      'headers must be true or an array of column names'
-    )
-  }
-  if (Array.isArray(headers)) {
-    for (let i = 0; i < headers.length; i++) {
-      if (typeof headers[i] !== 'string') {
-        throw new CsvError('invalid-options', 'headers entries must be strings')
-      }
-    }
+  if (headers !== true) {
+    assertStringArray(headers, 'headers')
   }
 
   const transformHeader = options?.transformHeader
@@ -332,9 +302,16 @@ export function normalizeObjectOptions(options) {
  * @returns {ResolvedStringifyConfig}
  */
 export function normalizeStringifyOptions(options, defaultHeader) {
-  const delimiter = resolveDelimiter(options?.delimiter)
+  const delimiter = resolveChar(
+    options?.delimiter,
+    ',',
+    false,
+    -1,
+    -1,
+    'delimiter'
+  )
   const delimCode = delimiter.charCodeAt(0)
-  const quote = resolveQuote(options?.quote, delimCode)
+  const quote = resolveChar(options?.quote, '"', true, delimCode, -1, 'quote')
   const hasQuote = quote.length === 1
   const quoteCode = hasQuote ? quote.charCodeAt(0) : -1
 
@@ -343,17 +320,10 @@ export function normalizeStringifyOptions(options, defaultHeader) {
     throw new CsvError('invalid-options', 'newline must be a non-empty string')
   }
 
-  const columns = options?.columns
-  if (columns !== undefined) {
-    if (!Array.isArray(columns)) {
-      throw new CsvError('invalid-options', 'columns must be an array')
-    }
-    for (let i = 0; i < columns.length; i++) {
-      if (typeof columns[i] !== 'string') {
-        throw new CsvError('invalid-options', 'columns entries must be strings')
-      }
-    }
-  }
+  const columns =
+    options?.columns === undefined
+      ? undefined
+      : assertStringArray(options.columns, 'columns')
 
   const formatValue = options?.formatValue
   if (formatValue !== undefined && typeof formatValue !== 'function') {
@@ -378,16 +348,6 @@ export function normalizeStringifyOptions(options, defaultHeader) {
 }
 
 /**
- * Whether `key` is a prototype-sensitive object property name.
- *
- * @param {string} key
- * @returns {boolean}
- */
-export function isUnsafeKey(key) {
-  return key === '__proto__' || key === 'constructor' || key === 'prototype'
-}
-
-/**
  * Assign an own enumerable data property safely without mutating prototypes.
  *
  * @param {Record<string, any>} obj
@@ -395,7 +355,7 @@ export function isUnsafeKey(key) {
  * @param {unknown} value
  */
 export function setSafeProp(obj, key, value) {
-  if (isUnsafeKey(key)) {
+  if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
     Object.defineProperty(obj, key, {
       value,
       enumerable: true,
@@ -418,17 +378,12 @@ export function setSafeProp(obj, key, value) {
 export function prepareHeaders(rawHeaders, cfg, rowNum) {
   const len = rawHeaders.length
   if (len > cfg.maxColumns) {
-    throw new CsvError(
-      'max-columns',
-      'CSV header exceeds maximum column count',
-      { row: rowNum, column: cfg.maxColumns + 1, offset: 0 }
-    )
+    throw csvError('max-columns', rowNum, cfg.maxColumns + 1, 0)
   }
 
   const transform = cfg.transformHeader
-  const rejectDup = cfg.rejectDuplicateHeaders
   /** @type {Set<string> | undefined} */
-  const seen = rejectDup ? new Set() : undefined
+  const seen = cfg.rejectDuplicateHeaders ? new Set() : undefined
   /** @type {string[]} */
   const keys = new Array(len)
   let hasUnsafeHeader = false
@@ -436,16 +391,13 @@ export function prepareHeaders(rawHeaders, cfg, rowNum) {
   for (let i = 0; i < len; i++) {
     const key = transform ? transform(rawHeaders[i], i) : rawHeaders[i]
     if (seen !== undefined) {
-      if (seen.has(key)) {
-        throw new CsvError(
-          'duplicate-header',
-          'Duplicate CSV header column detected',
-          { row: rowNum, column: i + 1, offset: 0 }
-        )
-      }
+      if (seen.has(key)) throw csvError('duplicate-header', rowNum, i + 1, 0)
       seen.add(key)
     }
-    if (!hasUnsafeHeader && isUnsafeKey(key)) {
+    if (
+      !hasUnsafeHeader &&
+      (key === '__proto__' || key === 'constructor' || key === 'prototype')
+    ) {
       hasUnsafeHeader = true
     }
     keys[i] = key

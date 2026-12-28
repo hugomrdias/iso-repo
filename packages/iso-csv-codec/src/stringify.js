@@ -9,11 +9,12 @@
  */
 
 import { CsvError } from './errors.js'
-import { normalizeStringifyOptions } from './options.js'
+import { assertStringArray, normalizeStringifyOptions } from './options.js'
 import { encodeUtf8 } from './utf8.js'
 
 /**
  * @import {
+ *   CsvFormatValueFn,
  *   CsvStringifyObjectsOptions,
  *   CsvStringifyOptions,
  * } from './types.js'
@@ -30,9 +31,7 @@ function coerceCellString(value) {
   if (value === null || value === undefined) return ''
   const t = typeof value
   if (t === 'string') return /** @type {string} */ (value)
-  if (t === 'number' || t === 'bigint' || t === 'boolean') {
-    return String(value)
-  }
+  if (t === 'number' || t === 'bigint' || t === 'boolean') return String(value)
   if (value instanceof Date) {
     if (Number.isNaN(value.getTime())) {
       throw new CsvError(
@@ -49,8 +48,7 @@ function coerceCellString(value) {
 }
 
 /**
- * Escape all occurrences of `quoteChar` inside `str` by doubling them,
- * using `indexOf` (zero regex).
+ * Escape all occurrences of `quoteChar` inside `str` by doubling them (zero regex).
  *
  * @param {string} str
  * @param {string} quoteChar
@@ -63,9 +61,7 @@ function doubleQuotes(str, quoteChar, firstQuoteIdx) {
   while (true) {
     out += quoteChar + quoteChar
     const next = str.indexOf(quoteChar, pos + 1)
-    if (next === -1) {
-      return out + str.slice(pos + 1)
-    }
+    if (next === -1) return out + str.slice(pos + 1)
     out += str.slice(pos + 1, next)
     pos = next
   }
@@ -84,9 +80,7 @@ export function formatCellString(raw, cfg, skipFormulaEscape = false) {
 
   if (cfg.escapeFormulas && !skipFormulaEscape && str.length > 0) {
     let idx = 0
-    while (idx < str.length && str.charCodeAt(idx) === 0xfeff) {
-      idx++
-    }
+    while (idx < str.length && str.charCodeAt(idx) === 0xfeff) idx++
     if (idx < str.length) {
       const c0 = str.charCodeAt(idx)
       // '=', '+', '-', '@', '\t', '\n', '\r'
@@ -122,34 +116,92 @@ export function formatCellString(raw, cfg, skipFormulaEscape = false) {
   }
 
   const quoteChar = cfg.quote
-
   if (cfg.quoteAll) {
     const q = str.indexOf(quoteChar)
-    if (q === -1) return quoteChar + str + quoteChar
-    return quoteChar + doubleQuotes(str, quoteChar, q) + quoteChar
+    return q === -1
+      ? quoteChar + str + quoteChar
+      : quoteChar + doubleQuotes(str, quoteChar, q) + quoteChar
   }
 
-  let needsQuote = false
-  let firstQuote = -1
   for (let i = 0; i < len; i++) {
     const c = str.charCodeAt(i)
     if (c === quoteCode) {
-      needsQuote = true
-      firstQuote = i
-      break
+      return quoteChar + doubleQuotes(str, quoteChar, i) + quoteChar
     }
     if (c === delimCode || c === 10 || c === 13) {
-      needsQuote = true
-      // Keep scanning only to find whether any quote also appears later.
       const q = str.indexOf(quoteChar, i + 1)
-      firstQuote = q
-      break
+      return q === -1
+        ? quoteChar + str + quoteChar
+        : quoteChar + doubleQuotes(str, quoteChar, q) + quoteChar
     }
   }
+  return str
+}
 
-  if (!needsQuote) return str
-  if (firstQuote === -1) return quoteChar + str + quoteChar
-  return quoteChar + doubleQuotes(str, quoteChar, firstQuote) + quoteChar
+/**
+ * Format a single arbitrary cell value using optional `formatValue` and RFC 4180 quoting.
+ *
+ * @param {unknown} val
+ * @param {ResolvedStringifyConfig} cfg
+ * @param {CsvFormatValueFn | undefined} fmt
+ * @param {number} rowIndex
+ * @param {number} colIndex
+ * @param {string | undefined} header
+ * @returns {string}
+ */
+function formatCell(val, cfg, fmt, rowIndex, colIndex, header) {
+  if (fmt === undefined) {
+    if (typeof val === 'string') return formatCellString(val, cfg, false)
+    return formatCellString(
+      coerceCellString(val),
+      cfg,
+      typeof val === 'number' || typeof val === 'bigint'
+    )
+  }
+  return formatCellString(
+    fmt(val, { row: rowIndex, column: colIndex, header }),
+    cfg,
+    false
+  )
+}
+
+/**
+ * Guard cell (0, 0) against leading BOM stripping and singleton empty rows against loss.
+ *
+ * @param {string} firstCell
+ * @param {number} len
+ * @param {ResolvedStringifyConfig} cfg
+ * @param {boolean} isFirstRow
+ * @returns {string}
+ */
+function finalizeFirstCell(firstCell, len, cfg, isFirstRow) {
+  if (
+    isFirstRow &&
+    !cfg.bom &&
+    cfg.hasQuote &&
+    firstCell.length > 0 &&
+    firstCell.charCodeAt(0) === 0xfeff
+  ) {
+    return cfg.quote + firstCell + cfg.quote
+  }
+  if (len === 1 && firstCell.length === 0 && cfg.hasQuote) {
+    return cfg.quote + cfg.quote
+  }
+  return firstCell
+}
+
+/**
+ * Join serialized CSV lines with optional UTF-8 BOM and trailing newline.
+ *
+ * @param {string[]} lines
+ * @param {ResolvedStringifyConfig} cfg
+ * @returns {string}
+ */
+function finishLines(lines, cfg) {
+  if (lines.length === 0) return ''
+  const body = lines.join(cfg.newline)
+  const prefix = cfg.bom ? '\uFEFF' : ''
+  return cfg.trailingNewline ? prefix + body + cfg.newline : prefix + body
 }
 
 /**
@@ -175,49 +227,14 @@ export function formatRowLine(
   if (len === 0) return ''
   const delim = cfg.delimiter
   const fmt = isHeader ? undefined : cfg.formatValue
-
-  const firstVal = row[0]
-  const firstSkipFormula =
-    fmt === undefined &&
-    (typeof firstVal === 'number' || typeof firstVal === 'bigint')
-  const firstRaw =
-    fmt === undefined
-      ? coerceCellString(firstVal)
-      : fmt(firstVal, {
-          row: rowIndex,
-          column: 0,
-          header: headers?.[0],
-        })
-  let line = formatCellString(firstRaw, cfg, firstSkipFormula)
-  if (
-    isFirstRow &&
-    !cfg.bom &&
-    cfg.hasQuote &&
-    line.length > 0 &&
-    line.charCodeAt(0) === 0xfeff
-  ) {
-    line = cfg.quote + line + cfg.quote
-  }
-  if (len === 1) {
-    if (line.length === 0 && cfg.hasQuote) {
-      return cfg.quote + cfg.quote
-    }
-    return line
-  }
-
+  let line = finalizeFirstCell(
+    formatCell(row[0], cfg, fmt, rowIndex, 0, headers?.[0]),
+    len,
+    cfg,
+    isFirstRow
+  )
   for (let i = 1; i < len; i++) {
-    const val = row[i]
-    const skipFormula =
-      fmt === undefined && (typeof val === 'number' || typeof val === 'bigint')
-    const raw =
-      fmt === undefined
-        ? coerceCellString(val)
-        : fmt(val, {
-            row: rowIndex,
-            column: i,
-            header: headers?.[i],
-          })
-    line += delim + formatCellString(raw, cfg, skipFormula)
+    line += delim + formatCell(row[i], cfg, fmt, rowIndex, i, headers?.[i])
   }
   return line
 }
@@ -243,42 +260,32 @@ export function formatObjectLine(
   if (len === 0) return ''
   const delim = cfg.delimiter
   const fmt = cfg.formatValue
-
   const key0 = columns[0]
-  const val0 = Object.hasOwn(record, key0) ? record[key0] : undefined
-  const skipFormula0 =
-    fmt === undefined && (typeof val0 === 'number' || typeof val0 === 'bigint')
-  const raw0 =
-    fmt === undefined
-      ? coerceCellString(val0)
-      : fmt(val0, { row: rowIndex, column: 0, header: key0 })
-  let line = formatCellString(raw0, cfg, skipFormula0)
-  if (
-    isFirstRow &&
-    !cfg.bom &&
-    cfg.hasQuote &&
-    line.length > 0 &&
-    line.charCodeAt(0) === 0xfeff
-  ) {
-    line = cfg.quote + line + cfg.quote
-  }
-  if (len === 1) {
-    if (line.length === 0 && cfg.hasQuote) {
-      return cfg.quote + cfg.quote
-    }
-    return line
-  }
-
+  let line = finalizeFirstCell(
+    formatCell(
+      Object.hasOwn(record, key0) ? record[key0] : undefined,
+      cfg,
+      fmt,
+      rowIndex,
+      0,
+      key0
+    ),
+    len,
+    cfg,
+    isFirstRow
+  )
   for (let i = 1; i < len; i++) {
     const key = columns[i]
-    const val = Object.hasOwn(record, key) ? record[key] : undefined
-    const skipFormula =
-      fmt === undefined && (typeof val === 'number' || typeof val === 'bigint')
-    const raw =
-      fmt === undefined
-        ? coerceCellString(val)
-        : fmt(val, { row: rowIndex, column: i, header: key })
-    line += delim + formatCellString(raw, cfg, skipFormula)
+    line +=
+      delim +
+      formatCell(
+        Object.hasOwn(record, key) ? record[key] : undefined,
+        cfg,
+        fmt,
+        rowIndex,
+        i,
+        key
+      )
   }
   return line
 }
@@ -310,17 +317,11 @@ export function stringify(rows, options) {
     dataRow++
   }
 
-  if (lines.length === 0) return ''
-  const body = lines.join(cfg.newline)
-  const prefix = cfg.bom ? '\uFEFF' : ''
-  return cfg.trailingNewline ? prefix + body + cfg.newline : prefix + body
+  return finishLines(lines, cfg)
 }
 
 /**
  * Serialize an iterable of record objects into an RFC 4180 CSV/TSV string.
- *
- * When `options.columns` is omitted, column order is inferred from the own
- * enumerable keys of the first record.
  *
  * @param {Iterable<Record<string, unknown>>} records
  * @param {CsvStringifyObjectsOptions} [options]
@@ -362,10 +363,7 @@ export function stringifyObjects(records, options) {
     dataRow++
   }
 
-  if (lines.length === 0) return ''
-  const body = lines.join(cfg.newline)
-  const prefix = cfg.bom ? '\uFEFF' : ''
-  return cfg.trailingNewline ? prefix + body + cfg.newline : prefix + body
+  return finishLines(lines, cfg)
 }
 
 /**
@@ -392,6 +390,26 @@ export class CsvWriter {
     this.#columns = this.#cfg.columns
   }
 
+  #ensureHeader() {
+    if (
+      !this.#headerWritten &&
+      this.#cfg.header &&
+      this.#columns !== undefined
+    ) {
+      this.#lines.push(
+        formatRowLine(
+          this.#columns,
+          this.#cfg,
+          -1,
+          this.#columns,
+          true,
+          this.#lines.length === 0
+        )
+      )
+      this.#headerWritten = true
+    }
+  }
+
   /**
    * Explicitly write a header row.
    *
@@ -399,21 +417,13 @@ export class CsvWriter {
    * @returns {this}
    */
   writeHeader(columns) {
-    if (!Array.isArray(columns)) {
-      throw new CsvError('invalid-options', 'columns must be an array')
-    }
-    for (let i = 0; i < columns.length; i++) {
-      if (typeof columns[i] !== 'string') {
-        throw new CsvError('invalid-options', 'columns entries must be strings')
-      }
-    }
-    this.#columns = columns
+    this.#columns = assertStringArray(columns, 'columns')
     this.#lines.push(
       formatRowLine(
-        columns,
+        this.#columns,
         this.#cfg,
         -1,
-        columns,
+        this.#columns,
         true,
         this.#lines.length === 0
       )
@@ -432,23 +442,7 @@ export class CsvWriter {
     if (!Array.isArray(row)) {
       throw new CsvError('serialization-error', 'Each CSV row must be an array')
     }
-    if (
-      !this.#headerWritten &&
-      this.#cfg.header &&
-      this.#columns !== undefined
-    ) {
-      this.#lines.push(
-        formatRowLine(
-          this.#columns,
-          this.#cfg,
-          -1,
-          this.#columns,
-          true,
-          this.#lines.length === 0
-        )
-      )
-      this.#headerWritten = true
-    }
+    this.#ensureHeader()
     this.#lines.push(
       formatRowLine(
         row,
@@ -470,9 +464,7 @@ export class CsvWriter {
    * @returns {this}
    */
   writeRows(rows) {
-    for (const row of rows) {
-      this.writeRow(row)
-    }
+    for (const row of rows) this.writeRow(row)
     return this
   }
 
@@ -489,22 +481,8 @@ export class CsvWriter {
         'Each CSV record must be an object'
       )
     }
-    if (this.#columns === undefined) {
-      this.#columns = Object.keys(record)
-    }
-    if (!this.#headerWritten && this.#cfg.header) {
-      this.#lines.push(
-        formatRowLine(
-          this.#columns,
-          this.#cfg,
-          -1,
-          this.#columns,
-          true,
-          this.#lines.length === 0
-        )
-      )
-      this.#headerWritten = true
-    }
+    if (this.#columns === undefined) this.#columns = Object.keys(record)
+    this.#ensureHeader()
     this.#lines.push(
       formatObjectLine(
         record,
@@ -525,9 +503,7 @@ export class CsvWriter {
    * @returns {this}
    */
   writeObjects(records) {
-    for (const record of records) {
-      this.writeObject(record)
-    }
+    for (const record of records) this.writeObject(record)
     return this
   }
 
@@ -537,12 +513,7 @@ export class CsvWriter {
    * @returns {string}
    */
   toString() {
-    if (this.#lines.length === 0) return ''
-    const body = this.#lines.join(this.#cfg.newline)
-    const prefix = this.#cfg.bom ? '\uFEFF' : ''
-    return this.#cfg.trailingNewline
-      ? prefix + body + this.#cfg.newline
-      : prefix + body
+    return finishLines(this.#lines, this.#cfg)
   }
 
   /**

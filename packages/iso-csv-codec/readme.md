@@ -89,32 +89,32 @@ const bytes = writer.toBytes()
 
 ## Benchmarks
 
-Measured on Node.js `v26.13.1` (Apple Silicon) via [`bench/bench.js`](./bench/bench.js) with all default security guards enabled; sizes are `esbuild --minify` + `gzip -9`.
+Measured on Node.js `v26.15.1` (Apple Silicon) via [`bench/bench.js`](./bench/bench.js) with all default security guards enabled; sizes are `esbuild --minify` + `gzip -9`.
 
 ### Overview — Bank Ledger Medium (147 KiB, 1,000 rows)
 
 | Library                               |    Throughput |      Memory | Size (gzip) |  Deps |
 | :------------------------------------ | ------------: | ----------: | ----------: | ----: |
-| **`iso-csv-codec`** (`parseObjects`)  | **239 MiB/s** | **808 KiB** |  **4.2 KB** | **0** |
-| **`iso-csv-codec`** (`streamObjects`) |     114 MiB/s |        O(1) |      6.3 KB | **0** |
-| `papaparse` (`header: true`)          |     121 MiB/s |     995 KiB |      7.2 KB |     0 |
-| `csv-parse/sync` (`columns: true`)    |      31 MiB/s |    1.34 MiB |      7.7 KB |     0 |
-| `fast-csv` (`headers: true`)          |      20 MiB/s |    2.28 MiB |      8.0 KB |     2 |
+| **`iso-csv-codec`** (`parseObjects`)  | **241 MiB/s** | **868 KiB** |  **3.8 KB** | **0** |
+| **`iso-csv-codec`** (`streamObjects`) |     109 MiB/s |        O(1) |      6.7 KB | **0** |
+| `papaparse` (`header: true`)          |     122 MiB/s |     995 KiB |      7.2 KB |     0 |
+| `csv-parse/sync` (`columns: true`)    |      32 MiB/s |    1.28 MiB |      7.7 KB |     0 |
+| `fast-csv` (`headers: true`)          |      21 MiB/s |    2.28 MiB |      8.0 KB |     2 |
 
 ### Workloads (MiB/s)
 
 | Workload                                  | `iso-csv-codec` | `papaparse` | `csv-parse` | `fast-csv` |
 | :---------------------------------------- | --------------: | ----------: | ----------: | ---------: |
-| Bank Ledger Small (7.4 KiB, 50 rows)      |         **240** |         107 |          30 |         20 |
-| Bank Ledger Medium (147 KiB, 1,000 rows)  |         **239** |         121 |          31 |         20 |
-| Bank Ledger Large (3.59 MiB, 25,000 rows) |         **212** |         117 |          32 |         21 |
-| Tabular Unquoted (180 KiB, 2,500 rows)    |         **276** |          72 |          24 |         17 |
-| Quoted & Multiline (147 KiB, 1,000 rows)  |         **422** |         119 |          49 |         30 |
-| TSV Medium (113 KiB, 2,000 rows)          |         **262** |          74 |          21 |         16 |
-| Stringify Objects (147 KiB, 1,000 rows)   |         **199** |         129 |        91\* |         90 |
+| Bank Ledger Small (7.4 KiB, 50 rows)      |         **244** |         103 |          30 |         21 |
+| Bank Ledger Medium (147 KiB, 1,000 rows)  |         **241** |         122 |          32 |         21 |
+| Bank Ledger Large (3.59 MiB, 25,000 rows) |         **206** |         116 |          32 |         21 |
+| Tabular Unquoted (180 KiB, 2,500 rows)    |         **277** |          71 |          24 |         18 |
+| Quoted & Multiline (147 KiB, 1,000 rows)  |         **428** |         120 |          51 |         30 |
+| TSV Medium (113 KiB, 2,000 rows)          |         **263** |          75 |          22 |         15 |
+| Stringify Objects (147 KiB, 1,000 rows)   |         **205** |         135 |        93\* |         88 |
 
-- **Bundle sizes**: tree-shaken subpaths range from `2.2 KB` (`iso-csv-codec/stringify`) and `4.2 KB` (`parseObjects`) to `5.7 KB` (full root) and `6.3 KB` (`iso-csv-codec/scanner`) gzipped (`0` deps; `csv-parse`, `csv-stringify`\*, and `fast-csv` are Node-stream based and exclude Node builtins from the sizes above).
-- **Large-file memory**: on Bank Ledger Large (`3.59 MiB`, 25,000 rows), `parseObjects` retains `11.6 MiB` vs `papaparse`'s `14.2 MiB`, while `streamObjectsSync` retains `80 B` across the stream (`O(row)` bounded memory).
+- **Bundle sizes**: tree-shaken subpaths range from `1.9 KB` (`iso-csv-codec/stringify`) and `3.8 KB` (`parseObjects`) to `5.4 KB` (full root) and `6.7 KB` (`iso-csv-codec/scanner`) gzipped (`0` deps; `csv-parse`, `csv-stringify`\*, and `fast-csv` are Node-stream based and exclude Node builtins from the sizes above).
+- **Large-file memory**: on Bank Ledger Large (`3.59 MiB`, 25,000 rows), `parseObjects` retains `12.0 MiB` vs `papaparse`'s `14.2 MiB`, while `streamObjectsSync` retains `80 B` across the stream (`O(row)` bounded memory).
 
 Run locally:
 
