@@ -1409,7 +1409,8 @@ class ObjectRowMapper {
  */
 function createObjectRowScanner(cfg) {
   const scannerMaxRows =
-    cfg.maxRows === Number.POSITIVE_INFINITY
+    cfg.maxRows === Number.POSITIVE_INFINITY ||
+    (cfg.headers === true && cfg.maxRows >= Number.MAX_SAFE_INTEGER)
       ? Number.POSITIVE_INFINITY
       : cfg.headers === true
         ? cfg.maxRows + 1
@@ -1465,13 +1466,22 @@ async function* iterateAsyncSource(source) {
     const reader = /** @type {ReadableStream<CsvInput>} */ (
       /** @type {unknown} */ (source)
     ).getReader()
+    let completed = false
     try {
       while (true) {
         const { done, value } = await reader.read()
-        if (done) break
+        if (done) {
+          completed = true
+          break
+        }
         yield value
       }
     } finally {
+      if (!completed) {
+        await reader.cancel().catch(() => {
+          // ignore cancel errors during cleanup
+        })
+      }
       reader.releaseLock()
     }
     return
@@ -1647,6 +1657,8 @@ function createLazyParseTransform(scanner, mapper, trackQuoted) {
   let rejectWrite
   /** @type {ReadableStreamDefaultController<O> | undefined} */
   let readableController
+  /** @type {WritableStreamDefaultController | undefined} */
+  let writableController
   /** @type {(() => void) | undefined} */
   let pullResolve
   let pullPending = false
@@ -1756,6 +1768,7 @@ function createLazyParseTransform(scanner, mapper, trackQuoted) {
         resolveWrite = undefined
         rejectWrite = undefined
         rej?.(cancelReason)
+        writableController?.error(cancelReason)
       },
     },
     new CountQueuingStrategy({ highWaterMark: 0 })
@@ -1763,6 +1776,9 @@ function createLazyParseTransform(scanner, mapper, trackQuoted) {
 
   /** @type {WritableStream<CsvInput>} */
   const writable = new WritableStream({
+    start(controller) {
+      writableController = controller
+    },
     write(chunk) {
       if (cancelled) return Promise.reject(cancelReason)
       activeIter = scanner.updateIter(chunk)

@@ -493,4 +493,55 @@ describe('Streaming CsvScanner, iterables, and Web TransformStreams', () => {
     )
     assert.deepEqual(bomCellRoundTrip, [['\uFEFFabc', 'x']])
   })
+
+  it('cancels idle upstream sources immediately, cancels getReader fallback on early break, and allows MAX_SAFE_INTEGER maxRows', async () => {
+    // 1. Cancelling createCsvParseStream reaches an idle upstream immediately
+    let upstreamCancelled = false
+    const idleSource = new ReadableStream({
+      cancel() {
+        upstreamCancelled = true
+      },
+    })
+    const reader = idleSource.pipeThrough(createCsvParseStream()).getReader()
+    await reader.cancel('stop')
+    assert.equal(upstreamCancelled, true)
+
+    // 2. Early break cancels a reader-only ReadableStream fallback (without Symbol.asyncIterator)
+    let readerCancelled = false
+    let reads = 0
+    const readerOnlySource = {
+      getReader() {
+        return {
+          read() {
+            reads++
+            if (reads === 1) {
+              return Promise.resolve({ done: false, value: 'a,b\n1,2\n' })
+            }
+            return Promise.resolve({ done: false, value: '3,4\n' })
+          },
+          cancel() {
+            readerCancelled = true
+            return Promise.resolve()
+          },
+          releaseLock() {
+            // noop
+          },
+        }
+      },
+    }
+    for await (const row of streamRows(/** @type {any} */ (readerOnlySource))) {
+      assert.deepEqual(row, ['a', 'b'])
+      break
+    }
+    assert.equal(readerCancelled, true)
+
+    // 3. streamObjects accepts maxRows: Number.MAX_SAFE_INTEGER
+    const recs = []
+    for await (const rec of streamObjects(['a,b\n1,2\n'], {
+      maxRows: Number.MAX_SAFE_INTEGER,
+    })) {
+      recs.push(rec)
+    }
+    assert.deepEqual(recs, [{ a: '1', b: '2' }])
+  })
 })

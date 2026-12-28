@@ -154,6 +154,26 @@ describe('RFC 4180 CSV & TSV serializer and CsvWriter', () => {
         ],
       ]
     )
+
+    // Leading \n formula bypass is escaped, while native JS numbers/bigints stay numeric
+    assert.deepEqual(
+      parse(
+        stringify([['\n=1+1', -5, -42n, '-5']], {
+          escapeFormulas: true,
+          newline: '\n',
+        })
+      ),
+      [["'\n=1+1", '-5', '-42', "'-5"]]
+    )
+    assert.deepEqual(
+      parseObjects(
+        stringifyObjects([{ n: -12.5, s: '-12.5', b: -99n }], {
+          escapeFormulas: true,
+          newline: '\n',
+        })
+      ),
+      [{ n: '-12.5', s: "'-12.5", b: '-99' }]
+    )
   })
 
   it('preserves singleton empty rows on round-trip with trailingNewline true and false', () => {
@@ -250,6 +270,10 @@ describe('RFC 4180 CSV & TSV serializer and CsvWriter', () => {
   })
 
   it('rejects non-serializable values and malformed inputs', () => {
+    assert.throws(
+      () => stringify([[new Date('invalid')]]),
+      (err) => err instanceof CsvError && err.code === 'serialization-error'
+    )
     assert.throws(
       () => stringify([[Symbol('x')]]),
       (err) => err instanceof CsvError && err.code === 'serialization-error'

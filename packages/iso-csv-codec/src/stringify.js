@@ -32,7 +32,15 @@ function coerceCellString(value) {
   if (t === 'number' || t === 'bigint' || t === 'boolean') {
     return String(value)
   }
-  if (value instanceof Date) return value.toISOString()
+  if (value instanceof Date) {
+    if (Number.isNaN(value.getTime())) {
+      throw new CsvError(
+        'serialization-error',
+        'Cannot serialize invalid Date value'
+      )
+    }
+    return value.toISOString()
+  }
   if (t === 'symbol') {
     throw new CsvError('serialization-error', 'Cannot serialize symbol value')
   }
@@ -67,25 +75,27 @@ function doubleQuotes(str, quoteChar, firstQuoteIdx) {
  *
  * @param {string} raw
  * @param {ResolvedStringifyConfig} cfg
+ * @param {boolean} [skipFormulaEscape]
  * @returns {string}
  */
-export function formatCellString(raw, cfg) {
+export function formatCellString(raw, cfg, skipFormulaEscape = false) {
   let str = raw
 
-  if (cfg.escapeFormulas && str.length > 0) {
+  if (cfg.escapeFormulas && !skipFormulaEscape && str.length > 0) {
     let idx = 0
     while (idx < str.length && str.charCodeAt(idx) === 0xfeff) {
       idx++
     }
     if (idx < str.length) {
       const c0 = str.charCodeAt(idx)
-      // '=', '+', '-', '@', '\t', '\r'
+      // '=', '+', '-', '@', '\t', '\n', '\r'
       if (
         c0 === 61 ||
         c0 === 43 ||
         c0 === 45 ||
         c0 === 64 ||
         c0 === 9 ||
+        c0 === 10 ||
         c0 === 13
       ) {
         str = `'${str}`
@@ -165,15 +175,19 @@ export function formatRowLine(
   const delim = cfg.delimiter
   const fmt = isHeader ? undefined : cfg.formatValue
 
+  const firstVal = row[0]
+  const firstSkipFormula =
+    fmt === undefined &&
+    (typeof firstVal === 'number' || typeof firstVal === 'bigint')
   const firstRaw =
     fmt === undefined
-      ? coerceCellString(row[0])
-      : fmt(row[0], {
+      ? coerceCellString(firstVal)
+      : fmt(firstVal, {
           row: rowIndex,
           column: 0,
           header: headers?.[0],
         })
-  let line = formatCellString(firstRaw, cfg)
+  let line = formatCellString(firstRaw, cfg, firstSkipFormula)
   if (
     isFirstRow &&
     !cfg.bom &&
@@ -191,15 +205,18 @@ export function formatRowLine(
   }
 
   for (let i = 1; i < len; i++) {
+    const val = row[i]
+    const skipFormula =
+      fmt === undefined && (typeof val === 'number' || typeof val === 'bigint')
     const raw =
       fmt === undefined
-        ? coerceCellString(row[i])
-        : fmt(row[i], {
+        ? coerceCellString(val)
+        : fmt(val, {
             row: rowIndex,
             column: i,
             header: headers?.[i],
           })
-    line += delim + formatCellString(raw, cfg)
+    line += delim + formatCellString(raw, cfg, skipFormula)
   }
   return line
 }
@@ -228,11 +245,13 @@ export function formatObjectLine(
 
   const key0 = columns[0]
   const val0 = Object.hasOwn(record, key0) ? record[key0] : undefined
+  const skipFormula0 =
+    fmt === undefined && (typeof val0 === 'number' || typeof val0 === 'bigint')
   const raw0 =
     fmt === undefined
       ? coerceCellString(val0)
       : fmt(val0, { row: rowIndex, column: 0, header: key0 })
-  let line = formatCellString(raw0, cfg)
+  let line = formatCellString(raw0, cfg, skipFormula0)
   if (
     isFirstRow &&
     !cfg.bom &&
@@ -252,11 +271,13 @@ export function formatObjectLine(
   for (let i = 1; i < len; i++) {
     const key = columns[i]
     const val = Object.hasOwn(record, key) ? record[key] : undefined
+    const skipFormula =
+      fmt === undefined && (typeof val === 'number' || typeof val === 'bigint')
     const raw =
       fmt === undefined
         ? coerceCellString(val)
         : fmt(val, { row: rowIndex, column: i, header: key })
-    line += delim + formatCellString(raw, cfg)
+    line += delim + formatCellString(raw, cfg, skipFormula)
   }
   return line
 }
