@@ -354,7 +354,7 @@ async function send(resource, options) {
 
   // headers
   const _headers = new Headers(headers)
-  let body = options.body
+  let body = options.body ?? null
   if (json !== undefined) {
     _headers.set(
       'content-type',
