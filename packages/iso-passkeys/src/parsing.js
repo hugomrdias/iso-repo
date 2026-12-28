@@ -1,7 +1,69 @@
 /** biome-ignore-all lint/suspicious/noAssignInExpressions: needed */
 import { base64url } from 'iso-base/rfc4648'
 import { utf8 } from 'iso-base/utf8'
-import { cbor, cborStable } from './cbor.js'
+import { decode, decodeFirst, permissiveDecodeOptions, Tag } from 'iso-cbor'
+
+/**
+ * Real WebAuthn authenticators occasionally emit non-canonical CBOR (such as
+ * non-minimal integer/length encodings or unsorted map keys) and COSE keys use
+ * integer map keys, so decode with `useMaps: true` on top of
+ * `permissiveDecodeOptions` while keeping `maxDepth` and duplicate-key checks.
+ *
+ * @type {Readonly<import('iso-cbor/types').DecodeOptions>}
+ */
+const WEBAUTHN_CBOR_OPTIONS = Object.freeze({
+  ...permissiveDecodeOptions,
+  useMaps: true,
+  rejectDuplicateKeys: true,
+  maxRetainedBufferRatio: 0,
+})
+
+/**
+ * Recursively convert decoded CBOR `Map` values into plain objects so
+ * integer-keyed COSE keys and string-keyed WebAuthn structures remain
+ * compatible with `COSEPublicKey`, `AttestationObject`, and `cose.js`.
+ *
+ * @param {unknown} value
+ * @returns {any}
+ */
+function cborMapsToObjects(value) {
+  if (value instanceof Map) {
+    /** @type {Record<string, unknown>} */
+    const obj = {}
+    for (const [key, entryValue] of value) {
+      if (
+        typeof key !== 'string' &&
+        typeof key !== 'bigint' &&
+        !(typeof key === 'number' && Number.isInteger(key))
+      ) {
+        throw new Error('CBOR map key must be a string or integer')
+      }
+      const prop = String(key)
+      if (Object.hasOwn(obj, prop)) {
+        throw new Error('Duplicate key in CBOR map')
+      }
+      const converted = cborMapsToObjects(entryValue)
+      if (prop === '__proto__') {
+        Object.defineProperty(obj, prop, {
+          value: converted,
+          writable: true,
+          enumerable: true,
+          configurable: true,
+        })
+      } else {
+        obj[prop] = converted
+      }
+    }
+    return obj
+  }
+  if (Array.isArray(value)) {
+    return value.map(cborMapsToObjects)
+  }
+  if (value instanceof Tag) {
+    return new Tag(value.tag, cborMapsToObjects(value.value))
+  }
+  return value
+}
 
 /**
  * Parse AttestationObject as CBOR
@@ -9,11 +71,18 @@ import { cbor, cborStable } from './cbor.js'
  * @param {ArrayBuffer} buf
  */
 export function parseAttestationObject(buf) {
-  const o = cbor.decode(new Uint8Array(buf))
+  const decoded = decode(new Uint8Array(buf), WEBAUTHN_CBOR_OPTIONS)
+  if (!(decoded instanceof Map)) {
+    throw new Error('Attestation object must be a CBOR map')
+  }
+  const o = cborMapsToObjects(decoded)
+  if (!(o.authData instanceof Uint8Array)) {
+    throw new Error('Attestation object is missing authData bytes')
+  }
 
   return /** @type {import('./types').AttestationObject} */ ({
     fmt: o.fmt,
-    attSmt: o.attSmt,
+    attSmt: o.attStmt ?? o.attSmt,
     authData: parseAuthenticatorData(o.authData),
   })
 }
@@ -26,16 +95,21 @@ export function parseAttestationObject(buf) {
  * @param {Uint8Array} data
  */
 export function parseAuthenticatorData(data) {
-  if (data.byteLength < 37) {
+  const bytes =
+    data.constructor === Uint8Array
+      ? data
+      : new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+
+  if (bytes.byteLength < 37) {
     throw new Error(
-      `Authenticator data has ${data.byteLength} bytes, expected at least 37 bytes.`
+      `Authenticator data has ${bytes.byteLength} bytes, expected at least 37 bytes.`
     )
   }
   let pointer = 0
 
-  const dataView = new DataView(data.buffer, data.byteOffset, data.length)
-  const rpIdHash = data.slice(pointer, (pointer += 32))
-  const flagsBytes = data.slice(pointer, (pointer += 1))
+  const dataView = new DataView(bytes.buffer, bytes.byteOffset, bytes.length)
+  const rpIdHash = bytes.slice(pointer, (pointer += 32))
+  const flagsBytes = bytes.slice(pointer, (pointer += 1))
   const flagsInt = flagsBytes[0]
 
   // Bit positions can be referenced here:
@@ -51,7 +125,7 @@ export function parseAuthenticatorData(data) {
     flagsInt,
   }
 
-  const signCountBytes = data.slice(pointer, pointer + 4)
+  const signCountBytes = bytes.slice(pointer, pointer + 4)
   const signCount = dataView.getUint32(pointer, false)
   pointer += 4
 
@@ -65,38 +139,55 @@ export function parseAuthenticatorData(data) {
   let credentialPublicKey
 
   if (flags.at) {
-    aaguid = data.slice(pointer, (pointer += 16))
+    if (bytes.byteLength < pointer + 18) {
+      throw new Error(
+        'Authenticator data truncated before attested credential header'
+      )
+    }
+
+    aaguid = bytes.slice(pointer, (pointer += 16))
 
     const credIDLen = dataView.getUint16(pointer)
     pointer += 2
 
-    credentialID = data.slice(pointer, (pointer += credIDLen))
+    if (bytes.byteLength < pointer + credIDLen) {
+      throw new Error('Authenticator data truncated inside credential ID')
+    }
 
-    // Decode the next CBOR item in the buffer, then re-encode it back to a Buffer
-    const bytes = data.slice(pointer)
-    const firstDecoded = cborStable.decode(bytes)
-    const firstEncoded = cborStable.encode(firstDecoded)
+    credentialID = bytes.slice(pointer, (pointer += credIDLen))
 
-    credentialPublicKeyBytes = firstEncoded
+    const [decodedKey, bytesRead] = decodeFirst(
+      bytes.subarray(pointer),
+      WEBAUTHN_CBOR_OPTIONS
+    )
+    if (!(decodedKey instanceof Map)) {
+      throw new Error('Credential public key must be a CBOR map')
+    }
 
-    // TODO parse into a human readable json
-    credentialPublicKey = cbor.decode(credentialPublicKeyBytes)
-
-    pointer += firstEncoded.byteLength
+    credentialPublicKeyBytes = bytes.slice(pointer, pointer + bytesRead)
+    credentialPublicKey = cborMapsToObjects(decodedKey)
+    pointer += bytesRead
   }
 
   let extensionsData
   let extensionsDataBytes
 
   if (flags.ed) {
-    const firstDecoded = cborStable.decode(data.slice(pointer))
-    extensionsDataBytes = cborStable.encode(firstDecoded)
-    extensionsData = cbor.decode(extensionsDataBytes)
-    pointer += extensionsDataBytes.byteLength
+    const [decodedExtensions, bytesRead] = decodeFirst(
+      bytes.subarray(pointer),
+      WEBAUTHN_CBOR_OPTIONS
+    )
+    if (!(decodedExtensions instanceof Map)) {
+      throw new Error('Extensions data must be a CBOR map')
+    }
+
+    extensionsDataBytes = bytes.slice(pointer, pointer + bytesRead)
+    extensionsData = cborMapsToObjects(decodedExtensions)
+    pointer += bytesRead
   }
 
   // Pointer should be at the end of the authenticator data, otherwise too much data was sent
-  if (data.byteLength > pointer) {
+  if (bytes.byteLength > pointer) {
     throw new Error('Leftover bytes detected while parsing authenticator data')
   }
 
