@@ -120,8 +120,9 @@ creates the `release:ready` label when it is installed on main.
    `release:ready` to several at once in the GitHub PR list. This authorizes
    automatic squash merges, including subsequent Release Please updates.
    Remove the label from an open PR to withdraw it.
-2. The queue checks the current PR head, CI against main, mergeability and
-   release files. It merges one eligible PR at a time. If a runtime dependency
+2. The queue waits for the release branch to include the latest commit on
+   main, even if CI already passed. It checks CI on the updated head,
+   mergeability and release files before merging one PR at a time. If a runtime dependency
    has an open release PR, label that PR too or its dependents will wait.
    For example, select both `iso-ip-codec` and `iso-dns` to release them in order.
    Unrelated selected packages can proceed while a dependency is unselected.

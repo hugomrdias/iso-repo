@@ -67,6 +67,8 @@ function setup() {
         },
       },
       repos: {
+        compareCommitsWithBasehead: () =>
+          data({ merge_base_commit: { sha: main } }),
         getCollaboratorPermissionLevel: () => data({ permission: 'write' }),
         getContent: ({ path, ref }) => {
           const pkg = JSON.parse(readFileSync(path, 'utf8'))
@@ -120,6 +122,35 @@ test('follows transitive runtime dependencies but skips dev dependencies', () =>
     'iso-web',
   ])
   assert.deepEqual(blockers('iso-web', new Set(['iso-kv'])), [])
+})
+
+test('green CI still waits for the release head to include main', async () => {
+  const q = setup()
+  const files = q.api.pulls.listFiles
+  q.api.pulls.listFiles = assert.fail
+  const comparisons = []
+  q.api.repos.compareCommitsWithBasehead = ({ basehead }) => {
+    comparisons.push(basehead)
+    const sha = basehead === `${main}...refreshed` ? main : 'older-main'
+    return { data: { merge_base_commit: { sha } } }
+  }
+  await q.tick()
+  assert.deepEqual(q.changes, [])
+
+  q.ip.head.sha = 'refreshed'
+  q.api.pulls.listFiles = files
+  await q.tick()
+  assert.deepEqual(comparisons, [`${main}...head-2`, `${main}...refreshed`])
+  assert.deepEqual(q.changes, [['squash', 2, 'refreshed']])
+})
+
+test('an unavailable ancestry check prevents merging', async () => {
+  const q = setup()
+  q.api.repos.compareCommitsWithBasehead = () => {
+    throw new Error('comparison unavailable')
+  }
+  await assert.rejects(q.tick(), /comparison unavailable/)
+  assert.deepEqual(q.changes, [])
 })
 
 test('merges just the dependency, pinned to the checked SHA', async () => {

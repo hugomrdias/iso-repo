@@ -227,6 +227,17 @@ export async function advance(github, repo, main, log, npm) {
       log(`Waiting for CI against current main: ${name}`)
       continue
     }
+    // CI can pass on GitHub's synthetic merge even when the branch is stale.
+    // Check ancestry before comparing release files against the new manifest.
+    const comparison = await get(api.repos.compareCommitsWithBasehead, {
+      basehead: `${main}...${sha}`,
+      per_page: 1,
+    })
+    if (comparison.merge_base_commit.sha !== main) {
+      log(`Waiting for Release Please to update ${name} with main at ${main}`)
+      continue
+    }
+
     await verifyRelease(api, name, candidate)
     const pr = await pull(candidate.number)
     if (
