@@ -2,6 +2,7 @@
   "packages/iso-base": "5.0.0",
   "packages/iso-cbor": "0.2.0",
   "packages/iso-hash": "0.1.0",
+  "packages/iso-ip-codec": "0.1.0",
   "packages/iso-yaml-codec": "0.1.0",
   "packages/iso-passkeys": "1.0.0",
   "packages/iso-did": "5.0.0",
