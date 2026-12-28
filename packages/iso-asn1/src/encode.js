@@ -6,6 +6,7 @@
 
 import { Asn1Error } from './errors.js'
 import {
+  compareSlices,
   lengthByteLength,
   Tag,
   TagClass,
@@ -23,30 +24,8 @@ const DEFAULT_MAX_NODES = 100_000
 const DEFAULT_MAX_BYTES = 16 * 1024 * 1024
 
 /**
- * Compare two encoded SET / SET OF member spans inside `buf` lexicographically
- * by encoded DER octets (X.690 §11.6).
- *
- * @param {Uint8Array} buf
- * @param {{ start: number, len: number }} a
- * @param {{ start: number, len: number }} b
- * @returns {number}
- */
-function compareEncodedSetItems(buf, a, b) {
-  const minLen = Math.min(a.len, b.len)
-  const aStart = a.start
-  const bStart = b.start
-  for (let i = 0; i < minLen; i++) {
-    const diff = buf[aStart + i] - buf[bStart + i]
-    if (diff !== 0) {
-      return diff
-    }
-  }
-  return a.len - b.len
-}
-
-/**
  * Sort encoded children of a DER `SET` in-place inside `out[contentStart..contentEnd)`
- * only if they are out of canonical order (zero-copy when already sorted).
+ * only when out of canonical octet order (zero-copy when already sorted).
  *
  * @param {Uint8Array} out
  * @param {number} contentStart
@@ -56,7 +35,9 @@ function compareEncodedSetItems(buf, a, b) {
 function sortSetRegionInPlace(out, contentStart, contentEnd, items) {
   let sorted = true
   for (let i = 1; i < items.length; i++) {
-    if (compareEncodedSetItems(out, items[i - 1], items[i]) > 0) {
+    const a = items[i - 1]
+    const b = items[i]
+    if (compareSlices(out, a.start, a.len, out, b.start, b.len) > 0) {
       sorted = false
       break
     }
@@ -65,13 +46,14 @@ function sortSetRegionInPlace(out, contentStart, contentEnd, items) {
     return
   }
 
-  // Snapshot the unsorted SET content region and copy items back in canonical order
   const snapshot = out.slice(contentStart, contentEnd)
   const relItems = items.map((item) => ({
     start: item.start - contentStart,
     len: item.len,
   }))
-  relItems.sort((a, b) => compareEncodedSetItems(snapshot, a, b))
+  relItems.sort((a, b) =>
+    compareSlices(snapshot, a.start, a.len, snapshot, b.start, b.len)
+  )
 
   let writePos = contentStart
   for (let i = 0; i < relItems.length; i++) {
@@ -84,16 +66,13 @@ function sortSetRegionInPlace(out, contentStart, contentEnd, items) {
 /**
  * Encode an ASN.1 node tree into canonical DER bytes.
  *
- * Uses an iterative two-pass algorithm (size pass + single-buffer write pass)
- * with zero recursion and automatic DER `SET` canonical sorting by default.
- *
  * @param {Asn1NodeInput} root
  * @param {EncodeOptions} [options]
  * @returns {Uint8Array<ArrayBuffer>}
  */
 export function encode(root, options) {
   if (root === null || typeof root !== 'object') {
-    throw new Asn1Error('INVALID_INPUT', 'Expected ASN.1 node object to encode')
+    throw new Asn1Error('INVALID_INPUT', 'Expected ASN.1 node')
   }
 
   const sortSets = options?.sortSets ?? true
@@ -102,7 +81,6 @@ export function encode(root, options) {
   const maxBytes = options?.maxBytes ?? DEFAULT_MAX_BYTES
 
   /**
-   * Flat pre-order list of normalized node records so Pass 2 never re-validates.
    * @type {{
    *   tagClass: TagClassValue,
    *   constructed: boolean,
@@ -115,55 +93,43 @@ export function encode(root, options) {
    * }[]}
    */
   const records = []
-
-  // Pass 1: iterative pre-order traversal to validate and assign record indices,
-  // followed by reverse-order bottom-up length accumulation.
   /** @type {{ node: Asn1NodeInput, parentIndex: number, depth: number }[]} */
   const visitStack = [{ node: root, parentIndex: -1, depth: 0 }]
 
   while (visitStack.length > 0) {
-    const entry =
+    const { node, parentIndex, depth } =
       /** @type {{ node: Asn1NodeInput, parentIndex: number, depth: number }} */ (
         visitStack.pop()
       )
-    const { node, parentIndex, depth } = entry
-
     if (records.length >= maxNodes) {
-      throw new Asn1Error(
-        'MAX_NODES_EXCEEDED',
-        `ASN.1 structure exceeds maximum node limit (${maxNodes})`
-      )
+      throw new Asn1Error('MAX_NODES_EXCEEDED', 'Exceeded maxNodes')
     }
 
     const tagClass = /** @type {TagClassValue} */ (
       node.tagClass ?? TagClass.UNIVERSAL
     )
     if (tagClass < 0 || tagClass > 3 || (tagClass | 0) !== tagClass) {
-      throw new Asn1Error('INVALID_TAG', 'Invalid ASN.1 tag class')
+      throw new Asn1Error('INVALID_TAG', 'Invalid tag class')
     }
 
     const tagNumber = node.tagNumber
     const hasChildren = Array.isArray(node.children)
     const constructed = node.constructed ?? hasChildren
 
-    if (tagClass === TagClass.UNIVERSAL) {
-      if (
-        (tagNumber === Tag.SEQUENCE || tagNumber === Tag.SET) &&
-        !constructed
-      ) {
-        throw new Asn1Error(
-          'INVALID_CONSTRUCTED',
-          'Universal SEQUENCE/SET must be constructed'
-        )
-      }
+    if (
+      tagClass === TagClass.UNIVERSAL &&
+      !constructed &&
+      (tagNumber === Tag.SEQUENCE || tagNumber === Tag.SET)
+    ) {
+      throw new Asn1Error(
+        'INVALID_CONSTRUCTED',
+        'SEQUENCE/SET must be constructed'
+      )
     }
 
     if (constructed && hasChildren) {
       if (depth >= maxDepth) {
-        throw new Asn1Error(
-          'MAX_DEPTH_EXCEEDED',
-          `ASN.1 nesting exceeds maximum depth (${maxDepth})`
-        )
+        throw new Asn1Error('MAX_DEPTH_EXCEEDED', 'Exceeded maxDepth')
       }
       const children = /** @type {readonly Asn1NodeInput[]} */ (node.children)
       const recIndex = records.length
@@ -177,14 +143,10 @@ export function encode(root, options) {
         byteLength: 0,
         parentIndex,
       })
-      // Push children in reverse so pop() visits them in left-to-right order
       for (let i = children.length - 1; i >= 0; i--) {
         const child = children[i]
         if (child === null || typeof child !== 'object') {
-          throw new Asn1Error(
-            'INVALID_INPUT',
-            'Expected ASN.1 child node object'
-          )
+          throw new Asn1Error('INVALID_INPUT', 'Expected ASN.1 child node')
         }
         visitStack.push({
           node: child,
@@ -195,28 +157,25 @@ export function encode(root, options) {
     } else {
       const value = node.value
       if (value !== undefined && !(value instanceof Uint8Array)) {
-        throw new Asn1Error(
-          'INVALID_INPUT',
-          'ASN.1 node value must be a Uint8Array'
-        )
+        throw new Asn1Error('INVALID_INPUT', 'Node value must be Uint8Array')
       }
-      const contentLen = value === undefined ? 0 : value.length
-      const totalLen =
-        tagLength(tagNumber) + lengthByteLength(contentLen) + contentLen
+      const contentLength = value === undefined ? 0 : value.length
       records.push({
         tagClass,
         constructed,
         tagNumber,
         value,
         childCount: 0,
-        contentLength: contentLen,
-        byteLength: totalLen,
+        contentLength,
+        byteLength:
+          tagLength(tagNumber) +
+          lengthByteLength(contentLength) +
+          contentLength,
         parentIndex,
       })
     }
   }
 
-  // Bottom-up length accumulation in reverse pre-order (children always come after parents)
   for (let i = records.length - 1; i >= 0; i--) {
     const rec = records[i]
     if (rec.value === undefined && rec.constructed) {
@@ -229,48 +188,29 @@ export function encode(root, options) {
       const parent = records[rec.parentIndex]
       parent.contentLength += rec.byteLength
       if (parent.contentLength > maxBytes) {
-        throw new Asn1Error(
-          'MAX_BYTES_EXCEEDED',
-          `Encoded ASN.1 output exceeds maximum byte limit (${maxBytes})`
-        )
+        throw new Asn1Error('MAX_BYTES_EXCEEDED', 'Output exceeds maxBytes')
       }
     }
   }
 
   const totalBytes = records[0].byteLength
   if (totalBytes > maxBytes) {
-    throw new Asn1Error(
-      'MAX_BYTES_EXCEEDED',
-      `Encoded ASN.1 output exceeds maximum byte limit (${maxBytes})`
-    )
+    throw new Asn1Error('MAX_BYTES_EXCEEDED', 'Output exceeds maxBytes')
   }
 
-  // Pass 2: single allocation + sequential pre-order write + post-order SET sorting
   const out = new Uint8Array(totalBytes)
   let pos = 0
-
-  /**
-   * Stack of active multi-child SET frames awaiting canonical post-order sort.
-   * @type {{
-   *   parentIndex: number,
-   *   contentStart: number,
-   *   contentEnd: number,
-   *   items: { start: number, len: number }[],
-   * }[]}
-   */
+  /** @type {{ parentIndex: number, contentStart: number, contentEnd: number, items: { start: number, len: number }[] }[]} */
   const setStack = []
 
   for (let i = 0; i < records.length; i++) {
     const rec = records[i]
-    const tlvStart = pos
-
-    // Track direct children of the active SET frame on top of setStack
     if (
       setStack.length > 0 &&
       rec.parentIndex === setStack[setStack.length - 1].parentIndex
     ) {
       setStack[setStack.length - 1].items.push({
-        start: tlvStart,
+        start: pos,
         len: rec.byteLength,
       })
     }
@@ -295,20 +235,19 @@ export function encode(root, options) {
       })
     }
 
-    // Close and sort any completed SET containers (innermost first)
     while (
       setStack.length > 0 &&
       pos === setStack[setStack.length - 1].contentEnd
     ) {
-      const setFrame =
+      const frame =
         /** @type {{ contentStart: number, contentEnd: number, items: { start: number, len: number }[] }} */ (
           setStack.pop()
         )
       sortSetRegionInPlace(
         out,
-        setFrame.contentStart,
-        setFrame.contentEnd,
-        setFrame.items
+        frame.contentStart,
+        frame.contentEnd,
+        frame.items
       )
     }
   }

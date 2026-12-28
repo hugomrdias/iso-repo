@@ -107,32 +107,32 @@ const rawSig = ecdsaDerToRaw(derSig, 32)
 
 ## Benchmarks
 
-Measured on Node.js `v26.13.1` (Apple Silicon) via [`bench/bench.js`](./bench/bench.js) with all default strict DER security guards enabled; sizes are `esbuild --minify` + `gzip -9`.
+Measured on Node.js `v26.15.1` (Apple Silicon) via [`bench/bench.js`](./bench/bench.js) with all default strict DER security guards enabled; sizes are `esbuild --minify` + `gzip -9`.
 
 ### Overview — X.509v3 Certificate (RSA-2048, 973 B DER)
 
 | Library                                 |    Throughput |     Memory | Size (gzip) |  Deps |
 | :-------------------------------------- | ------------: | ---------: | ----------: | ----: |
-| **`iso-asn1`** (`decode` TLV)           | **244 MiB/s** | **1.0 KB** |  **8.4 KB** | **0** |
-| **`iso-asn1/pki`** (`parseCertificate`) |    95.0 MiB/s |     2.9 KB |     12.5 KB | **0** |
-| `node-forge` (`asn1.fromDer`)           |     134 MiB/s |     1.5 KB |     80.9 KB |     0 |
-| `node-forge` (`certificateFromAsn1`)    |    27.0 MiB/s |    31.3 KB |     80.9 KB |     0 |
-| `asn1js` (`fromBER`)                    |     9.1 MiB/s |     3.0 KB |     17.7 KB |     3 |
-| `@peculiar/x509` (`X509Certificate`)    |     5.3 MiB/s |     7.0 KB |     59.4 KB |    11 |
+| **`iso-asn1`** (`decode` TLV)           | **246 MiB/s** | **1.2 KB** |  **7.8 KB** | **0** |
+| **`iso-asn1/pki`** (`parseCertificate`) |    94.8 MiB/s |     2.8 KB |     11.3 KB | **0** |
+| `node-forge` (`asn1.fromDer`)           |     199 MiB/s |     1.2 KB |     81.0 KB |     0 |
+| `node-forge` (`certificateFromAsn1`)    |    29.8 MiB/s |    30.7 KB |     81.0 KB |     0 |
+| `asn1js` (`fromBER`)                    |     9.2 MiB/s |     2.1 KB |     17.7 KB |     3 |
+| `@peculiar/x509` (`X509Certificate`)    |     5.2 MiB/s |     8.2 KB |     59.5 KB |    11 |
 
 ### Workloads (MiB/s)
 
 | Workload                            | `iso-asn1` | `node-forge` | `asn1.js` | `asn1js` | `@peculiar/x509` |
 | :---------------------------------- | ---------: | -----------: | --------: | -------: | ---------------: |
-| DER Decode — X.509v3 Cert (973 B)   |    **244** |          134 |         — |      9.1 |                — |
-| Full X.509v3 Cert Parse (973 B)     |   **95.0** |         27.0 |         — |        — |              5.3 |
-| DER Encode — X.509v3 Cert (973 B)   |    **370** |          256 |         — |     14.5 |                — |
-| PEM Decode — X.509v3 Cert (1,375 B) |    **198** |         33.6 |         — |        — |              6.8 |
-| SPKI Decode — EC P-256 (91 B)       |    **163** |         33.1 |       109 |     11.8 |                — |
-| ECDSA DER → Raw P1363 (70 B)        |    **596** |            — |       129 |     29.4 |                — |
+| DER Decode — X.509v3 Cert (973 B)   |    **246** |          199 |         — |      9.2 |                — |
+| Full X.509v3 Cert Parse (973 B)     |   **94.8** |         29.8 |         — |        — |              5.2 |
+| DER Encode — X.509v3 Cert (973 B)   |    **410** |          258 |         — |     15.3 |                — |
+| PEM Decode — X.509v3 Cert (1,375 B) |  **1,243** |         34.3 |         — |        — |              6.8 |
+| SPKI Decode — EC P-256 (91 B)       |        158 |      **209** |       109 |     10.0 |                — |
+| ECDSA DER → Raw P1363 (71 B)        |    **651** |            — |       135 |     28.8 |                — |
 
-- **Tree-shaken subpaths**: `iso-asn1/pem` (`2.1 KB`), `iso-asn1/primitives` (`2.6 KB`), `iso-asn1` root (`8.4 KB`), `iso-asn1/pki` (`12.5 KB`), and all subpaths combined (`15.5 KB` gzip, vs `19.6 KB` for Node-only `asn1.js`).
-- **ECDSA P-256 throughput**: `8.92M ops/s` (`ecdsaDerToRaw`) and `4.61M ops/s` (`ecdsaRawToDer`) with zero intermediate AST allocations.
+- **Tree-shaken subpaths**: `iso-asn1/pem` (`2.1 KB`), `iso-asn1/primitives` (`2.4 KB`), `iso-asn1` root (`7.8 KB`), `iso-asn1/pki` (`11.3 KB`), and all subpaths combined (`14.3 KB` gzip, vs `19.6 KB` for Node-only `asn1.js`).
+- **ECDSA & PEM throughput**: `9.61M ops/s` (`ecdsaDerToRaw`), `4.71M ops/s` (`ecdsaRawToDer`), and `948k ops/s` (`decodePem` via native `Uint8Array.fromBase64` fast-path with zero-dep JS fallback).
 
 Run locally:
 

@@ -114,6 +114,16 @@ describe('iso-asn1/pem (RFC 7468)', () => {
       (err) => err instanceof Asn1Error && err.code === 'INVALID_BASE64'
     )
 
+    // Embedded space/tab/form-feed in strict PEM base64 body rejected
+    assert.throws(
+      () => decodePem('-----BEGIN TEST-----\nAA ==\n-----END TEST-----\n'),
+      (err) => err instanceof Asn1Error && err.code === 'INVALID_BASE64'
+    )
+    assert.throws(
+      () => decodePem('-----BEGIN TEST-----\nAA\t==\n-----END TEST-----\n'),
+      (err) => err instanceof Asn1Error && err.code === 'INVALID_BASE64'
+    )
+
     // Invalid base64 length (not divisible by 4)
     assert.throws(
       () => decodePem('-----BEGIN TEST-----\nAAA\n-----END TEST-----\n'),

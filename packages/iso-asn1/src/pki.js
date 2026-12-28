@@ -9,6 +9,7 @@ import { decode } from './decode.js'
 import { encode } from './encode.js'
 import { Asn1Error } from './errors.js'
 import {
+  compareSlices,
   decodeOid,
   lengthByteLength,
   Tag,
@@ -23,6 +24,7 @@ import {
   asn1OctetString,
   asn1Oid,
   asn1Sequence,
+  bytesToHex,
   decodeBitString,
   decodeBoolean,
   decodeInteger,
@@ -34,6 +36,7 @@ import {
 /**
  * @import {
  *   AlgorithmIdentifier,
+ *   Asn1ErrorCode,
  *   Asn1Node,
  *   Asn1NodeInput,
  *   BasicConstraints,
@@ -53,11 +56,8 @@ import {
  * } from './types.js'
  */
 
-/**
- * Common PKI, X.509, X.500, and cryptographic OIDs.
- */
+/** Common PKI, X.509, X.500, and cryptographic OIDs. */
 export const Oid = Object.freeze({
-  // Public / private key algorithms
   RSA_ENCRYPTION: '1.2.840.113549.1.1.1',
   RSASSA_PSS: '1.2.840.113549.1.1.10',
   EC_PUBLIC_KEY: '1.2.840.10045.2.1',
@@ -66,13 +66,11 @@ export const Oid = Object.freeze({
   X25519: '1.3.101.110',
   X448: '1.3.101.111',
 
-  // Named elliptic curves
   P256: '1.2.840.10045.3.1.7',
   P384: '1.3.132.0.34',
   P521: '1.3.132.0.35',
   SECP256K1: '1.3.132.0.10',
 
-  // Signature algorithms
   SHA1_WITH_RSA: '1.2.840.113549.1.1.5',
   SHA256_WITH_RSA: '1.2.840.113549.1.1.11',
   SHA384_WITH_RSA: '1.2.840.113549.1.1.12',
@@ -82,13 +80,11 @@ export const Oid = Object.freeze({
   ECDSA_WITH_SHA384: '1.2.840.10045.4.3.3',
   ECDSA_WITH_SHA512: '1.2.840.10045.4.3.4',
 
-  // Hash algorithms
   SHA1: '1.3.14.3.2.26',
   SHA256: '2.16.840.1.101.3.4.2.1',
   SHA384: '2.16.840.1.101.3.4.2.2',
   SHA512: '2.16.840.1.101.3.4.2.3',
 
-  // X.500 Distinguished Name attribute types
   CN: '2.5.4.3',
   SERIAL_NUMBER: '2.5.4.5',
   C: '2.5.4.6',
@@ -99,7 +95,6 @@ export const Oid = Object.freeze({
   DC: '0.9.2342.19200300.100.1.25',
   EMAIL: '1.2.840.113549.1.9.1',
 
-  // X.509 Extensions & PKCS#9
   SUBJECT_KEY_IDENTIFIER: '2.5.29.14',
   KEY_USAGE: '2.5.29.15',
   SUBJECT_ALT_NAME: '2.5.29.17',
@@ -122,6 +117,16 @@ const DN_SHORT_NAMES = Object.freeze({
   [Oid.EMAIL]: 'emailAddress',
 })
 
+/** @type {Record<string, 'commonName' | 'organization' | 'organizationalUnit' | 'country' | 'locality' | 'state'>} */
+const DN_FIELD_KEYS = Object.freeze({
+  [Oid.CN]: 'commonName',
+  [Oid.O]: 'organization',
+  [Oid.OU]: 'organizationalUnit',
+  [Oid.C]: 'country',
+  [Oid.L]: 'locality',
+  [Oid.ST]: 'state',
+})
+
 /** @type {readonly KeyUsageName[]} */
 const KEY_USAGE_NAMES = Object.freeze([
   'digitalSignature',
@@ -135,280 +140,257 @@ const KEY_USAGE_NAMES = Object.freeze([
   'decipherOnly',
 ])
 
-const HEX_CHARS = '0123456789abcdef'
+/** Bitmask of universal string tag numbers handled by `decodeString()`. */
+const STRING_TAG_MASK =
+  (1 << Tag.UTF8_STRING) |
+  (1 << Tag.NUMERIC_STRING) |
+  (1 << Tag.PRINTABLE_STRING) |
+  (1 << Tag.T61_STRING) |
+  (1 << Tag.VIDEOTEX_STRING) |
+  (1 << Tag.IA5_STRING) |
+  (1 << Tag.GRAPHIC_STRING) |
+  (1 << Tag.VISIBLE_STRING) |
+  (1 << Tag.GENERAL_STRING) |
+  (1 << Tag.UNIVERSAL_STRING) |
+  (1 << Tag.BMP_STRING)
 
 /**
- * Convert bytes to lowercase hex string.
- *
- * @param {Uint8Array} bytes
- * @returns {string}
+ * @template {ArrayBufferLike} [T=ArrayBuffer]
+ * @param {Uint8Array<T>} source
+ * @param {Asn1Node} node
+ * @returns {Uint8Array<T>}
  */
-function toHex(bytes) {
-  let out = ''
-  for (let i = 0; i < bytes.length; i++) {
-    const b = bytes[i]
-    out += HEX_CHARS[b >>> 4] + HEX_CHARS[b & 0x0f]
-  }
-  return out
+function sliceRaw(source, node) {
+  return source.subarray(node.offset, node.offset + node.byteLength)
 }
 
 /**
- * Compare two Uint8Arrays for exact byte equality.
- *
- * @param {Uint8Array} a
- * @param {Uint8Array} b
+ * @param {Asn1Node} node
+ * @param {number} tagNumber
+ * @param {boolean} [constructed]
  * @returns {boolean}
  */
-function bytesEqual(a, b) {
-  if (a.length !== b.length) {
-    return false
-  }
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) {
-      return false
-    }
-  }
-  return true
+function isUniversal(node, tagNumber, constructed = false) {
+  return (
+    node.tagClass === TagClass.UNIVERSAL &&
+    node.constructed === constructed &&
+    node.tagNumber === tagNumber
+  )
 }
 
 /**
- * Compare two `Uint8Array` buffers lexicographically.
- *
- * @param {Uint8Array} a
- * @param {Uint8Array} b
- * @returns {number}
+ * @param {Asn1Node} node
+ * @param {number} tagNumber
+ * @returns {boolean}
  */
-function compareBytes(a, b) {
-  const minLen = Math.min(a.length, b.length)
-  for (let i = 0; i < minLen; i++) {
-    const diff = a[i] - b[i]
-    if (diff !== 0) {
-      return diff
-    }
-  }
-  return a.length - b.length
+function isContext(node, tagNumber) {
+  return node.tagClass === TagClass.CONTEXT && node.tagNumber === tagNumber
 }
 
 /**
- * Verify that children of an IMPLICIT `SET OF` container (such as PKCS#8 or
- * CSR `[0] IMPLICIT Attributes`) are in canonical DER octet order (X.690 §11.6).
+ * Assert `node` is a constructed container with `(tagClass, tagNumber)` and
+ * optional child-count bounds `[minLen, maxLen]`.
+ *
+ * @param {Asn1Node} node
+ * @param {number} tagClass
+ * @param {number} tagNumber
+ * @param {Asn1ErrorCode} code
+ * @param {string} label
+ * @param {number} [minLen]
+ * @param {number} [maxLen]
+ * @returns {Asn1Node[]}
+ */
+function expectContainer(
+  node,
+  tagClass,
+  tagNumber,
+  code,
+  label,
+  minLen = 0,
+  maxLen = Number.POSITIVE_INFINITY
+) {
+  if (
+    node.tagClass !== tagClass ||
+    !node.constructed ||
+    node.tagNumber !== tagNumber ||
+    node.children === undefined
+  ) {
+    throw new Asn1Error(code, `Expected ${label}`, node.offset)
+  }
+  const len = node.children.length
+  if (len < minLen || len > maxLen) {
+    throw new Asn1Error(code, `Invalid ${label} element count`, node.offset)
+  }
+  return node.children
+}
+
+/**
+ * @param {Asn1Node} node
+ * @param {Asn1ErrorCode} code
+ * @param {string} label
+ * @param {number} [minLen]
+ * @param {number} [maxLen]
+ * @returns {Asn1Node[]}
+ */
+function expectSeq(node, code, label, minLen, maxLen) {
+  return expectContainer(
+    node,
+    TagClass.UNIVERSAL,
+    Tag.SEQUENCE,
+    code,
+    label,
+    minLen,
+    maxLen
+  )
+}
+
+/**
+ * @param {Asn1Node} node
+ * @param {Asn1ErrorCode} code
+ * @param {string} label
+ * @returns {string}
+ */
+function readOidNode(node, code, label) {
+  if (!isUniversal(node, Tag.OBJECT_IDENTIFIER)) {
+    throw new Asn1Error(code, `Expected OID for ${label}`, node.offset)
+  }
+  return decodeOid(node.value)
+}
+
+/**
+ * Decode a BIT STRING requiring 0 unused bits.
+ *
+ * @template {ArrayBufferLike} [T=ArrayBuffer]
+ * @param {Asn1Node | Uint8Array} input
+ * @param {Asn1ErrorCode} code
+ * @param {string} label
+ * @param {boolean} [strict]
+ * @returns {Uint8Array<T>}
+ */
+function readAlignedBitString(input, code, label, strict = true) {
+  const bs = decodeBitString(input, { strict })
+  if (bs.unusedBits !== 0) {
+    throw new Asn1Error(
+      code,
+      `${label} BIT STRING must have 0 unused bits`,
+      input instanceof Uint8Array ? 0 : input.offset
+    )
+  }
+  return /** @type {Uint8Array<T>} */ (bs.bytes)
+}
+
+/**
+ * Verify children of a schema-known `SET OF` are sorted in canonical DER octet order.
  *
  * @param {Uint8Array} source
  * @param {readonly Asn1Node[]} children
  */
 function assertCanonicalSetOfOrder(source, children) {
   for (let i = 1; i < children.length; i++) {
-    const prev = children[i - 1]
-    const curr = children[i]
-    const minLen = Math.min(prev.byteLength, curr.byteLength)
-    let cmp = 0
-    for (let j = 0; j < minLen; j++) {
-      const diff = source[prev.offset + j] - source[curr.offset + j]
-      if (diff !== 0) {
-        cmp = diff
-        break
-      }
-    }
-    if (cmp === 0) {
-      cmp = prev.byteLength - curr.byteLength
-    }
-    if (cmp > 0) {
+    const a = children[i - 1]
+    const b = children[i]
+    if (
+      compareSlices(
+        source,
+        a.offset,
+        a.byteLength,
+        source,
+        b.offset,
+        b.byteLength
+      ) > 0
+    ) {
       throw new Asn1Error(
         'NON_CANONICAL_SET_ORDER',
-        'DER IMPLICIT SET OF attributes are not in canonical ascending order',
-        curr.offset
+        'DER SET OF not in canonical order',
+        b.offset
       )
     }
   }
 }
 
 /**
- * Read a small non-negative PKI version field strictly requiring universal
- * primitive `Tag.INTEGER` (rejecting `ENUMERATED` and oversized INTEGERs in O(1)).
+ * Read a small non-negative PKI version INTEGER strictly (rejecting ENUMERATED & oversized values in O(1)).
  *
  * @param {Asn1Node} node
- * @param {import('./types.js').Asn1ErrorCode} errorCode
+ * @param {Asn1ErrorCode} code
  * @param {number} maxVersion
  * @param {string} label
  * @returns {number}
  */
-function readPkiVersion(node, errorCode, maxVersion, label) {
-  if (
-    node.tagClass !== TagClass.UNIVERSAL ||
-    node.constructed ||
-    node.tagNumber !== Tag.INTEGER
-  ) {
-    throw new Asn1Error(
-      errorCode,
-      `${label} version must be an INTEGER`,
-      node.offset
-    )
+function readPkiVersion(node, code, maxVersion, label) {
+  if (!isUniversal(node, Tag.INTEGER)) {
+    throw new Asn1Error(code, `${label} version must be INTEGER`, node.offset)
   }
   if (node.value.length !== 1 || node.value[0] > maxVersion) {
-    throw new Asn1Error(errorCode, `Unsupported ${label} version`, node.offset)
+    throw new Asn1Error(code, `Unsupported ${label} version`, node.offset)
   }
   return node.value[0]
 }
 
 /**
- * Slice the complete raw TLV of `node` from `source` (zero copy).
- *
- * @template {ArrayBufferLike} [T=ArrayBuffer]
- * @param {Uint8Array<T>} source
  * @param {Asn1Node} node
- * @returns {Uint8Array<T>}
- */
-function sliceNodeRaw(source, node) {
-  return source.subarray(node.offset, node.offset + node.byteLength)
-}
-
-/**
- * Assert that `node` is a universal constructed SEQUENCE and return its children.
- *
- * @param {Asn1Node} node
- * @param {import('./types.js').Asn1ErrorCode} errorCode
- * @param {string} label
- * @returns {Asn1Node[]}
- */
-function expectSequence(node, errorCode, label) {
-  if (
-    node.tagClass !== TagClass.UNIVERSAL ||
-    !node.constructed ||
-    node.tagNumber !== Tag.SEQUENCE ||
-    node.children === undefined
-  ) {
-    throw new Asn1Error(
-      errorCode,
-      `Expected SEQUENCE for ${label}`,
-      node.offset
-    )
-  }
-  return node.children
-}
-
-/**
- * Decode an X.509 `AlgorithmIdentifier` SEQUENCE node.
- *
- * @param {Asn1Node} node
- * @param {import('./types.js').Asn1ErrorCode} errorCode
+ * @param {Asn1ErrorCode} code
  * @returns {AlgorithmIdentifier}
  */
-function parseAlgorithmIdentifier(node, errorCode) {
-  const ch = expectSequence(node, errorCode, 'AlgorithmIdentifier')
-  if (ch.length < 1 || ch.length > 2) {
-    throw new Asn1Error(
-      errorCode,
-      'AlgorithmIdentifier must have 1 or 2 elements',
-      node.offset
-    )
-  }
-  const oidNode = ch[0]
-  if (
-    oidNode.tagClass !== TagClass.UNIVERSAL ||
-    oidNode.constructed ||
-    oidNode.tagNumber !== Tag.OBJECT_IDENTIFIER
-  ) {
-    throw new Asn1Error(
-      errorCode,
-      'AlgorithmIdentifier algorithm must be an OBJECT IDENTIFIER',
-      oidNode.offset
-    )
-  }
-  const algorithm = decodeOid(oidNode.value)
-  if (ch.length === 2) {
-    return { algorithm, parameters: ch[1] }
-  }
-  return { algorithm }
+function parseAlgorithmIdentifier(node, code) {
+  const ch = expectSeq(node, code, 'AlgorithmIdentifier', 1, 2)
+  const algorithm = readOidNode(ch[0], code, 'AlgorithmIdentifier')
+  return ch.length === 2 ? { algorithm, parameters: ch[1] } : { algorithm }
 }
 
 /**
- * Build an `AlgorithmIdentifier` ASN.1 SEQUENCE node for SPKI / PKCS#8 encoding.
- *
  * @param {string | { algorithm: string, parameters?: Asn1NodeInput }} algInput
  * @param {string | undefined} namedCurve
- * @param {import('./types.js').Asn1ErrorCode} errorCode
+ * @param {Asn1ErrorCode} code
  * @returns {Asn1NodeInput}
  */
-function buildAlgorithmIdentifierNode(algInput, namedCurve, errorCode) {
+function buildAlgorithmIdentifierNode(algInput, namedCurve, code) {
   const algorithm = typeof algInput === 'string' ? algInput : algInput.algorithm
-  const explicitParams =
-    typeof algInput === 'string' ? undefined : algInput.parameters
-
+  const params = typeof algInput === 'string' ? undefined : algInput.parameters
   /** @type {Asn1NodeInput[]} */
   const fields = [asn1Oid(algorithm)]
 
-  if (explicitParams !== undefined) {
-    fields.push(explicitParams)
+  if (params !== undefined) {
+    fields.push(params)
   } else if (algorithm === Oid.RSA_ENCRYPTION) {
-    // RFC 3279 §2.3.1: rsaEncryption parameters MUST be NULL
     fields.push(asn1Null())
   } else if (algorithm === Oid.EC_PUBLIC_KEY) {
     if (namedCurve === undefined) {
-      throw new Asn1Error(
-        errorCode,
-        'EC key requires namedCurve OID or explicit AlgorithmIdentifier parameters'
-      )
+      throw new Asn1Error(code, 'EC key requires namedCurve or parameters')
     }
     fields.push(asn1Oid(namedCurve))
   }
-  // Ed25519 / Ed448 / X25519 / X448: RFC 8410 §3 requires parameters to be absent
-
   return asn1Sequence(fields)
 }
 
 /**
- * Extract optional `namedCurve` OID when `alg.algorithm === Oid.EC_PUBLIC_KEY`.
- *
  * @param {AlgorithmIdentifier} alg
  * @returns {string | undefined}
  */
 function extractNamedCurve(alg) {
-  if (
-    alg.algorithm === Oid.EC_PUBLIC_KEY &&
+  return alg.algorithm === Oid.EC_PUBLIC_KEY &&
     alg.parameters !== undefined &&
-    alg.parameters.tagClass === TagClass.UNIVERSAL &&
-    !alg.parameters.constructed &&
-    alg.parameters.tagNumber === Tag.OBJECT_IDENTIFIER
-  ) {
-    return decodeOid(alg.parameters.value)
-  }
-  return undefined
+    isUniversal(alg.parameters, Tag.OBJECT_IDENTIFIER)
+    ? decodeOid(alg.parameters.value)
+    : undefined
 }
 
 /**
- * Decode an SPKI (`SubjectPublicKeyInfo`) node inside `source`.
- *
  * @template {ArrayBufferLike} [T=ArrayBuffer]
  * @param {Asn1Node} node
  * @param {Uint8Array<T>} source
- * @param {import('./types.js').Asn1ErrorCode} errorCode
+ * @param {Asn1ErrorCode} code
  * @returns {SpkiInfo<T>}
  */
-function parseSpkiNode(node, source, errorCode) {
-  const ch = expectSequence(node, errorCode, 'SubjectPublicKeyInfo')
-  if (ch.length !== 2) {
-    throw new Asn1Error(
-      errorCode,
-      'SubjectPublicKeyInfo must have exactly 2 elements',
-      node.offset
-    )
-  }
-  const algorithm = parseAlgorithmIdentifier(ch[0], errorCode)
-  const bitStr = decodeBitString(ch[1])
-  if (bitStr.unusedBits !== 0) {
-    throw new Asn1Error(
-      errorCode,
-      'SubjectPublicKeyInfo BIT STRING must have 0 unused bits',
-      ch[1].offset
-    )
-  }
+function parseSpkiNode(node, source, code) {
+  const ch = expectSeq(node, code, 'SubjectPublicKeyInfo', 2, 2)
+  const algorithm = parseAlgorithmIdentifier(ch[0], code)
+  const publicKey = /** @type {Uint8Array<T>} */ (
+    readAlignedBitString(ch[1], code, 'SubjectPublicKeyInfo')
+  )
   const namedCurve = extractNamedCurve(algorithm)
   /** @type {SpkiInfo<T>} */
-  const info = {
-    algorithm,
-    publicKey: /** @type {Uint8Array<T>} */ (bitStr.bytes),
-    raw: sliceNodeRaw(source, node),
-  }
+  const info = { algorithm, publicKey, raw: sliceRaw(source, node) }
   if (namedCurve !== undefined) {
     info.namedCurve = namedCurve
   }
@@ -424,8 +406,7 @@ function parseSpkiNode(node, source, errorCode) {
  * @returns {SpkiInfo<T>}
  */
 export function decodeSpki(der, options) {
-  const root = decode(der, options)
-  return parseSpkiNode(root, der, 'INVALID_SPKI')
+  return parseSpkiNode(decode(der, options), der, 'INVALID_SPKI')
 }
 
 /**
@@ -442,18 +423,20 @@ export function encodeSpki(input) {
   ) {
     throw new Asn1Error('INVALID_SPKI', 'Invalid SPKI input')
   }
-  const algNode = buildAlgorithmIdentifierNode(
-    input.algorithm,
-    input.namedCurve,
-    'INVALID_SPKI'
+  return encode(
+    asn1Sequence([
+      buildAlgorithmIdentifierNode(
+        input.algorithm,
+        input.namedCurve,
+        'INVALID_SPKI'
+      ),
+      asn1BitString(input.publicKey, 0),
+    ])
   )
-  return encode(asn1Sequence([algNode, asn1BitString(input.publicKey, 0)]))
 }
 
 /**
  * Decode a DER-encoded PKCS#8 `PrivateKeyInfo` / RFC 5958 `OneAsymmetricKey`.
- *
- * Privacy-safe: errors never interpolate private key bytes.
  *
  * @template {ArrayBufferLike} [T=ArrayBuffer]
  * @param {Uint8Array<T>} der
@@ -463,15 +446,13 @@ export function encodeSpki(input) {
 export function decodePkcs8(der, options) {
   const strict = options?.strict ?? true
   const checkSetOrder = options?.checkSetOrder ?? strict
-  const root = decode(der, options)
-  const ch = expectSequence(root, 'INVALID_PKCS8', 'PrivateKeyInfo')
-  if (ch.length < 3 || ch.length > 5) {
-    throw new Asn1Error(
-      'INVALID_PKCS8',
-      'PrivateKeyInfo must have 3 to 5 elements',
-      root.offset
-    )
-  }
+  const ch = expectSeq(
+    decode(der, options),
+    'INVALID_PKCS8',
+    'PrivateKeyInfo',
+    3,
+    5
+  )
 
   const version = /** @type {0 | 1} */ (
     readPkiVersion(ch[0], 'INVALID_PKCS8', 1, 'PrivateKeyInfo')
@@ -483,76 +464,52 @@ export function decodePkcs8(der, options) {
   const namedCurve = extractNamedCurve(algorithm)
 
   /** @type {Pkcs8Info<T>} */
-  const info = {
-    version,
-    algorithm,
-    privateKey,
-    raw: der,
-  }
+  const info = { version, algorithm, privateKey, raw: der }
   if (namedCurve !== undefined) {
     info.namedCurve = namedCurve
   }
 
   let idx = 3
-  if (
-    idx < ch.length &&
-    ch[idx].tagClass === TagClass.CONTEXT &&
-    ch[idx].tagNumber === 0
-  ) {
-    const attrChildren = ch[idx].children
-    if (!ch[idx].constructed || attrChildren === undefined) {
-      throw new Asn1Error(
-        'INVALID_PKCS8',
-        'PrivateKeyInfo attributes [0] must be constructed',
-        ch[idx].offset
-      )
+  if (idx < ch.length && isContext(ch[idx], 0)) {
+    const attrs = expectContainer(
+      ch[idx],
+      TagClass.CONTEXT,
+      0,
+      'INVALID_PKCS8',
+      'PrivateKeyInfo attributes [0]'
+    )
+    if (checkSetOrder && attrs.length >= 2) {
+      assertCanonicalSetOfOrder(der, attrs)
     }
-    if (checkSetOrder && attrChildren.length >= 2) {
-      assertCanonicalSetOfOrder(der, attrChildren)
-    }
-    info.attributes = attrChildren
+    info.attributes = attrs
     idx++
   }
 
-  if (
-    idx < ch.length &&
-    ch[idx].tagClass === TagClass.CONTEXT &&
-    ch[idx].tagNumber === 1
-  ) {
-    if (version !== 1) {
+  if (idx < ch.length && isContext(ch[idx], 1)) {
+    if (version !== 1 || ch[idx].constructed) {
       throw new Asn1Error(
         'INVALID_PKCS8',
-        'PrivateKeyInfo publicKey [1] is only permitted in version 1 (RFC 5958)',
+        'Invalid PrivateKeyInfo publicKey [1]',
         ch[idx].offset
       )
     }
-    if (ch[idx].constructed) {
-      throw new Asn1Error(
+    info.publicKey = /** @type {Uint8Array<T>} */ (
+      readAlignedBitString(
+        ch[idx].value,
         'INVALID_PKCS8',
-        'PrivateKeyInfo publicKey [1] must be primitive IMPLICIT BIT STRING',
-        ch[idx].offset
+        'PrivateKeyInfo publicKey [1]'
       )
-    }
-    const pubBits = decodeBitString(ch[idx].value)
-    if (pubBits.unusedBits !== 0) {
-      throw new Asn1Error(
-        'INVALID_PKCS8',
-        'PrivateKeyInfo publicKey [1] must have 0 unused bits',
-        ch[idx].offset
-      )
-    }
-    info.publicKey = /** @type {Uint8Array<T>} */ (pubBits.bytes)
+    )
     idx++
   }
 
   if (idx !== ch.length) {
     throw new Asn1Error(
       'INVALID_PKCS8',
-      'Unexpected trailing element in PrivateKeyInfo',
+      'Unexpected element in PrivateKeyInfo',
       ch[idx].offset
     )
   }
-
   return info
 }
 
@@ -572,17 +529,11 @@ export function encodePkcs8(input) {
   }
 
   const version = input.version ?? (input.publicKey === undefined ? 0 : 1)
-  if (version !== 0 && version !== 1) {
-    throw new Asn1Error(
-      'INVALID_PKCS8',
-      'PrivateKeyInfo version must be 0 or 1'
-    )
-  }
-  if (version === 0 && input.publicKey !== undefined) {
-    throw new Asn1Error(
-      'INVALID_PKCS8',
-      'PrivateKeyInfo publicKey requires version 1 (RFC 5958)'
-    )
+  if (
+    (version !== 0 && version !== 1) ||
+    (version === 0 && input.publicKey !== undefined)
+  ) {
+    throw new Asn1Error('INVALID_PKCS8', 'Invalid PrivateKeyInfo version')
   }
 
   /** @type {Asn1NodeInput[]} */
@@ -598,18 +549,17 @@ export function encodePkcs8(input) {
 
   if (input.attributes !== undefined) {
     if (input.attributes.length >= 2) {
-      // RFC 5958 §2: attributes [0] IMPLICIT Attributes ::= SET OF Attribute
-      const encodedAttrs = input.attributes.map((attr) => encode(attr))
-      encodedAttrs.sort(compareBytes)
-      let totalLen = 0
-      for (let i = 0; i < encodedAttrs.length; i++) {
-        totalLen += encodedAttrs[i].length
+      const encAttrs = input.attributes.map((attr) => encode(attr))
+      encAttrs.sort((a, b) => compareSlices(a, 0, a.length, b, 0, b.length))
+      let total = 0
+      for (let i = 0; i < encAttrs.length; i++) {
+        total += encAttrs[i].length
       }
-      const joined = new Uint8Array(totalLen)
+      const joined = new Uint8Array(total)
       let pos = 0
-      for (let i = 0; i < encodedAttrs.length; i++) {
-        joined.set(encodedAttrs[i], pos)
-        pos += encodedAttrs[i].length
+      for (let i = 0; i < encAttrs.length; i++) {
+        joined.set(encAttrs[i], pos)
+        pos += encAttrs[i].length
       }
       fields.push(asn1Context(0, joined, true))
     } else {
@@ -618,127 +568,90 @@ export function encodePkcs8(input) {
   }
 
   if (input.publicKey !== undefined) {
-    const bitStrContent = new Uint8Array(input.publicKey.length + 1)
-    bitStrContent[0] = 0
-    bitStrContent.set(input.publicKey, 1)
-    fields.push(asn1Context(1, bitStrContent, false))
+    const bitStr = new Uint8Array(input.publicKey.length + 1)
+    bitStr.set(input.publicKey, 1)
+    fields.push(asn1Context(1, bitStr, false))
   }
 
   return encode(asn1Sequence(fields))
 }
 
 /**
- * Read a strict DER length inline for ECDSA fast-path parsing.
+ * Fast allocation-free strict DER length parser for ECDSA signatures (<= 65 KiB).
  *
  * @param {Uint8Array} bytes
  * @param {number} pos
  * @param {number} limit
  * @returns {{ len: number, nextPos: number }}
  */
-function readStrictDerLengthFast(bytes, pos, limit) {
+function readEcdsaDerLength(bytes, pos, limit) {
   if (pos >= limit) {
-    throw new Asn1Error(
-      'TRUNCATED',
-      'Unexpected end of ECDSA DER signature',
-      pos
-    )
+    throw new Asn1Error('TRUNCATED', 'Truncated ECDSA DER length', pos)
   }
   const b0 = bytes[pos++]
-  if (b0 < 0x80) {
-    if (pos + b0 > limit) {
+  let len = b0
+  if (b0 >= 0x80) {
+    if (b0 === 0x80) {
       throw new Asn1Error(
-        'LENGTH_EXCEEDS_PARENT',
-        'ECDSA DER length exceeds buffer',
+        'INDEFINITE_LENGTH',
+        'Indefinite length in ECDSA DER',
         pos - 1
       )
     }
-    return { len: b0, nextPos: pos }
-  }
-  if (b0 === 0x80) {
-    throw new Asn1Error(
-      'INDEFINITE_LENGTH',
-      'Indefinite length not allowed in ECDSA DER signature',
-      pos - 1
-    )
-  }
-  if (b0 === 0xff) {
-    throw new Asn1Error('INVALID_LENGTH', 'Invalid length octet 0xff', pos - 1)
-  }
-  const count = b0 & 0x7f
-  if (count > 2 || pos + count > limit) {
-    throw new Asn1Error(
-      'INVALID_LENGTH',
-      'Invalid long-form length in ECDSA DER signature',
-      pos - 1
-    )
-  }
-  if (bytes[pos] === 0x00) {
-    throw new Asn1Error(
-      'NON_CANONICAL_LENGTH',
-      'Non-canonical length in ECDSA DER signature',
-      pos - 1
-    )
-  }
-  let len = 0
-  for (let i = 0; i < count; i++) {
-    len = (len << 8) | bytes[pos++]
-  }
-  if (len < 0x80) {
-    throw new Asn1Error(
-      'NON_CANONICAL_LENGTH',
-      'Length < 128 encoded in long form in ECDSA DER signature',
-      pos - count - 1
-    )
+    const count = b0 & 0x7f
+    if (b0 === 0xff || count > 2 || pos + count > limit) {
+      throw new Asn1Error('INVALID_LENGTH', 'Invalid ECDSA DER length', pos - 1)
+    }
+    if (bytes[pos] === 0x00) {
+      throw new Asn1Error(
+        'NON_CANONICAL_LENGTH',
+        'Non-canonical ECDSA DER length',
+        pos - 1
+      )
+    }
+    len = count === 1 ? bytes[pos++] : (bytes[pos++] << 8) | bytes[pos++]
+    if (len < 0x80) {
+      throw new Asn1Error(
+        'NON_CANONICAL_LENGTH',
+        'Non-canonical ECDSA DER length',
+        pos - count - 1
+      )
+    }
   }
   if (pos + len > limit) {
     throw new Asn1Error(
       'LENGTH_EXCEEDS_PARENT',
       'ECDSA DER length exceeds buffer',
-      pos - count - 1
+      pos - 1
     )
   }
   return { len, nextPos: pos }
 }
 
 /**
- * Convert a strict DER-encoded ECDSA signature (`SEQUENCE { r INTEGER, s INTEGER }`)
- * into a fixed-width IEEE P1363 raw `(r || s)` signature for WebCrypto `verify()`.
- *
- * Enforces strict canonical DER (preventing Bleichenbacher / signature malleability)
- * and rejects zero, negative, or oversized `r`/`s` values.
+ * Convert a strict DER ECDSA signature (`SEQUENCE { r INTEGER, s INTEGER }`)
+ * into fixed-width IEEE P1363 raw `(r || s)` bytes for WebCrypto `verify()`.
  *
  * @param {Uint8Array} der
- * @param {number} coordinateSize - Curve coordinate byte size (`32` for P-256/secp256k1, `48` for P-384, `66` for P-521)
+ * @param {number} coordinateSize
  * @returns {Uint8Array<ArrayBuffer>}
  */
 export function ecdsaDerToRaw(der, coordinateSize) {
-  if (!(der instanceof Uint8Array)) {
-    throw new Asn1Error('INVALID_INPUT', 'Expected Uint8Array DER signature')
+  if (
+    !(der instanceof Uint8Array) ||
+    !Number.isInteger(coordinateSize) ||
+    coordinateSize <= 0
+  ) {
+    throw new Asn1Error('INVALID_INPUT', 'Invalid ECDSA signature input')
   }
-  if (!Number.isInteger(coordinateSize) || coordinateSize <= 0) {
-    throw new Asn1Error(
-      'INVALID_INPUT',
-      'coordinateSize must be a positive integer'
-    )
-  }
-
-  const total = der.length
-  if (total < 6 || der[0] !== 0x30) {
-    throw new Asn1Error(
-      'INVALID_SIGNATURE',
-      'ECDSA DER signature must start with SEQUENCE (0x30)',
-      0
-    )
+  if (der.length < 6 || der[0] !== 0x30) {
+    throw new Asn1Error('INVALID_SIGNATURE', 'Expected ECDSA SEQUENCE', 0)
   }
 
-  const seq = readStrictDerLengthFast(der, 1, total)
+  const seq = readEcdsaDerLength(der, 1, der.length)
   const seqEnd = seq.nextPos + seq.len
-  if (seqEnd !== total) {
-    throw new Asn1Error(
-      'TRAILING_DATA',
-      'Unexpected trailing bytes after ECDSA DER signature',
-      seqEnd
-    )
+  if (seqEnd !== der.length) {
+    throw new Asn1Error('TRAILING_DATA', 'Trailing bytes in ECDSA DER', seqEnd)
   }
 
   const out = new Uint8Array(coordinateSize * 2)
@@ -746,162 +659,116 @@ export function ecdsaDerToRaw(der, coordinateSize) {
 
   for (let comp = 0; comp < 2; comp++) {
     if (pos >= seqEnd || der[pos] !== Tag.INTEGER) {
-      throw new Asn1Error(
-        'INVALID_SIGNATURE',
-        'Expected INTEGER component in ECDSA DER signature',
-        pos
-      )
+      throw new Asn1Error('INVALID_SIGNATURE', 'Expected ECDSA INTEGER', pos)
     }
-    const intOffset = pos
-    const hdr = readStrictDerLengthFast(der, pos + 1, seqEnd)
+    const intOff = pos
+    const hdr = readEcdsaDerLength(der, pos + 1, seqEnd)
     const cStart = hdr.nextPos
     const cLen = hdr.len
     const cEnd = cStart + cLen
-
     if (cLen === 0) {
-      throw new Asn1Error(
-        'INVALID_INTEGER',
-        'Empty INTEGER in ECDSA DER signature',
-        intOffset
-      )
+      throw new Asn1Error('INVALID_INTEGER', 'Empty ECDSA INTEGER', intOff)
     }
     const b0 = der[cStart]
     if ((b0 & 0x80) !== 0) {
       throw new Asn1Error(
         'INVALID_SIGNATURE',
-        'ECDSA signature component must be positive',
-        intOffset
+        'Negative ECDSA component',
+        intOff
       )
     }
     if (cLen >= 2 && b0 === 0x00 && (der[cStart + 1] & 0x80) === 0) {
       throw new Asn1Error(
         'NON_CANONICAL_INTEGER',
-        'ECDSA signature INTEGER has redundant leading zero',
-        intOffset
+        'Non-canonical ECDSA INTEGER',
+        intOff
       )
     }
-
     const magStart = b0 === 0x00 ? cStart + 1 : cStart
     const magLen = cEnd - magStart
-    if (magLen === 0) {
+    if (magLen === 0 || magLen > coordinateSize) {
       throw new Asn1Error(
         'INVALID_SIGNATURE',
-        'ECDSA signature component must be non-zero',
-        intOffset
+        'ECDSA component out of range',
+        intOff
       )
     }
-    if (magLen > coordinateSize) {
-      throw new Asn1Error(
-        'INVALID_SIGNATURE',
-        'ECDSA signature component exceeds curve coordinate size',
-        intOffset
-      )
-    }
-
-    const destOffset = comp * coordinateSize + (coordinateSize - magLen)
-    out.set(der.subarray(magStart, cEnd), destOffset)
+    out.set(
+      der.subarray(magStart, cEnd),
+      comp * coordinateSize + (coordinateSize - magLen)
+    )
     pos = cEnd
   }
 
   if (pos !== seqEnd) {
-    throw new Asn1Error(
-      'INVALID_SIGNATURE',
-      'Unexpected extra elements in ECDSA DER signature',
-      pos
-    )
+    throw new Asn1Error('INVALID_SIGNATURE', 'Extra elements in ECDSA DER', pos)
   }
-
   return out
 }
 
 /**
- * Convert a fixed-width IEEE P1363 raw `(r || s)` ECDSA signature (as returned
- * by WebCrypto `sign()`) into canonical DER (`SEQUENCE { r INTEGER, s INTEGER }`).
- *
- * Single-allocation fast path. Rejects odd lengths, empty inputs, and zero `r`/`s`.
+ * Convert a fixed-width IEEE P1363 raw `(r || s)` ECDSA signature into canonical DER.
  *
  * @param {Uint8Array} raw
- * @param {number} [coordinateSize] - Optional expected coordinate byte size (`raw.length / 2`)
+ * @param {number} [coordinateSize]
  * @returns {Uint8Array<ArrayBuffer>}
  */
 export function ecdsaRawToDer(raw, coordinateSize) {
   if (!(raw instanceof Uint8Array)) {
-    throw new Asn1Error('INVALID_INPUT', 'Expected Uint8Array raw signature')
+    throw new Asn1Error('INVALID_INPUT', 'Expected Uint8Array')
   }
   const len = raw.length
-  if (len === 0 || (len & 1) !== 0) {
-    throw new Asn1Error(
-      'INVALID_SIGNATURE',
-      'Raw ECDSA signature must have non-zero even byte length'
-    )
-  }
   const half = len >>> 1
-  if (coordinateSize !== undefined && coordinateSize !== half) {
-    throw new Asn1Error(
-      'INVALID_SIGNATURE',
-      'Raw ECDSA signature length does not match coordinateSize'
-    )
+  if (
+    len === 0 ||
+    (len & 1) !== 0 ||
+    (coordinateSize !== undefined && coordinateSize !== half)
+  ) {
+    throw new Asn1Error('INVALID_SIGNATURE', 'Invalid raw ECDSA length')
   }
 
   let rStart = 0
   while (rStart < half && raw[rStart] === 0) {
     rStart++
   }
-  if (rStart === half) {
-    throw new Asn1Error(
-      'INVALID_SIGNATURE',
-      'ECDSA signature r component must be non-zero'
-    )
-  }
-  const rPad = (raw[rStart] & 0x80) === 0 ? 0 : 1
-  const rMagLen = half - rStart
-  const rValLen = rMagLen + rPad
-
   let sStart = half
   while (sStart < len && raw[sStart] === 0) {
     sStart++
   }
-  if (sStart === len) {
-    throw new Asn1Error(
-      'INVALID_SIGNATURE',
-      'ECDSA signature s component must be non-zero'
-    )
+  if (rStart === half || sStart === len) {
+    throw new Asn1Error('INVALID_SIGNATURE', 'ECDSA component must be non-zero')
   }
+
+  const rPad = (raw[rStart] & 0x80) === 0 ? 0 : 1
   const sPad = (raw[sStart] & 0x80) === 0 ? 0 : 1
-  const sMagLen = len - sStart
-  const sValLen = sMagLen + sPad
+  const rValLen = half - rStart + rPad
+  const sValLen = len - sStart + sPad
+  const seqLen =
+    2 +
+    lengthByteLength(rValLen) +
+    rValLen +
+    lengthByteLength(sValLen) +
+    sValLen
+  const out = new Uint8Array(1 + lengthByteLength(seqLen) + seqLen)
 
-  const rLenBytes = lengthByteLength(rValLen)
-  const sLenBytes = lengthByteLength(sValLen)
-  const seqContentLen = 1 + rLenBytes + rValLen + 1 + sLenBytes + sValLen
-  const seqLenBytes = lengthByteLength(seqContentLen)
-
-  const out = new Uint8Array(1 + seqLenBytes + seqContentLen)
   let pos = 0
   out[pos++] = 0x30
-  pos = writeLength(out, pos, seqContentLen)
+  pos = writeLength(out, pos, seqLen)
 
   out[pos++] = Tag.INTEGER
   pos = writeLength(out, pos, rValLen)
-  if (rPad === 1) {
-    out[pos++] = 0x00
-  }
+  pos += rPad
   out.set(raw.subarray(rStart, half), pos)
-  pos += rMagLen
+  pos += half - rStart
 
   out[pos++] = Tag.INTEGER
   pos = writeLength(out, pos, sValLen)
-  if (sPad === 1) {
-    out[pos++] = 0x00
-  }
+  pos += sPad
   out.set(raw.subarray(sStart, len), pos)
-
   return out
 }
 
 /**
- * Format an RFC 4514 DN attribute value, escaping special characters.
- *
  * @param {string} val
  * @returns {string}
  */
@@ -909,7 +776,7 @@ function escapeDnValue(val) {
   let out = ''
   for (let i = 0; i < val.length; i++) {
     const c = val[i]
-    if (
+    const esc =
       c === ',' ||
       c === '+' ||
       c === '"' ||
@@ -919,44 +786,9 @@ function escapeDnValue(val) {
       c === ';' ||
       (i === 0 && (c === ' ' || c === '#')) ||
       (i === val.length - 1 && c === ' ')
-    ) {
-      out += `\\${c}`
-    } else {
-      out += c
-    }
+    out += esc ? `\\${c}` : c
   }
   return out
-}
-
-/**
- * Check whether an `Asn1Node` is a universal primitive character string tag
- * supported by `decodeString()`.
- *
- * @param {Asn1Node} node
- * @returns {boolean}
- */
-function isAsn1StringNode(node) {
-  if (node.tagClass !== TagClass.UNIVERSAL || node.constructed) {
-    return false
-  }
-  switch (node.tagNumber) {
-    case Tag.UTF8_STRING:
-    case Tag.PRINTABLE_STRING:
-    case Tag.IA5_STRING:
-    case Tag.VISIBLE_STRING:
-    case Tag.NUMERIC_STRING:
-    case Tag.T61_STRING:
-    case Tag.GENERAL_STRING:
-    case Tag.GRAPHIC_STRING:
-    case Tag.VIDEOTEX_STRING:
-    case Tag.BMP_STRING:
-    case Tag.UNIVERSAL_STRING: {
-      return true
-    }
-    default: {
-      return false
-    }
-  }
 }
 
 /**
@@ -965,82 +797,43 @@ function isAsn1StringNode(node) {
  * @template {ArrayBufferLike} [T=ArrayBuffer]
  * @param {Asn1Node} node
  * @param {Uint8Array<T>} source
- * @param {import('./types.js').Asn1ErrorCode} errorCode
+ * @param {Asn1ErrorCode} code
  * @returns {DistinguishedName<T>}
  */
-function parseDistinguishedName(node, source, errorCode) {
-  const rdnNodes = expectSequence(node, errorCode, 'Name')
+function parseDistinguishedName(node, source, code) {
+  const rdnNodes = expectSeq(node, code, 'Name')
   /** @type {RdnAttribute[][]} */
   const rdns = []
   /** @type {string[]} */
   const textParts = []
-
-  /** @type {string | undefined} */
-  let commonName
-  /** @type {string | undefined} */
-  let organization
-  /** @type {string | undefined} */
-  let organizationalUnit
-  /** @type {string | undefined} */
-  let country
-  /** @type {string | undefined} */
-  let locality
-  /** @type {string | undefined} */
-  let state
+  /** @type {DistinguishedName<T>} */
+  const dn = { rdns, text: '', raw: sliceRaw(source, node) }
 
   for (let i = 0; i < rdnNodes.length; i++) {
-    const rdnNode = rdnNodes[i]
-    if (
-      rdnNode.tagClass !== TagClass.UNIVERSAL ||
-      !rdnNode.constructed ||
-      rdnNode.tagNumber !== Tag.SET ||
-      rdnNode.children === undefined ||
-      rdnNode.children.length === 0
-    ) {
-      throw new Asn1Error(
-        errorCode,
-        'RelativeDistinguishedName must be a non-empty SET',
-        rdnNode.offset
-      )
-    }
-
+    const atvNodes = expectContainer(
+      rdnNodes[i],
+      TagClass.UNIVERSAL,
+      Tag.SET,
+      code,
+      'RelativeDistinguishedName',
+      1
+    )
     /** @type {RdnAttribute[]} */
     const attrs = []
     /** @type {string[]} */
     const rdnText = []
 
-    for (let j = 0; j < rdnNode.children.length; j++) {
-      const atv = expectSequence(
-        rdnNode.children[j],
-        errorCode,
-        'AttributeTypeAndValue'
-      )
-      if (atv.length !== 2) {
-        throw new Asn1Error(
-          errorCode,
-          'AttributeTypeAndValue must have exactly 2 elements',
-          rdnNode.children[j].offset
-        )
-      }
-      const oidNode = atv[0]
-      if (
-        oidNode.tagClass !== TagClass.UNIVERSAL ||
-        oidNode.constructed ||
-        oidNode.tagNumber !== Tag.OBJECT_IDENTIFIER
-      ) {
-        throw new Asn1Error(
-          errorCode,
-          'AttributeType must be an OBJECT IDENTIFIER',
-          oidNode.offset
-        )
-      }
-      const oid = decodeOid(oidNode.value)
+    for (let j = 0; j < atvNodes.length; j++) {
+      const atv = expectSeq(atvNodes[j], code, 'AttributeTypeAndValue', 2, 2)
+      const oid = readOidNode(atv[0], code, 'AttributeType')
       const valNode = atv[1]
-      const isStr = isAsn1StringNode(valNode)
-      // RFC 4514 §2.4: non-string AttributeValues serialize as `#<hex of DER TLV>`
-      const value = isStr
+      const isStringTag =
+        valNode.tagClass === TagClass.UNIVERSAL &&
+        valNode.tagNumber < 31 &&
+        (STRING_TAG_MASK & (1 << valNode.tagNumber)) !== 0
+      const value = isStringTag
         ? decodeString(valNode)
-        : `#${toHex(sliceNodeRaw(source, valNode))}`
+        : `#${bytesToHex(sliceRaw(source, valNode))}`
       const shortName = DN_SHORT_NAMES[oid]
 
       /** @type {RdnAttribute} */
@@ -1050,21 +843,12 @@ function parseDistinguishedName(node, source, errorCode) {
       }
       attrs.push(attr)
       rdnText.push(
-        `${shortName ?? oid}=${isStr ? escapeDnValue(value) : value}`
+        `${shortName ?? oid}=${isStringTag ? escapeDnValue(value) : value}`
       )
 
-      if (oid === Oid.CN && commonName === undefined) {
-        commonName = value
-      } else if (oid === Oid.O && organization === undefined) {
-        organization = value
-      } else if (oid === Oid.OU && organizationalUnit === undefined) {
-        organizationalUnit = value
-      } else if (oid === Oid.C && country === undefined) {
-        country = value
-      } else if (oid === Oid.L && locality === undefined) {
-        locality = value
-      } else if (oid === Oid.ST && state === undefined) {
-        state = value
+      const fieldKey = DN_FIELD_KEYS[oid]
+      if (fieldKey !== undefined && dn[fieldKey] === undefined) {
+        dn[fieldKey] = value
       }
     }
 
@@ -1072,42 +856,17 @@ function parseDistinguishedName(node, source, errorCode) {
     textParts.push(rdnText.join('+'))
   }
 
-  /** @type {DistinguishedName<T>} */
-  const dn = {
-    rdns,
-    text: textParts.join(', '),
-    raw: sliceNodeRaw(source, node),
-  }
-  if (commonName !== undefined) {
-    dn.commonName = commonName
-  }
-  if (organization !== undefined) {
-    dn.organization = organization
-  }
-  if (organizationalUnit !== undefined) {
-    dn.organizationalUnit = organizationalUnit
-  }
-  if (country !== undefined) {
-    dn.country = country
-  }
-  if (locality !== undefined) {
-    dn.locality = locality
-  }
-  if (state !== undefined) {
-    dn.state = state
-  }
+  dn.text = textParts.join(', ')
   return dn
 }
 
 /**
- * Format 4-byte IPv4 or 16-byte IPv6 address bytes into standard text notation.
- *
  * @param {Uint8Array} bytes
  * @param {number} offset
- * @param {import('./types.js').Asn1ErrorCode} errorCode
+ * @param {Asn1ErrorCode} code
  * @returns {string}
  */
-function formatIpAddress(bytes, offset, errorCode) {
+function formatIpAddress(bytes, offset, code) {
   if (bytes.length === 4) {
     return `${bytes[0]}.${bytes[1]}.${bytes[2]}.${bytes[3]}`
   }
@@ -1119,171 +878,114 @@ function formatIpAddress(bytes, offset, errorCode) {
     }
     return groups.join(':')
   }
-  throw new Asn1Error(
-    errorCode,
-    'SubjectAltName IP address must be 4 (IPv4) or 16 (IPv6) bytes',
-    offset
-  )
+  throw new Asn1Error(code, 'Invalid SAN IP length', offset)
 }
 
 /**
- * Decode an ASCII string from raw bytes (used for IMPLICIT IA5String GeneralNames).
- *
- * @param {Uint8Array} bytes
- * @param {number} offset
- * @param {import('./types.js').Asn1ErrorCode} errorCode
+ * @param {Asn1Node} item
+ * @param {Asn1ErrorCode} code
  * @returns {string}
  */
-function decodeAsciiBytes(bytes, offset, errorCode) {
+function readPrimitiveSanAscii(item, code) {
+  if (item.constructed) {
+    throw new Asn1Error(
+      code,
+      'Primitive SAN cannot be constructed',
+      item.offset
+    )
+  }
   let out = ''
-  for (let i = 0; i < bytes.length; i++) {
-    const b = bytes[i]
-    if (b >= 0x80) {
-      throw new Asn1Error(
-        errorCode,
-        'Non-ASCII byte in SubjectAltName IA5String',
-        offset
-      )
+  for (let i = 0; i < item.value.length; i++) {
+    if (item.value[i] >= 0x80) {
+      throw new Asn1Error(code, 'Non-ASCII SAN value', item.offset)
     }
-    out += String.fromCharCode(b)
+    out += String.fromCharCode(item.value[i])
   }
   return out
 }
 
 /**
- * Parse a `SubjectAltName` extension value (`SEQUENCE OF GeneralName`).
- *
  * @template {ArrayBufferLike} [T=ArrayBuffer]
  * @param {Uint8Array<T>} extBytes
  * @param {DecodeOptions | undefined} decodeOptions
- * @param {import('./types.js').Asn1ErrorCode} errorCode
+ * @param {Asn1ErrorCode} code
  * @returns {SubjectAltName<T>[]}
  */
-function parseSubjectAltName(extBytes, decodeOptions, errorCode) {
-  const seq = decode(extBytes, decodeOptions)
-  const items = expectSequence(seq, errorCode, 'SubjectAltName')
+function parseSubjectAltName(extBytes, decodeOptions, code) {
+  const items = expectSeq(
+    decode(extBytes, decodeOptions),
+    code,
+    'SubjectAltName'
+  )
   /** @type {SubjectAltName<T>[]} */
   const sans = []
 
   for (let i = 0; i < items.length; i++) {
     const item = items[i]
     if (item.tagClass !== TagClass.CONTEXT) {
-      throw new Asn1Error(
-        errorCode,
-        'SubjectAltName GeneralName must use context-specific tag',
-        item.offset
-      )
+      throw new Asn1Error(code, 'Expected context tag in SAN', item.offset)
     }
     switch (item.tagNumber) {
       case 0: {
-        // otherName [0] IMPLICIT SEQUENCE { type-id OID, value [0] EXPLICIT ANY }
-        if (
-          !item.constructed ||
-          item.children === undefined ||
-          item.children.length < 2
-        ) {
-          throw new Asn1Error(
-            errorCode,
-            'Invalid otherName in SubjectAltName',
-            item.offset
-          )
-        }
-        const oid = decodeOid(item.children[0].value)
+        const ch = expectContainer(
+          item,
+          TagClass.CONTEXT,
+          0,
+          code,
+          'SAN otherName',
+          2
+        )
         sans.push({
           type: 'otherName',
-          oid,
-          value: /** @type {Uint8Array<T>} */ (item.children[1].value),
+          oid: readOidNode(ch[0], code, 'SAN otherName'),
+          value: /** @type {Uint8Array<T>} */ (ch[1].value),
         })
         break
       }
       case 1: {
-        if (item.constructed) {
-          throw new Asn1Error(
-            errorCode,
-            'SubjectAltName rfc822Name [1] must be primitive',
-            item.offset
-          )
-        }
-        sans.push({
-          type: 'email',
-          value: decodeAsciiBytes(item.value, item.offset, errorCode),
-        })
+        sans.push({ type: 'email', value: readPrimitiveSanAscii(item, code) })
         break
       }
       case 2: {
-        if (item.constructed) {
-          throw new Asn1Error(
-            errorCode,
-            'SubjectAltName dNSName [2] must be primitive',
-            item.offset
-          )
-        }
-        sans.push({
-          type: 'dns',
-          value: decodeAsciiBytes(item.value, item.offset, errorCode),
-        })
+        sans.push({ type: 'dns', value: readPrimitiveSanAscii(item, code) })
         break
       }
       case 4: {
-        // directoryName [4] EXPLICIT Name
-        if (
-          !item.constructed ||
-          item.children === undefined ||
-          item.children.length !== 1
-        ) {
-          throw new Asn1Error(
-            errorCode,
-            'Invalid directoryName in SubjectAltName',
-            item.offset
-          )
-        }
+        const ch = expectContainer(
+          item,
+          TagClass.CONTEXT,
+          4,
+          code,
+          'SAN directoryName',
+          1,
+          1
+        )
         sans.push({
           type: 'dirName',
-          value: parseDistinguishedName(item.children[0], extBytes, errorCode),
+          value: parseDistinguishedName(ch[0], extBytes, code),
         })
         break
       }
       case 6: {
-        if (item.constructed) {
-          throw new Asn1Error(
-            errorCode,
-            'SubjectAltName uniformResourceIdentifier [6] must be primitive',
-            item.offset
-          )
-        }
-        sans.push({
-          type: 'uri',
-          value: decodeAsciiBytes(item.value, item.offset, errorCode),
-        })
+        sans.push({ type: 'uri', value: readPrimitiveSanAscii(item, code) })
         break
       }
       case 7: {
         if (item.constructed) {
-          throw new Asn1Error(
-            errorCode,
-            'SubjectAltName iPAddress [7] must be primitive',
-            item.offset
-          )
+          throw new Asn1Error(code, 'SAN IP must be primitive', item.offset)
         }
         sans.push({
           type: 'ip',
-          value: formatIpAddress(item.value, item.offset, errorCode),
+          value: formatIpAddress(item.value, item.offset, code),
           bytes: /** @type {Uint8Array<T>} */ (item.value),
         })
         break
       }
       case 8: {
         if (item.constructed) {
-          throw new Asn1Error(
-            errorCode,
-            'SubjectAltName registeredID [8] must be primitive',
-            item.offset
-          )
+          throw new Asn1Error(code, 'SAN RID must be primitive', item.offset)
         }
-        sans.push({
-          type: 'rid',
-          value: decodeOid(item.value),
-        })
+        sans.push({ type: 'rid', value: decodeOid(item.value) })
         break
       }
       default: {
@@ -1300,55 +1002,48 @@ function parseSubjectAltName(extBytes, decodeOptions, errorCode) {
 }
 
 /**
- * Parse a `BasicConstraints` extension value (`2.5.29.19`).
- *
  * @param {Uint8Array} extBytes
  * @param {DecodeOptions | undefined} decodeOptions
- * @param {import('./types.js').Asn1ErrorCode} errorCode
+ * @param {Asn1ErrorCode} code
  * @returns {BasicConstraints}
  */
-function parseBasicConstraints(extBytes, decodeOptions, errorCode) {
+function parseBasicConstraints(extBytes, decodeOptions, code) {
   const strict = decodeOptions?.strict ?? true
-  const seq = decode(extBytes, decodeOptions)
-  const ch = expectSequence(seq, errorCode, 'BasicConstraints')
+  const ch = expectSeq(
+    decode(extBytes, decodeOptions),
+    code,
+    'BasicConstraints'
+  )
   let ca = false
   /** @type {number | undefined} */
   let pathLenConstraint
   let idx = 0
 
-  if (
-    idx < ch.length &&
-    ch[idx].tagClass === TagClass.UNIVERSAL &&
-    ch[idx].tagNumber === Tag.BOOLEAN
-  ) {
+  if (idx < ch.length && isUniversal(ch[idx], Tag.BOOLEAN)) {
     ca = decodeBoolean(ch[idx], { strict })
     if (strict && !ca) {
       throw new Asn1Error(
-        errorCode,
-        'DER BasicConstraints cA DEFAULT FALSE must not be explicitly encoded',
+        code,
+        'Explicit DEFAULT cA=false in DER',
         ch[idx].offset
       )
     }
     idx++
   }
 
-  if (
-    idx < ch.length &&
-    ch[idx].tagClass === TagClass.UNIVERSAL &&
-    ch[idx].tagNumber === Tag.INTEGER
-  ) {
+  if (idx < ch.length && isUniversal(ch[idx], Tag.INTEGER)) {
     if (ch[idx].value.length > 7) {
       throw new Asn1Error(
-        errorCode,
-        'BasicConstraints pathLenConstraint out of range',
+        code,
+        'pathLenConstraint out of range',
         ch[idx].offset
       )
     }
     const val = decodeInteger(ch[idx], { strict })
     if (val < 0n || val > BigInt(Number.MAX_SAFE_INTEGER)) {
       throw new Asn1Error(
-        errorCode,
-        'BasicConstraints pathLenConstraint out of range',
+        code,
+        'pathLenConstraint out of range',
         ch[idx].offset
       )
     }
@@ -1358,38 +1053,31 @@ function parseBasicConstraints(extBytes, decodeOptions, errorCode) {
 
   if (idx !== ch.length) {
     throw new Asn1Error(
-      errorCode,
-      'Unexpected trailing element in BasicConstraints',
+      code,
+      'Unexpected element in BasicConstraints',
       ch[idx].offset
     )
   }
-
-  /** @type {BasicConstraints} */
-  const result = { ca }
-  if (pathLenConstraint !== undefined) {
-    result.pathLenConstraint = pathLenConstraint
-  }
-  return result
+  return pathLenConstraint === undefined ? { ca } : { ca, pathLenConstraint }
 }
 
 /**
- * Parse a `KeyUsage` extension value (`2.5.29.15` BIT STRING).
- *
  * @param {Uint8Array} extBytes
  * @param {DecodeOptions | undefined} decodeOptions
  * @returns {KeyUsageName[]}
  */
 function parseKeyUsage(extBytes, decodeOptions) {
-  const strict = decodeOptions?.strict ?? true
-  const node = decode(extBytes, decodeOptions)
-  const bs = decodeBitString(node, { strict })
-  const totalBits = bs.bytes.length * 8 - bs.unusedBits
+  const bs = decodeBitString(decode(extBytes, decodeOptions), {
+    strict: decodeOptions?.strict ?? true,
+  })
+  const limit = Math.min(
+    bs.bytes.length * 8 - bs.unusedBits,
+    KEY_USAGE_NAMES.length
+  )
   /** @type {KeyUsageName[]} */
   const usages = []
-  const limit = Math.min(totalBits, KEY_USAGE_NAMES.length)
   for (let bit = 0; bit < limit; bit++) {
-    const byteVal = bs.bytes[bit >>> 3]
-    if ((byteVal & (0x80 >>> (bit & 7))) !== 0) {
+    if ((bs.bytes[bit >>> 3] & (0x80 >>> (bit & 7))) !== 0) {
       usages.push(KEY_USAGE_NAMES[bit])
     }
   }
@@ -1397,157 +1085,119 @@ function parseKeyUsage(extBytes, decodeOptions) {
 }
 
 /**
- * Parse an `ExtKeyUsage` extension value (`2.5.29.37` SEQUENCE OF OID).
- *
- * @param {Uint8Array} extBytes
- * @param {DecodeOptions | undefined} decodeOptions
- * @param {import('./types.js').Asn1ErrorCode} errorCode
- * @returns {string[]}
- */
-function parseExtKeyUsage(extBytes, decodeOptions, errorCode) {
-  const seq = decode(extBytes, decodeOptions)
-  const ch = expectSequence(seq, errorCode, 'ExtKeyUsage')
-  /** @type {string[]} */
-  const oids = []
-  for (let i = 0; i < ch.length; i++) {
-    const item = ch[i]
-    if (
-      item.tagClass !== TagClass.UNIVERSAL ||
-      item.constructed ||
-      item.tagNumber !== Tag.OBJECT_IDENTIFIER
-    ) {
-      throw new Asn1Error(
-        errorCode,
-        'ExtKeyUsage entry must be an OBJECT IDENTIFIER',
-        item.offset
-      )
-    }
-    oids.push(decodeOid(item.value))
-  }
-  return oids
-}
-
-/**
- * Parse an X.509 `Extensions` SEQUENCE and populate structured convenience fields.
- *
  * @template {ArrayBufferLike} [T=ArrayBuffer]
  * @param {Asn1Node} extsSeqNode
  * @param {Uint8Array<T>} source
  * @param {DecodeOptions | undefined} decodeOptions
- * @param {import('./types.js').Asn1ErrorCode} errorCode
+ * @param {Asn1ErrorCode} code
+ * @param {{
+ *   extensions: X509Extension<T>[],
+ *   subjectAltNames: SubjectAltName<T>[],
+ *   basicConstraints?: BasicConstraints,
+ *   keyUsage?: KeyUsageName[],
+ *   extKeyUsage?: string[],
+ *   subjectKeyIdentifier?: Uint8Array<T>,
+ * }} target
  */
-function parseExtensionsSequence(
+function parseAndAssignExtensions(
   extsSeqNode,
   source,
   decodeOptions,
-  errorCode
+  code,
+  target
 ) {
   const strict = decodeOptions?.strict ?? true
-  const extNodes = expectSequence(extsSeqNode, errorCode, 'Extensions')
-  /** @type {X509Extension<T>[]} */
-  const extensions = []
+  const extNodes = expectSeq(extsSeqNode, code, 'Extensions')
   /** @type {Set<string>} */
-  const seenOids = new Set()
-
-  /** @type {SubjectAltName<T>[]} */
-  let subjectAltNames = []
-  /** @type {BasicConstraints | undefined} */
-  let basicConstraints
-  /** @type {KeyUsageName[] | undefined} */
-  let keyUsage
-  /** @type {string[] | undefined} */
-  let extKeyUsage
-  /** @type {Uint8Array<T> | undefined} */
-  let subjectKeyIdentifier
+  const seen = new Set()
 
   for (let i = 0; i < extNodes.length; i++) {
     const extNode = extNodes[i]
-    const fields = expectSequence(extNode, errorCode, 'Extension')
-    if (fields.length < 2 || fields.length > 3) {
+    const fields = expectSeq(extNode, code, 'Extension', 2, 3)
+    const oid = readOidNode(fields[0], code, 'Extension')
+    if (seen.has(oid)) {
       throw new Asn1Error(
-        errorCode,
-        'Extension must have 2 or 3 elements',
-        extNode.offset
-      )
-    }
-    const oidNode = fields[0]
-    if (
-      oidNode.tagClass !== TagClass.UNIVERSAL ||
-      oidNode.constructed ||
-      oidNode.tagNumber !== Tag.OBJECT_IDENTIFIER
-    ) {
-      throw new Asn1Error(
-        errorCode,
-        'Extension extnID must be an OBJECT IDENTIFIER',
-        oidNode.offset
-      )
-    }
-    const oid = decodeOid(oidNode.value)
-    if (seenOids.has(oid)) {
-      throw new Asn1Error(
-        errorCode,
+        code,
         'Duplicate X.509 extension OID',
-        oidNode.offset
+        fields[0].offset
       )
     }
-    seenOids.add(oid)
+    seen.add(oid)
 
     let critical = false
-    let valueNode
     if (fields.length === 3) {
       critical = decodeBoolean(fields[1], { strict })
       if (strict && !critical) {
         throw new Asn1Error(
-          errorCode,
-          'DER Extension critical DEFAULT FALSE must not be explicitly encoded',
+          code,
+          'Explicit DEFAULT critical=false in DER',
           fields[1].offset
         )
       }
-      valueNode = fields[2]
-    } else {
-      valueNode = fields[1]
     }
-
     const value = /** @type {Uint8Array<T>} */ (
-      decodeOctetString(valueNode, { strict })
+      decodeOctetString(fields[fields.length - 1], { strict })
     )
-    extensions.push({
+    target.extensions.push({
       oid,
       critical,
       value,
-      raw: sliceNodeRaw(source, extNode),
+      raw: sliceRaw(source, extNode),
     })
 
     if (oid === Oid.SUBJECT_ALT_NAME) {
-      subjectAltNames = parseSubjectAltName(value, decodeOptions, errorCode)
+      target.subjectAltNames = parseSubjectAltName(value, decodeOptions, code)
     } else if (oid === Oid.BASIC_CONSTRAINTS) {
-      basicConstraints = parseBasicConstraints(value, decodeOptions, errorCode)
+      target.basicConstraints = parseBasicConstraints(
+        value,
+        decodeOptions,
+        code
+      )
     } else if (oid === Oid.KEY_USAGE) {
-      keyUsage = parseKeyUsage(value, decodeOptions)
+      target.keyUsage = parseKeyUsage(value, decodeOptions)
     } else if (oid === Oid.EXT_KEY_USAGE) {
-      extKeyUsage = parseExtKeyUsage(value, decodeOptions, errorCode)
+      const ekuNodes = expectSeq(
+        decode(value, decodeOptions),
+        code,
+        'ExtKeyUsage'
+      )
+      target.extKeyUsage = ekuNodes.map((n) =>
+        readOidNode(n, code, 'ExtKeyUsage')
+      )
     } else if (oid === Oid.SUBJECT_KEY_IDENTIFIER) {
-      subjectKeyIdentifier = /** @type {Uint8Array<T>} */ (
+      target.subjectKeyIdentifier = /** @type {Uint8Array<T>} */ (
         decodeOctetString(decode(value, decodeOptions), { strict })
       )
     }
   }
+}
 
+/**
+ * Parse the outer signed 3-element `SEQUENCE { tbs, signatureAlgorithm, signatureValue }`
+ * shared by X.509 Certificate and PKCS#10 CSR.
+ *
+ * @template {ArrayBufferLike} [T=ArrayBuffer]
+ * @param {Uint8Array<T>} der
+ * @param {DecodeOptions | undefined} options
+ * @param {Asn1ErrorCode} code
+ * @param {string} label
+ */
+function parseSignedEnvelope(der, options, code, label) {
+  const strict = options?.strict ?? true
+  const fields = expectSeq(decode(der, options), code, label, 3, 3)
   return {
-    extensions,
-    subjectAltNames,
-    basicConstraints,
-    keyUsage,
-    extKeyUsage,
-    subjectKeyIdentifier,
+    tbsNode: fields[0],
+    signatureAlgorithmNode: fields[1],
+    signatureAlgorithm: parseAlgorithmIdentifier(fields[1], code),
+    signature: /** @type {Uint8Array<T>} */ (
+      readAlignedBitString(fields[2], code, `${label} signature`, strict)
+    ),
+    tbsBytes: sliceRaw(der, fields[0]),
   }
 }
 
 /**
  * Parse a DER-encoded X.509 Certificate (RFC 5280) into a read-only structured object.
- *
- * Exposes zero-copy `tbsBytes`, `signature`, and `subjectPublicKeyInfo.raw`
- * directly usable with WebCrypto `crypto.subtle.importKey` and `crypto.subtle.verify`.
  *
  * @template {ArrayBufferLike} [T=ArrayBuffer]
  * @param {Uint8Array<T>} der
@@ -1556,314 +1206,154 @@ function parseExtensionsSequence(
  */
 export function parseCertificate(der, options) {
   const strict = options?.strict ?? true
-  const root = decode(der, options)
-  const certFields = expectSequence(root, 'INVALID_CERTIFICATE', 'Certificate')
-  if (certFields.length !== 3) {
-    throw new Asn1Error(
-      'INVALID_CERTIFICATE',
-      'X.509 Certificate must have exactly 3 elements',
-      root.offset
-    )
-  }
-
-  const tbsNode = certFields[0]
-  const outerSigAlg = parseAlgorithmIdentifier(
-    certFields[1],
-    'INVALID_CERTIFICATE'
-  )
-  const sigBits = decodeBitString(certFields[2], { strict })
-  if (sigBits.unusedBits !== 0) {
-    throw new Asn1Error(
-      'INVALID_CERTIFICATE',
-      'Certificate signatureValue must have 0 unused bits',
-      certFields[2].offset
-    )
-  }
-
-  const tbsFields = expectSequence(
+  const code = /** @type {const} */ ('INVALID_CERTIFICATE')
+  const {
     tbsNode,
-    'INVALID_CERTIFICATE',
-    'TBSCertificate'
-  )
+    signatureAlgorithmNode,
+    signatureAlgorithm,
+    signature,
+    tbsBytes,
+  } = parseSignedEnvelope(der, options, code, 'Certificate')
+
+  const tbs = expectSeq(tbsNode, code, 'TBSCertificate')
   let idx = 0
 
   /** @type {1 | 2 | 3} */
   let version = 1
-  if (
-    idx < tbsFields.length &&
-    tbsFields[idx].tagClass === TagClass.CONTEXT &&
-    tbsFields[idx].tagNumber === 0
-  ) {
-    const verWrap = tbsFields[idx]
-    if (
-      !verWrap.constructed ||
-      verWrap.children === undefined ||
-      verWrap.children.length !== 1
-    ) {
+  if (idx < tbs.length && isContext(tbs[idx], 0)) {
+    const verNode = expectContainer(
+      tbs[idx],
+      TagClass.CONTEXT,
+      0,
+      code,
+      'TBSCertificate version [0]',
+      1,
+      1
+    )[0]
+    const v = readPkiVersion(verNode, code, 2, 'TBSCertificate')
+    if (v === 0 && strict) {
       throw new Asn1Error(
-        'INVALID_CERTIFICATE',
-        'TBSCertificate version [0] must wrap a single INTEGER',
-        verWrap.offset
+        code,
+        'Explicit DEFAULT version v1 in DER',
+        tbs[idx].offset
       )
     }
-    const verVal = readPkiVersion(
-      verWrap.children[0],
-      'INVALID_CERTIFICATE',
-      2,
-      'TBSCertificate'
-    )
-    if (verVal === 0) {
-      if (strict) {
-        throw new Asn1Error(
-          'INVALID_CERTIFICATE',
-          'DER TBSCertificate version v1 (DEFAULT) must not be explicitly encoded',
-          verWrap.offset
-        )
-      }
-      version = 1
-    } else if (verVal === 1) {
-      version = 2
-    } else {
-      version = 3
-    }
+    version = v === 2 ? 3 : v === 1 ? 2 : 1
     idx++
   }
 
-  if (tbsFields.length - idx < 6) {
+  if (tbs.length - idx < 6) {
     throw new Asn1Error(
-      'INVALID_CERTIFICATE',
-      'TBSCertificate is missing required fields',
+      code,
+      'TBSCertificate missing required fields',
       tbsNode.offset
     )
   }
 
-  const serialNode = tbsFields[idx++]
+  const serialNode = tbs[idx++]
+  if (!isUniversal(serialNode, Tag.INTEGER)) {
+    throw new Asn1Error(code, 'serialNumber must be INTEGER', serialNode.offset)
+  }
+
+  const tbsSigAlg = parseAlgorithmIdentifier(tbs[idx++], code)
+  const tbsP = tbsSigAlg.parameters
+  const outP = signatureAlgorithm.parameters
   if (
-    serialNode.tagClass !== TagClass.UNIVERSAL ||
-    serialNode.constructed ||
-    serialNode.tagNumber !== Tag.INTEGER
+    tbsSigAlg.algorithm !== signatureAlgorithm.algorithm ||
+    (tbsP === undefined) !== (outP === undefined) ||
+    (tbsP !== undefined &&
+      outP !== undefined &&
+      compareSlices(
+        der,
+        tbsP.offset,
+        tbsP.byteLength,
+        der,
+        outP.offset,
+        outP.byteLength
+      ) !== 0)
   ) {
     throw new Asn1Error(
-      'INVALID_CERTIFICATE',
-      'TBSCertificate serialNumber must be an INTEGER',
-      serialNode.offset
-    )
-  }
-  const serialNumber = serialNode.value
-  const serialNumberHex = toHex(serialNumber)
-
-  const tbsSigAlg = parseAlgorithmIdentifier(
-    tbsFields[idx++],
-    'INVALID_CERTIFICATE'
-  )
-  if (tbsSigAlg.algorithm !== outerSigAlg.algorithm) {
-    throw new Asn1Error(
-      'INVALID_CERTIFICATE',
-      'TBSCertificate signatureAlgorithm does not match outer signatureAlgorithm',
-      certFields[1].offset
-    )
-  }
-  const tbsParamsRaw =
-    tbsSigAlg.parameters === undefined
-      ? undefined
-      : sliceNodeRaw(der, tbsSigAlg.parameters)
-  const outerParamsRaw =
-    outerSigAlg.parameters === undefined
-      ? undefined
-      : sliceNodeRaw(der, outerSigAlg.parameters)
-  if (
-    (tbsParamsRaw === undefined) !== (outerParamsRaw === undefined) ||
-    (tbsParamsRaw !== undefined &&
-      outerParamsRaw !== undefined &&
-      !bytesEqual(tbsParamsRaw, outerParamsRaw))
-  ) {
-    throw new Asn1Error(
-      'INVALID_CERTIFICATE',
-      'TBSCertificate signatureAlgorithm parameters do not match outer signatureAlgorithm',
-      certFields[1].offset
+      code,
+      'TBSCertificate signatureAlgorithm mismatch',
+      signatureAlgorithmNode.offset
     )
   }
 
-  const issuer = parseDistinguishedName(
-    tbsFields[idx++],
-    der,
-    'INVALID_CERTIFICATE'
-  )
-
-  const validityFields = expectSequence(
-    tbsFields[idx++],
-    'INVALID_CERTIFICATE',
-    'Validity'
-  )
-  if (validityFields.length !== 2) {
-    throw new Asn1Error(
-      'INVALID_CERTIFICATE',
-      'Validity must have exactly 2 elements (notBefore, notAfter)',
-      tbsFields[idx - 1].offset
-    )
-  }
+  const issuer = parseDistinguishedName(tbs[idx++], der, code)
+  const valNodes = expectSeq(tbs[idx++], code, 'Validity', 2, 2)
   const validity = {
-    notBefore: decodeTime(validityFields[0], { strict }),
-    notAfter: decodeTime(validityFields[1], { strict }),
+    notBefore: decodeTime(valNodes[0], { strict }),
+    notAfter: decodeTime(valNodes[1], { strict }),
   }
-
-  const subject = parseDistinguishedName(
-    tbsFields[idx++],
-    der,
-    'INVALID_CERTIFICATE'
-  )
-  const subjectPublicKeyInfo = parseSpkiNode(
-    tbsFields[idx++],
-    der,
-    'INVALID_CERTIFICATE'
-  )
-
-  /** @type {Uint8Array<T> | undefined} */
-  let issuerUniqueId
-  /** @type {Uint8Array<T> | undefined} */
-  let subjectUniqueId
-  /** @type {X509Extension<T>[]} */
-  let extensions = []
-  /** @type {SubjectAltName<T>[]} */
-  let subjectAltNames = []
-  /** @type {BasicConstraints | undefined} */
-  let basicConstraints
-  /** @type {KeyUsageName[] | undefined} */
-  let keyUsage
-  /** @type {string[] | undefined} */
-  let extKeyUsage
-  /** @type {Uint8Array<T> | undefined} */
-  let subjectKeyIdentifier
-
-  if (
-    idx < tbsFields.length &&
-    tbsFields[idx].tagClass === TagClass.CONTEXT &&
-    tbsFields[idx].tagNumber === 1
-  ) {
-    if (version < 2) {
-      throw new Asn1Error(
-        'INVALID_CERTIFICATE',
-        'issuerUniqueID requires X.509 v2 or v3',
-        tbsFields[idx].offset
-      )
-    }
-    issuerUniqueId = /** @type {Uint8Array<T>} */ (
-      decodeBitString(tbsFields[idx].value, { strict }).bytes
-    )
-    idx++
-  }
-
-  if (
-    idx < tbsFields.length &&
-    tbsFields[idx].tagClass === TagClass.CONTEXT &&
-    tbsFields[idx].tagNumber === 2
-  ) {
-    if (version < 2) {
-      throw new Asn1Error(
-        'INVALID_CERTIFICATE',
-        'subjectUniqueID requires X.509 v2 or v3',
-        tbsFields[idx].offset
-      )
-    }
-    subjectUniqueId = /** @type {Uint8Array<T>} */ (
-      decodeBitString(tbsFields[idx].value, { strict }).bytes
-    )
-    idx++
-  }
-
-  if (
-    idx < tbsFields.length &&
-    tbsFields[idx].tagClass === TagClass.CONTEXT &&
-    tbsFields[idx].tagNumber === 3
-  ) {
-    if (version !== 3) {
-      throw new Asn1Error(
-        'INVALID_CERTIFICATE',
-        'Extensions [3] require X.509 v3',
-        tbsFields[idx].offset
-      )
-    }
-    const extWrap = tbsFields[idx]
-    if (
-      !extWrap.constructed ||
-      extWrap.children === undefined ||
-      extWrap.children.length !== 1
-    ) {
-      throw new Asn1Error(
-        'INVALID_CERTIFICATE',
-        'TBSCertificate extensions [3] must wrap a single SEQUENCE',
-        extWrap.offset
-      )
-    }
-    const parsedExts = parseExtensionsSequence(
-      extWrap.children[0],
-      der,
-      options,
-      'INVALID_CERTIFICATE'
-    )
-    extensions = parsedExts.extensions
-    subjectAltNames = parsedExts.subjectAltNames
-    basicConstraints = parsedExts.basicConstraints
-    keyUsage = parsedExts.keyUsage
-    extKeyUsage = parsedExts.extKeyUsage
-    subjectKeyIdentifier = parsedExts.subjectKeyIdentifier
-    idx++
-  }
-
-  if (idx !== tbsFields.length) {
-    throw new Asn1Error(
-      'INVALID_CERTIFICATE',
-      'Unexpected trailing field in TBSCertificate',
-      tbsFields[idx].offset
-    )
-  }
+  const subject = parseDistinguishedName(tbs[idx++], der, code)
+  const subjectPublicKeyInfo = parseSpkiNode(tbs[idx++], der, code)
 
   /** @type {X509Certificate<T>} */
   const cert = {
     version,
-    serialNumber: /** @type {Uint8Array<T>} */ (serialNumber),
-    serialNumberHex,
-    signatureAlgorithm: outerSigAlg,
+    serialNumber: /** @type {Uint8Array<T>} */ (serialNode.value),
+    serialNumberHex: bytesToHex(serialNode.value),
+    signatureAlgorithm,
     issuer,
     validity,
     subject,
     subjectPublicKeyInfo,
-    extensions,
-    subjectAltNames,
-    signature: /** @type {Uint8Array<T>} */ (sigBits.bytes),
-    tbsBytes: sliceNodeRaw(der, tbsNode),
+    extensions: [],
+    subjectAltNames: [],
+    signature,
+    tbsBytes,
     raw: der,
   }
 
-  if (issuerUniqueId !== undefined) {
-    cert.issuerUniqueId = issuerUniqueId
-  }
-  if (subjectUniqueId !== undefined) {
-    cert.subjectUniqueId = subjectUniqueId
-  }
-  if (basicConstraints !== undefined) {
-    cert.basicConstraints = basicConstraints
-  }
-  if (keyUsage !== undefined) {
-    cert.keyUsage = keyUsage
-  }
-  if (extKeyUsage !== undefined) {
-    cert.extKeyUsage = extKeyUsage
-  }
-  if (subjectKeyIdentifier !== undefined) {
-    cert.subjectKeyIdentifier = subjectKeyIdentifier
+  if (idx < tbs.length && isContext(tbs[idx], 1)) {
+    if (version < 2) {
+      throw new Asn1Error(code, 'issuerUniqueID requires v2+', tbs[idx].offset)
+    }
+    cert.issuerUniqueId = /** @type {Uint8Array<T>} */ (
+      decodeBitString(tbs[idx].value, { strict }).bytes
+    )
+    idx++
   }
 
+  if (idx < tbs.length && isContext(tbs[idx], 2)) {
+    if (version < 2) {
+      throw new Asn1Error(code, 'subjectUniqueID requires v2+', tbs[idx].offset)
+    }
+    cert.subjectUniqueId = /** @type {Uint8Array<T>} */ (
+      decodeBitString(tbs[idx].value, { strict }).bytes
+    )
+    idx++
+  }
+
+  if (idx < tbs.length && isContext(tbs[idx], 3)) {
+    if (version !== 3) {
+      throw new Asn1Error(code, 'Extensions require v3', tbs[idx].offset)
+    }
+    const extsSeq = expectContainer(
+      tbs[idx],
+      TagClass.CONTEXT,
+      3,
+      code,
+      'TBSCertificate extensions [3]',
+      1,
+      1
+    )[0]
+    parseAndAssignExtensions(extsSeq, der, options, code, cert)
+    idx++
+  }
+
+  if (idx !== tbs.length) {
+    throw new Asn1Error(
+      code,
+      'Unexpected trailing TBSCertificate field',
+      tbs[idx].offset
+    )
+  }
   return cert
 }
 
 /**
- * Parse a DER-encoded PKCS#10 Certificate Signing Request (RFC 2986) into a
- * read-only structured object.
- *
- * Automatically extracts requested X.509 extensions (SANs, BasicConstraints,
- * KeyUsage, ExtKeyUsage, SubjectKeyIdentifier) from PKCS#9 `extensionRequest`
- * (`1.2.840.113549.1.9.14`).
+ * Parse a DER-encoded PKCS#10 Certificate Signing Request (RFC 2986).
  *
  * @template {ArrayBufferLike} [T=ArrayBuffer]
  * @param {Uint8Array<T>} der
@@ -1873,181 +1363,76 @@ export function parseCertificate(der, options) {
 export function parseCsr(der, options) {
   const strict = options?.strict ?? true
   const checkSetOrder = options?.checkSetOrder ?? strict
-  const root = decode(der, options)
-  const csrFields = expectSequence(root, 'INVALID_CSR', 'CertificationRequest')
-  if (csrFields.length !== 3) {
-    throw new Asn1Error(
-      'INVALID_CSR',
-      'CertificationRequest must have exactly 3 elements',
-      root.offset
-    )
-  }
+  const code = /** @type {const} */ ('INVALID_CSR')
+  const { tbsNode, signatureAlgorithm, signature, tbsBytes } =
+    parseSignedEnvelope(der, options, code, 'CertificationRequest')
 
-  const criNode = csrFields[0]
-  const signatureAlgorithm = parseAlgorithmIdentifier(
-    csrFields[1],
-    'INVALID_CSR'
+  const cri = expectSeq(tbsNode, code, 'CertificationRequestInfo', 4, 4)
+  readPkiVersion(cri[0], code, 0, 'PKCS#10 CSR')
+
+  const subject = parseDistinguishedName(cri[1], der, code)
+  const subjectPublicKeyInfo = parseSpkiNode(cri[2], der, code)
+  const attrNodes = expectContainer(
+    cri[3],
+    TagClass.CONTEXT,
+    0,
+    code,
+    'CertificationRequestInfo attributes [0]'
   )
-  const sigBits = decodeBitString(csrFields[2], { strict })
-  if (sigBits.unusedBits !== 0) {
-    throw new Asn1Error(
-      'INVALID_CSR',
-      'CSR signature BIT STRING must have 0 unused bits',
-      csrFields[2].offset
-    )
-  }
-
-  const criFields = expectSequence(
-    criNode,
-    'INVALID_CSR',
-    'CertificationRequestInfo'
-  )
-  if (criFields.length !== 4) {
-    throw new Asn1Error(
-      'INVALID_CSR',
-      'CertificationRequestInfo must have exactly 4 elements',
-      criNode.offset
-    )
-  }
-
-  readPkiVersion(criFields[0], 'INVALID_CSR', 0, 'PKCS#10 CSR')
-
-  const subject = parseDistinguishedName(criFields[1], der, 'INVALID_CSR')
-  const subjectPublicKeyInfo = parseSpkiNode(criFields[2], der, 'INVALID_CSR')
-
-  const attrsNode = criFields[3]
-  if (
-    attrsNode.tagClass !== TagClass.CONTEXT ||
-    !attrsNode.constructed ||
-    attrsNode.tagNumber !== 0 ||
-    attrsNode.children === undefined
-  ) {
-    throw new Asn1Error(
-      'INVALID_CSR',
-      'CertificationRequestInfo attributes must be constructed [0]',
-      attrsNode.offset
-    )
-  }
-
-  if (checkSetOrder && attrsNode.children.length >= 2) {
-    assertCanonicalSetOfOrder(der, attrsNode.children)
+  if (checkSetOrder && attrNodes.length >= 2) {
+    assertCanonicalSetOfOrder(der, attrNodes)
   }
 
   /** @type {CsrAttribute[]} */
   const attributes = []
-  /** @type {X509Extension<T>[]} */
-  let extensions = []
-  /** @type {SubjectAltName<T>[]} */
-  let subjectAltNames = []
-  /** @type {BasicConstraints | undefined} */
-  let basicConstraints
-  /** @type {KeyUsageName[] | undefined} */
-  let keyUsage
-  /** @type {string[] | undefined} */
-  let extKeyUsage
-  /** @type {Uint8Array<T> | undefined} */
-  let subjectKeyIdentifier
-  let seenExtensionRequest = false
-
-  for (let i = 0; i < attrsNode.children.length; i++) {
-    const attrNode = attrsNode.children[i]
-    const attrFields = expectSequence(attrNode, 'INVALID_CSR', 'Attribute')
-    if (attrFields.length !== 2) {
-      throw new Asn1Error(
-        'INVALID_CSR',
-        'CSR Attribute must have exactly 2 elements',
-        attrNode.offset
-      )
-    }
-    const oidNode = attrFields[0]
-    if (
-      oidNode.tagClass !== TagClass.UNIVERSAL ||
-      oidNode.constructed ||
-      oidNode.tagNumber !== Tag.OBJECT_IDENTIFIER
-    ) {
-      throw new Asn1Error(
-        'INVALID_CSR',
-        'CSR Attribute type must be an OBJECT IDENTIFIER',
-        oidNode.offset
-      )
-    }
-    const oid = decodeOid(oidNode.value)
-    const valsNode = attrFields[1]
-    if (
-      valsNode.tagClass !== TagClass.UNIVERSAL ||
-      !valsNode.constructed ||
-      valsNode.tagNumber !== Tag.SET ||
-      valsNode.children === undefined
-    ) {
-      throw new Asn1Error(
-        'INVALID_CSR',
-        'CSR Attribute values must be a SET',
-        valsNode.offset
-      )
-    }
-
-    if (checkSetOrder && valsNode.children.length >= 2) {
-      assertCanonicalSetOfOrder(der, valsNode.children)
-    }
-
-    attributes.push({ oid, values: valsNode.children })
-
-    if (oid === Oid.EXTENSION_REQUEST) {
-      if (seenExtensionRequest) {
-        throw new Asn1Error(
-          'INVALID_CSR',
-          'Duplicate extensionRequest attribute in CSR',
-          oidNode.offset
-        )
-      }
-      seenExtensionRequest = true
-      if (valsNode.children.length !== 1) {
-        throw new Asn1Error(
-          'INVALID_CSR',
-          'CSR extensionRequest attribute must be single-valued',
-          valsNode.offset
-        )
-      }
-      const parsedExts = parseExtensionsSequence(
-        valsNode.children[0],
-        der,
-        options,
-        'INVALID_CSR'
-      )
-      extensions = parsedExts.extensions
-      subjectAltNames = parsedExts.subjectAltNames
-      basicConstraints = parsedExts.basicConstraints
-      keyUsage = parsedExts.keyUsage
-      extKeyUsage = parsedExts.extKeyUsage
-      subjectKeyIdentifier = parsedExts.subjectKeyIdentifier
-    }
-  }
-
   /** @type {X509Csr<T>} */
   const csr = {
     version: 0,
     subject,
     subjectPublicKeyInfo,
     attributes,
-    extensions,
-    subjectAltNames,
+    extensions: [],
+    subjectAltNames: [],
     signatureAlgorithm,
-    signature: /** @type {Uint8Array<T>} */ (sigBits.bytes),
-    tbsBytes: sliceNodeRaw(der, criNode),
+    signature,
+    tbsBytes,
     raw: der,
   }
 
-  if (basicConstraints !== undefined) {
-    csr.basicConstraints = basicConstraints
-  }
-  if (keyUsage !== undefined) {
-    csr.keyUsage = keyUsage
-  }
-  if (extKeyUsage !== undefined) {
-    csr.extKeyUsage = extKeyUsage
-  }
-  if (subjectKeyIdentifier !== undefined) {
-    csr.subjectKeyIdentifier = subjectKeyIdentifier
+  let seenExtReq = false
+  for (let i = 0; i < attrNodes.length; i++) {
+    const fields = expectSeq(attrNodes[i], code, 'CSR Attribute', 2, 2)
+    const oid = readOidNode(fields[0], code, 'CSR Attribute')
+    const values = expectContainer(
+      fields[1],
+      TagClass.UNIVERSAL,
+      Tag.SET,
+      code,
+      'CSR Attribute values'
+    )
+    if (checkSetOrder && values.length >= 2) {
+      assertCanonicalSetOfOrder(der, values)
+    }
+    attributes.push({ oid, values })
+
+    if (oid === Oid.EXTENSION_REQUEST) {
+      if (seenExtReq) {
+        throw new Asn1Error(
+          code,
+          'Duplicate extensionRequest',
+          fields[0].offset
+        )
+      }
+      seenExtReq = true
+      if (values.length !== 1) {
+        throw new Asn1Error(
+          code,
+          'extensionRequest must be single-valued',
+          fields[1].offset
+        )
+      }
+      parseAndAssignExtensions(values[0], der, options, code, csr)
+    }
   }
 
   return csr

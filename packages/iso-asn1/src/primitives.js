@@ -15,14 +15,10 @@ import { Asn1Error } from './errors.js'
  * } from './types.js'
  */
 
-/**
- * Constructed bit (bit 6 = `0x20`) in the initial identifier octet.
- */
+/** Constructed bit (`0x20`) in the initial identifier octet. */
 export const CONSTRUCTED_BIT = 0x20
 
-/**
- * ASN.1 identifier tag classes (bits 8–7 shifted down by 6).
- */
+/** ASN.1 identifier tag classes (bits 8–7 shifted down by 6). */
 export const TagClass = Object.freeze(
   /** @type {const} */ ({
     UNIVERSAL: 0,
@@ -32,9 +28,7 @@ export const TagClass = Object.freeze(
   })
 )
 
-/**
- * Standard ASN.1 Universal tag numbers (X.680 / X.690).
- */
+/** Standard ASN.1 Universal tag numbers (X.680 / X.690). */
 export const Tag = Object.freeze({
   EOC: 0x00,
   BOOLEAN: 0x01,
@@ -66,20 +60,37 @@ export const Tag = Object.freeze({
   BMP_STRING: 0x1e,
 })
 
-/** Maximum supported tag number (signed 31-bit safe integer). */
-const MAX_TAG_NUMBER = 0x7fffffff
-
-/** Maximum supported definite length (signed 31-bit safe integer). */
-const MAX_DEFINITE_LENGTH = 0x7fffffff
+const MAX_U31 = 0x7fffffff
 
 /**
  * Maximum encoded byte length for a single OID base-128 subidentifier (224 bits;
- * comfortably covers 128-bit UUID arcs under `2.25.*` while preventing BigInt DoS).
+ * covers 128-bit `2.25.<UUID>` arcs while preventing BigInt DoS).
  */
 export const MAX_OID_SUBID_BYTES = 32
-
-/** Maximum decimal digits for an OID arc (~224 bits). */
 const MAX_OID_ARC_DIGITS = 68
+
+/**
+ * Lexicographically compare two byte slices `a[aOff..aOff+aLen)` and
+ * `b[bOff..bOff+bLen)` without allocating.
+ *
+ * @param {Uint8Array} a
+ * @param {number} aOff
+ * @param {number} aLen
+ * @param {Uint8Array} b
+ * @param {number} bOff
+ * @param {number} bLen
+ * @returns {number}
+ */
+export function compareSlices(a, aOff, aLen, b, bOff, bLen) {
+  const minLen = Math.min(aLen, bLen)
+  for (let i = 0; i < minLen; i++) {
+    const diff = a[aOff + i] - b[bOff + i]
+    if (diff !== 0) {
+      return diff
+    }
+  }
+  return aLen - bLen
+}
 
 /**
  * Compute the exact number of wire bytes required to encode `tagNumber`.
@@ -88,13 +99,8 @@ const MAX_OID_ARC_DIGITS = 68
  * @returns {number}
  */
 export function tagLength(tagNumber) {
-  if (
-    typeof tagNumber !== 'number' ||
-    !Number.isInteger(tagNumber) ||
-    tagNumber < 0 ||
-    tagNumber > MAX_TAG_NUMBER
-  ) {
-    throw new Asn1Error('INVALID_TAG', 'Tag number out of valid range')
+  if (!Number.isInteger(tagNumber) || tagNumber < 0 || tagNumber > MAX_U31) {
+    throw new Asn1Error('INVALID_TAG', 'Tag number out of range')
   }
   if (tagNumber < 31) {
     return 1
@@ -115,13 +121,8 @@ export function tagLength(tagNumber) {
  * @returns {number}
  */
 export function lengthByteLength(length) {
-  if (
-    typeof length !== 'number' ||
-    !Number.isInteger(length) ||
-    length < 0 ||
-    length > MAX_DEFINITE_LENGTH
-  ) {
-    throw new Asn1Error('INVALID_LENGTH', 'Length out of valid range')
+  if (!Number.isInteger(length) || length < 0 || length > MAX_U31) {
+    throw new Asn1Error('INVALID_LENGTH', 'Length out of range')
   }
   if (length < 0x80) {
     return 1
@@ -132,10 +133,7 @@ export function lengthByteLength(length) {
   if (length < 0x10000) {
     return 3
   }
-  if (length < 0x1000000) {
-    return 4
-  }
-  return 5
+  return length < 0x1000000 ? 4 : 5
 }
 
 /**
@@ -152,9 +150,6 @@ export function tlvLength(tagNumber, contentLength) {
 /**
  * Parse an ASN.1 identifier tag starting at `offset`.
  *
- * Supports both short-form (`0..30`) and base-128 high-tag-number (`>= 31`)
- * encodings, enforcing canonical minimal representation when `strict` is `true`.
- *
  * @param {Uint8Array} bytes
  * @param {number} [offset]
  * @param {number} [end]
@@ -163,11 +158,7 @@ export function tlvLength(tagNumber, contentLength) {
  */
 export function readTag(bytes, offset = 0, end = bytes.length, strict = true) {
   if (offset >= end) {
-    throw new Asn1Error(
-      'TRUNCATED',
-      'Unexpected end of input while reading tag',
-      offset
-    )
+    throw new Asn1Error('TRUNCATED', 'Unexpected end while reading tag', offset)
   }
 
   const first = bytes[offset]
@@ -187,38 +178,20 @@ export function readTag(bytes, offset = 0, end = bytes.length, strict = true) {
 
   let pos = offset + 1
   if (pos >= end) {
-    throw new Asn1Error(
-      'TRUNCATED',
-      'Unexpected end of input in high-tag-number encoding',
-      offset
-    )
+    throw new Asn1Error('TRUNCATED', 'Truncated high-tag-number', offset)
   }
-
-  const firstSub = bytes[pos]
-  if (strict && firstSub === 0x80) {
-    throw new Asn1Error(
-      'NON_CANONICAL_TAG',
-      'High-tag-number encoding has leading zero octet',
-      offset
-    )
+  if (strict && bytes[pos] === 0x80) {
+    throw new Asn1Error('NON_CANONICAL_TAG', 'Non-canonical tag', offset)
   }
 
   let tagNumber = 0
   while (true) {
     if (pos >= end) {
-      throw new Asn1Error(
-        'TRUNCATED',
-        'Unterminated high-tag-number encoding',
-        offset
-      )
+      throw new Asn1Error('TRUNCATED', 'Unterminated high-tag-number', offset)
     }
     const octet = bytes[pos++]
     if (tagNumber > 0x00ffffff) {
-      throw new Asn1Error(
-        'TAG_OVERFLOW',
-        'Tag number exceeds 31-bit limit',
-        offset
-      )
+      throw new Asn1Error('TAG_OVERFLOW', 'Tag number overflow', offset)
     }
     tagNumber = (tagNumber << 7) | (octet & 0x7f)
     if ((octet & 0x80) === 0) {
@@ -227,11 +200,7 @@ export function readTag(bytes, offset = 0, end = bytes.length, strict = true) {
   }
 
   if (strict && tagNumber < 31) {
-    throw new Asn1Error(
-      'NON_CANONICAL_TAG',
-      'Tag number < 31 encoded in high-tag-number form',
-      offset
-    )
+    throw new Asn1Error('NON_CANONICAL_TAG', 'Non-canonical tag', offset)
   }
 
   return {
@@ -245,7 +214,6 @@ export function readTag(bytes, offset = 0, end = bytes.length, strict = true) {
 
 /**
  * Write an ASN.1 identifier tag directly into `out` at `offset` (zero allocation).
- * Returns the new byte offset after the written tag.
  *
  * @param {Uint8Array} out
  * @param {number} offset
@@ -267,13 +235,8 @@ export function writeTag(out, offset, tagClass, constructed, tagNumber) {
     return offset + 1
   }
 
-  if (tagNumber > MAX_TAG_NUMBER || !Number.isInteger(tagNumber)) {
-    throw new Asn1Error('INVALID_TAG', 'Tag number out of valid range', offset)
-  }
-
-  out[offset] = lead | 0x1f
-  // Determine number of 7-bit groups (at most 5 for 31-bit integer)
   const len = tagLength(tagNumber) - 1
+  out[offset] = lead | 0x1f
   let v = tagNumber
   for (let i = len; i >= 1; i--) {
     out[offset + i] = (v & 0x7f) | (i === len ? 0 : 0x80)
@@ -284,8 +247,6 @@ export function writeTag(out, offset, tagClass, constructed, tagNumber) {
 
 /**
  * Parse an ASN.1 DER/BER length field starting at `offset`.
- *
- * Performs upfront length-bomb bounds checks against `end` and `maxLength`.
  *
  * @param {Uint8Array} bytes
  * @param {number} [offset]
@@ -305,35 +266,29 @@ export function readLength(
   if (offset >= end) {
     throw new Asn1Error(
       'TRUNCATED',
-      'Unexpected end of input while reading length',
+      'Unexpected end while reading length',
       offset
     )
   }
 
   const first = bytes[offset]
   if (first < 0x80) {
-    const contentOffset = offset + 1
-    const maxLen = options?.maxLength ?? end - contentOffset
-    if (first > maxLen) {
+    const nextOffset = offset + 1
+    if (first > (options?.maxLength ?? end - nextOffset)) {
       throw new Asn1Error(
         'LENGTH_EXCEEDS_PARENT',
-        'Declared length exceeds available bytes',
+        'Length exceeds bounds',
         offset
       )
     }
-    return {
-      length: first,
-      indefinite: false,
-      byteLength: 1,
-      nextOffset: contentOffset,
-    }
+    return { length: first, indefinite: false, byteLength: 1, nextOffset }
   }
 
   if (first === 0x80) {
     if (!allowIndefinite) {
       throw new Asn1Error(
         'INDEFINITE_LENGTH',
-        'Indefinite length is not allowed in DER',
+        'Indefinite length in DER',
         offset
       )
     }
@@ -346,89 +301,59 @@ export function readLength(
   }
 
   if (first === 0xff) {
-    throw new Asn1Error(
-      'INVALID_LENGTH',
-      'Reserved length octet 0xff is invalid',
-      offset
-    )
+    throw new Asn1Error('INVALID_LENGTH', 'Reserved length 0xff', offset)
   }
 
   const count = first & 0x7f
-  const contentOffset = offset + 1 + count
-  if (contentOffset > end) {
-    throw new Asn1Error(
-      'TRUNCATED',
-      'Unexpected end of input in long-form length',
-      offset
-    )
+  const nextOffset = offset + 1 + count
+  if (nextOffset > end) {
+    throw new Asn1Error('TRUNCATED', 'Truncated long-form length', offset)
   }
-
   if (strict && bytes[offset + 1] === 0x00) {
-    throw new Asn1Error(
-      'NON_CANONICAL_LENGTH',
-      'Long-form length has leading zero octet',
-      offset
-    )
+    throw new Asn1Error('NON_CANONICAL_LENGTH', 'Non-canonical length', offset)
   }
 
-  // Skip leading zeros in BER while checking overflow
   let start = offset + 1
   if (!strict) {
-    while (start < contentOffset && bytes[start] === 0) {
+    while (start < nextOffset && bytes[start] === 0) {
       start++
     }
   }
-
-  const sigBytes = contentOffset - start
-  if (sigBytes > 4) {
+  if (nextOffset - start > 4) {
     throw new Asn1Error(
       'LENGTH_OVERFLOW',
-      'Declared length exceeds 31-bit limit',
+      'Length exceeds 31-bit limit',
       offset
     )
   }
 
   let length = 0
-  for (let i = start; i < contentOffset; i++) {
+  for (let i = start; i < nextOffset; i++) {
     length = length * 256 + bytes[i]
   }
-
-  if (length > MAX_DEFINITE_LENGTH) {
+  if (length > MAX_U31) {
     throw new Asn1Error(
       'LENGTH_OVERFLOW',
-      'Declared length exceeds 31-bit limit',
+      'Length exceeds 31-bit limit',
       offset
     )
   }
-
   if (strict && length < 0x80) {
-    throw new Asn1Error(
-      'NON_CANONICAL_LENGTH',
-      'Length < 128 encoded in long form',
-      offset
-    )
+    throw new Asn1Error('NON_CANONICAL_LENGTH', 'Non-canonical length', offset)
   }
-
-  const maxLen = options?.maxLength ?? end - contentOffset
-  if (length > maxLen) {
+  if (length > (options?.maxLength ?? end - nextOffset)) {
     throw new Asn1Error(
       'LENGTH_EXCEEDS_PARENT',
-      'Declared length exceeds available bytes',
+      'Length exceeds bounds',
       offset
     )
   }
 
-  return {
-    length,
-    indefinite: false,
-    byteLength: 1 + count,
-    nextOffset: contentOffset,
-  }
+  return { length, indefinite: false, byteLength: 1 + count, nextOffset }
 }
 
 /**
  * Write a canonical DER definite length directly into `out` at `offset` (zero allocation).
- * Returns the new byte offset after the written length.
  *
  * @param {Uint8Array} out
  * @param {number} offset
@@ -436,43 +361,23 @@ export function readLength(
  * @returns {number}
  */
 export function writeLength(out, offset, length) {
-  if (length < 0 || length > MAX_DEFINITE_LENGTH || !Number.isInteger(length)) {
-    throw new Asn1Error('INVALID_LENGTH', 'Length out of valid range', offset)
+  if (!Number.isInteger(length) || length < 0 || length > MAX_U31) {
+    throw new Asn1Error('INVALID_LENGTH', 'Length out of range', offset)
   }
   if (length < 0x80) {
     out[offset] = length
     return offset + 1
   }
-  if (length < 0x100) {
-    out[offset] = 0x81
-    out[offset + 1] = length
-    return offset + 2
+  const nBytes = lengthByteLength(length) - 1
+  out[offset] = 0x80 | nBytes
+  for (let i = nBytes; i >= 1; i--) {
+    out[offset + i] = length & 0xff
+    length >>>= 8
   }
-  if (length < 0x10000) {
-    out[offset] = 0x82
-    out[offset + 1] = length >>> 8
-    out[offset + 2] = length & 0xff
-    return offset + 3
-  }
-  if (length < 0x1000000) {
-    out[offset] = 0x83
-    out[offset + 1] = length >>> 16
-    out[offset + 2] = (length >>> 8) & 0xff
-    out[offset + 3] = length & 0xff
-    return offset + 4
-  }
-  out[offset] = 0x84
-  out[offset + 1] = (length >>> 24) & 0xff
-  out[offset + 2] = (length >>> 16) & 0xff
-  out[offset + 3] = (length >>> 8) & 0xff
-  out[offset + 4] = length & 0xff
-  return offset + 5
+  return offset + 1 + nBytes
 }
 
 /**
- * Parse a non-negative decimal arc substring from `oid[start..end)` into a
- * safe JS number or `bigint` (for arcs > 2^53 - 1, such as `2.25.<uuid>`).
- *
  * @param {string} oid
  * @param {number} start
  * @param {number} end
@@ -480,48 +385,26 @@ export function writeLength(out, offset, length) {
  */
 function parseOidArc(oid, start, end) {
   const len = end - start
-  if (len === 0) {
-    throw new Asn1Error('INVALID_OID', 'Empty arc in OBJECT IDENTIFIER')
-  }
-  if (len > MAX_OID_ARC_DIGITS) {
-    throw new Asn1Error(
-      'INVALID_OID',
-      'OBJECT IDENTIFIER arc exceeds maximum supported size'
-    )
+  if (len === 0 || len > MAX_OID_ARC_DIGITS) {
+    throw new Asn1Error('INVALID_OID', 'Invalid OID arc')
   }
   if (len > 1 && oid.charCodeAt(start) === 48) {
-    throw new Asn1Error('INVALID_OID', 'Leading zero in OBJECT IDENTIFIER arc')
+    throw new Asn1Error('INVALID_OID', 'Leading zero in OID arc')
   }
-  if (len <= 15) {
-    let n = 0
-    for (let i = start; i < end; i++) {
-      const d = oid.charCodeAt(i) - 48
-      if (d < 0 || d > 9) {
-        throw new Asn1Error(
-          'INVALID_OID',
-          'Non-digit character in OBJECT IDENTIFIER'
-        )
-      }
-      n = n * 10 + d
-    }
-    return n
-  }
-  // BigInt path for very large arcs (e.g. UUID-based OIDs under 2.25.*)
+  let n = 0
   for (let i = start; i < end; i++) {
     const d = oid.charCodeAt(i) - 48
     if (d < 0 || d > 9) {
-      throw new Asn1Error(
-        'INVALID_OID',
-        'Non-digit character in OBJECT IDENTIFIER'
-      )
+      throw new Asn1Error('INVALID_OID', 'Non-digit in OID')
+    }
+    if (len <= 15) {
+      n = n * 10 + d
     }
   }
-  return BigInt(oid.slice(start, end))
+  return len <= 15 ? n : BigInt(oid.slice(start, end))
 }
 
 /**
- * Push a base-128 VLQ subidentifier (number or bigint) onto `out`.
- *
  * @param {number[]} out
  * @param {number | bigint} value
  */
@@ -531,32 +414,8 @@ function pushBase128(out, value) {
       out.push(value)
       return
     }
-    if (value < 0x4000) {
-      out.push((value >>> 7) | 0x80, value & 0x7f)
-      return
-    }
-    if (value < 0x200000) {
-      out.push(
-        ((value >>> 14) & 0x7f) | 0x80,
-        ((value >>> 7) & 0x7f) | 0x80,
-        value & 0x7f
-      )
-      return
-    }
-    if (value < 0x10000000) {
-      out.push(
-        ((value >>> 21) & 0x7f) | 0x80,
-        ((value >>> 14) & 0x7f) | 0x80,
-        ((value >>> 7) & 0x7f) | 0x80,
-        value & 0x7f
-      )
-      return
-    }
-    // 29..53-bit safe integer
-    const tmp = []
-    let v = value
-    tmp.push(v % 128)
-    v = Math.floor(v / 128)
+    const tmp = [value % 128]
+    let v = Math.floor(value / 128)
     while (v > 0) {
       tmp.push((v % 128) | 0x80)
       v = Math.floor(v / 128)
@@ -567,16 +426,11 @@ function pushBase128(out, value) {
     return
   }
 
-  const tmp = []
-  let v = value
-  tmp.push(Number(v & 0x7fn))
-  v >>= 7n
+  const tmp = [Number(value & 0x7fn)]
+  let v = value >> 7n
   while (v > 0n) {
     if (tmp.length >= MAX_OID_SUBID_BYTES) {
-      throw new Asn1Error(
-        'INVALID_OID',
-        'OBJECT IDENTIFIER subidentifier exceeds maximum length'
-      )
+      throw new Asn1Error('INVALID_OID', 'OID subidentifier too long')
     }
     tmp.push(Number(v & 0x7fn) | 0x80)
     v >>= 7n
@@ -587,33 +441,27 @@ function pushBase128(out, value) {
 }
 
 /**
- * Encode a dot-separated OID string (e.g. `'1.2.840.113549.1.1.11'`) into
- * canonical DER `OBJECT IDENTIFIER` content octets (without TLV header).
+ * Encode a dot-separated OID string into canonical DER `OBJECT IDENTIFIER` content octets.
  *
  * @param {string} oid
  * @returns {Uint8Array<ArrayBuffer>}
  */
 export function encodeOid(oid) {
   if (typeof oid !== 'string' || oid.length < 3) {
-    throw new Asn1Error('INVALID_OID', 'Invalid OBJECT IDENTIFIER string')
+    throw new Asn1Error('INVALID_OID', 'Invalid OID string')
   }
 
   /** @type {(number | bigint)[]} */
   const arcs = []
   let start = 0
-  const len = oid.length
-  for (let i = 0; i <= len; i++) {
-    if (i === len || oid.charCodeAt(i) === 46) {
+  for (let i = 0; i <= oid.length; i++) {
+    if (i === oid.length || oid.charCodeAt(i) === 46) {
       arcs.push(parseOidArc(oid, start, i))
       start = i + 1
     }
   }
-
   if (arcs.length < 2) {
-    throw new Asn1Error(
-      'INVALID_OID',
-      'OBJECT IDENTIFIER must have at least two arcs'
-    )
+    throw new Asn1Error('INVALID_OID', 'OID requires at least two arcs')
   }
 
   const first = arcs[0]
@@ -626,10 +474,7 @@ export function encodeOid(oid) {
   let combined
   if (first < 2) {
     if (typeof second !== 'number' || second >= 40) {
-      throw new Asn1Error(
-        'INVALID_OID',
-        'Second OID arc must be < 40 when first arc is 0 or 1'
-      )
+      throw new Asn1Error('INVALID_OID', 'Second OID arc out of range')
     }
     combined = first * 40 + second
   } else if (
@@ -651,8 +496,7 @@ export function encodeOid(oid) {
 }
 
 /**
- * Decode canonical DER `OBJECT IDENTIFIER` content octets into a dot-separated
- * OID string (e.g. `'1.2.840.113549.1.1.11'`).
+ * Decode canonical DER `OBJECT IDENTIFIER` content octets into a dot-separated string.
  *
  * @param {Uint8Array} bytes
  * @param {number} [offset]
@@ -660,26 +504,20 @@ export function encodeOid(oid) {
  * @returns {string}
  */
 export function decodeOid(bytes, offset = 0, end = bytes.length) {
-  if (!(bytes instanceof Uint8Array)) {
-    throw new Asn1Error('INVALID_INPUT', 'Expected Uint8Array for OID', 0)
-  }
   if (
+    !(bytes instanceof Uint8Array) ||
     !Number.isInteger(offset) ||
     !Number.isInteger(end) ||
     offset < 0 ||
     end > bytes.length
   ) {
-    throw new Asn1Error('INVALID_INPUT', 'Invalid OID slice bounds', 0)
+    throw new Asn1Error('INVALID_INPUT', 'Invalid OID input or bounds', 0)
   }
   if (offset >= end) {
-    throw new Asn1Error('INVALID_OID', 'Empty OBJECT IDENTIFIER', offset)
+    throw new Asn1Error('INVALID_OID', 'Empty OID', offset)
   }
   if ((bytes[end - 1] & 0x80) !== 0) {
-    throw new Asn1Error(
-      'INVALID_OID',
-      'Unterminated OBJECT IDENTIFIER',
-      end - 1
-    )
+    throw new Asn1Error('INVALID_OID', 'Unterminated OID', end - 1)
   }
 
   let pos = offset
@@ -690,74 +528,57 @@ export function decodeOid(bytes, offset = 0, end = bytes.length) {
     const startPos = pos
     const firstByte = bytes[pos]
     if (firstByte === 0x80) {
-      throw new Asn1Error(
-        'NON_CANONICAL_OID',
-        'OBJECT IDENTIFIER subidentifier has leading 0x80 octet',
-        startPos
-      )
+      throw new Asn1Error('NON_CANONICAL_OID', 'Non-canonical OID', startPos)
     }
 
+    /** @type {number | bigint} */
+    let sub
     if (firstByte < 0x80) {
       pos++
-      if (isFirst) {
-        isFirst = false
-        if (firstByte < 40) {
-          out = `0.${firstByte}`
-        } else if (firstByte < 80) {
-          out = `1.${firstByte - 40}`
-        } else {
-          out = `2.${firstByte - 80}`
+      sub = firstByte
+    } else {
+      let val = 0
+      let count = 0
+      let bigVal = 0n
+      let useBig = false
+      while (pos < end) {
+        if (pos - startPos >= MAX_OID_SUBID_BYTES) {
+          throw new Asn1Error(
+            'INVALID_OID',
+            'OID subidentifier too long',
+            startPos
+          )
         }
-      } else {
-        out += `.${firstByte}`
+        const b = bytes[pos++]
+        if (useBig) {
+          bigVal = (bigVal << 7n) | BigInt(b & 0x7f)
+        } else if (count === 7) {
+          useBig = true
+          bigVal = (BigInt(val) << 7n) | BigInt(b & 0x7f)
+        } else {
+          val = val * 128 + (b & 0x7f)
+          count++
+        }
+        if ((b & 0x80) === 0) {
+          break
+        }
       }
-      continue
-    }
-
-    // Multi-byte base-128 subidentifier: stay in safe integer arithmetic up to 7 bytes (49 bits)
-    let val = 0
-    let count = 0
-    let bigVal = 0n
-    let useBig = false
-
-    while (pos < end) {
-      if (pos - startPos >= MAX_OID_SUBID_BYTES) {
-        throw new Asn1Error(
-          'INVALID_OID',
-          'OBJECT IDENTIFIER subidentifier exceeds maximum length',
-          startPos
-        )
-      }
-      const b = bytes[pos++]
-      if (useBig) {
-        bigVal = (bigVal << 7n) | BigInt(b & 0x7f)
-      } else if (count === 7) {
-        useBig = true
-        bigVal = (BigInt(val) << 7n) | BigInt(b & 0x7f)
-      } else {
-        val = val * 128 + (b & 0x7f)
-        count++
-      }
-      if ((b & 0x80) === 0) {
-        break
-      }
+      sub = useBig ? bigVal : val
     }
 
     if (isFirst) {
       isFirst = false
-      if (useBig) {
-        out = `2.${(bigVal - 80n).toString()}`
-      } else if (val < 40) {
-        out = `0.${val}`
-      } else if (val < 80) {
-        out = `1.${val - 40}`
+      if (typeof sub === 'bigint') {
+        out = `2.${sub - 80n}`
+      } else if (sub < 40) {
+        out = `0.${sub}`
+      } else if (sub < 80) {
+        out = `1.${sub - 40}`
       } else {
-        out = `2.${val - 80}`
+        out = `2.${sub - 80}`
       }
-    } else if (useBig) {
-      out += `.${bigVal.toString()}`
     } else {
-      out += `.${val}`
+      out += `.${sub}`
     }
   }
 

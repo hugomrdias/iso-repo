@@ -48,13 +48,13 @@ import {
 const pkgDir = fileURLToPath(new URL('..', import.meta.url))
 const benchDir = fileURLToPath(new URL('.', import.meta.url))
 
-// Resolve esbuild from root workspace (optional)
+// Resolve esbuild from package or root workspace (optional)
 let esbuild
 try {
-  const rootReq = createRequire(
-    fileURLToPath(new URL('../../../package.json', import.meta.url))
+  const pkgReq = createRequire(
+    fileURLToPath(new URL('../package.json', import.meta.url))
   )
-  const playwrightDir = rootReq.resolve('playwright-test/package.json')
+  const playwrightDir = pkgReq.resolve('playwright-test/package.json')
   esbuild = await import(createRequire(playwrightDir).resolve('esbuild'))
 } catch {
   try {
