@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import * as cbor from '@ipld/dag-cbor'
 import { base64 } from 'iso-base/rfc4648'
+import * as cbor from 'iso-cbor/dag'
 import { Delegation } from '../src/delegation.js'
 import * as Envelope from '../src/envelope.js'
 import { Invocation } from '../src/invocation.js'
@@ -29,13 +29,15 @@ const RC1 = {
       'glhAdcYl9DBuAPXRsY+qsB2kemOcTvJ6vIKAsf3gIYL7imHQNAevH5sW2bKgb9btUM2Xjx9KD9PMHyEeM3Ls0bKJA6JhaEg0Ae0B7QETcXN1Y2FuL2ludkAxLjAuMC1yYy4xqGNjbWRpL21zZy9zZW5kY2V4cPZjaWF0Gmj1e4BjaXNzeDhkaWQ6a2V5Ono2TWtnR3lrTjlBUk5GakV6b3dWcTRtTFAya0w0TnN5QWFER1hlSkZRNXFFMWJmZ2NwcmaB2CpYJQABcRIgMI8CZFZ8CH7BynpUg0BDCfuktrmFJjLSu+KK/DXIDmpjc3VieDhkaWQ6a2V5Ono2TWttVDlqNmZWWnF6WFY4dTJ3VlZTdTQ5Z1lTUllHU1FuZHVXWEY2Zm9BSnJxemRhcmdzoGVub25jZVAFBgcIBQYHCAUGBwgFBgcI',
     proof:
       'glhAR4mfb8ah/x4Ec2ncbW1jfm4T/SSqX2rbe7XSLiXZPTRaSsdR94U/dyC0dviEpYjou21f0iC4DUho1DFzms/bAKJhaEg0Ae0B7QETcXN1Y2FuL2RsZ0AxLjAuMC1yYy4xp2NhdWR4OGRpZDprZXk6ejZNa2dHeWtOOUFSTkZqRXpvd1ZxNG1MUDJrTDROc3lBYURHWGVKRlE1cUUxYmZnY2NtZGkvbXNnL3NlbmRjZXhw9mNpc3N4OGRpZDprZXk6ejZNa21UOWo2ZlZacXpYVjh1MndWVlN1NDlnWVNSWUdTUW5kdVdYRjZmb0FKcnF6Y3BvbIBjc3VieDhkaWQ6a2V5Ono2TWttVDlqNmZWWnF6WFY4dTJ3VlZTdTQ5Z1lTUllHU1FuZHVXWEY2Zm9BSnJxemVub25jZVABAgMEAQIDBAECAwQBAgME',
+    // Computed with @ipld/dag-cbor 10.0.2 before switching codecs.
+    cid: 'bafyreidmuc377anj2myzhdvufsyvg5ja2dgrpawx7t5sxx666dxippn3vu',
     time: 1767225600,
   },
 }
 
 /**
  * Concatenate raw CBOR fragments, used to build envelopes that
- * `@ipld/dag-cbor` refuses to encode (e.g. non-canonical map key order).
+ * `iso-cbor/dag` refuses to encode (e.g. non-canonical map key order).
  *
  * @param {...(number | Uint8Array)} parts
  */
@@ -100,7 +102,9 @@ describe('envelope', () => {
       store: mocks.createStore(),
     })
 
-    const [, sigPayload] = cbor.decode(delegation.bytes)
+    const envelope = cbor.decode(delegation.bytes)
+    assert.ok(Array.isArray(envelope))
+    const [, sigPayload] = envelope
     assert.deepEqual(Object.keys(sigPayload), ['h', 'ucan/dlg@1.0.0'])
     assert.equal(delegation.envelope.version, '1.0.0')
 
@@ -122,7 +126,9 @@ describe('envelope', () => {
       verifierResolver: mocks.verifierResolver,
     })
 
-    const [, sigPayload] = cbor.decode(invocation.bytes)
+    const envelope = cbor.decode(invocation.bytes)
+    assert.ok(Array.isArray(envelope))
+    const [, sigPayload] = envelope
     assert.deepEqual(Object.keys(sigPayload), ['h', 'ucan/inv@1.0.0'])
     assert.equal(invocation.envelope.version, '1.0.0')
 
@@ -210,6 +216,8 @@ describe('envelope', () => {
     })
 
     assert.equal(invocation.envelope.version, '1.0.0-rc.1')
+    assert.equal(invocation.cid.toString(), RC1.invocation.cid)
+    assert.ok(invocation.payload.prf[0].equals(proof.cid))
     assert.equal(invocation.delegations.length, 1)
   })
 
@@ -334,10 +342,10 @@ describe('envelope', () => {
       cbor.encode(h)
     )
 
-    assertDecodeError(
-      bytes,
-      'Invalid signature payload keys are not in canonical DAG-CBOR order'
-    )
+    assert.throws(() => Envelope.decode({ envelope: bytes }), {
+      name: 'CborError',
+      code: 'non-canonical',
+    })
   })
 
   it('should reject trailing bytes in the varsig header', async () => {

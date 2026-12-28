@@ -481,16 +481,26 @@ describe('delegation', () => {
       ...delegation.bytes.subarray(at + float64.length),
     ])
 
-    const message =
-      'UCAN envelope is not canonical DAG-CBOR, re-encoding does not match the received bytes'
-    await assert.rejects(Delegation.from({ bytes, verifierResolver }), {
+    const error = { name: 'CborError', code: 'non-canonical' }
+    await assert.rejects(Delegation.from({ bytes, verifierResolver }), error)
+    await assert.rejects(Delegation.fromString(base64.encode(bytes)), error)
+
+    // Float64 is allowed, but 1.0 re-encodes as an integer in UCAN.
+    const integral = new Uint8Array(delegation.bytes)
+    integral[at + 2] = 0xf0
+    const mismatch = {
       name: 'TypeError',
-      message,
-    })
-    await assert.rejects(Delegation.fromString(base64.encode(bytes)), {
-      name: 'TypeError',
-      message,
-    })
+      message:
+        'UCAN envelope is not canonical DAG-CBOR, re-encoding does not match the received bytes',
+    }
+    await assert.rejects(
+      Delegation.from({ bytes: integral, verifierResolver }),
+      mismatch
+    )
+    await assert.rejects(
+      Delegation.fromString(base64.encode(integral)),
+      mismatch
+    )
 
     const decoded = await Delegation.from({
       bytes: delegation.bytes,

@@ -108,11 +108,11 @@
     "test:browser": "playwright-test 'test/**/!(*.node).test.{js,ts}' --test-timeout 60000"
   },
   "dependencies": {
-    "@ipld/dag-cbor": "^10.0.2",
     "@standard-schema/spec": "catalog:",
     "@standard-schema/utils": "catalog:",
     "iobuffer": "^6.0.2",
     "iso-base": "workspace:^",
+    "iso-cbor": "workspace:^",
     "iso-did": "workspace:^",
     "iso-kv": "workspace:^",
     "iso-signatures": "workspace:^",

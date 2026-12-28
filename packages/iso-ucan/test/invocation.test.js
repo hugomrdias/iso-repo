@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import * as dagCbor from '@ipld/dag-cbor'
 import delay from 'delay'
+import * as dagCbor from 'iso-cbor/dag'
 import { ECDSASigner } from 'iso-signatures/signers/ecdsa.js'
 import { CID } from 'multiformats/cid'
 import { sha256 } from 'multiformats/hashes/sha2'

@@ -1,4 +1,5 @@
-import * as cbor from '@ipld/dag-cbor'
+import * as cbor from 'iso-cbor/dag'
+import { CID } from 'multiformats/cid'
 import { isObject } from './utils.js'
 import * as varsig from './varsig.js'
 
@@ -111,13 +112,6 @@ function parseSignaturePayload(sigPayload) {
   const { tag, spec, version } = parsePayloadTag(
     /** @type {string} */ (keys.find((key) => key !== 'h'))
   )
-  // DAG-CBOR sorts map keys by length first, so `h` must be the first key.
-  if (keys[0] !== 'h') {
-    throw new TypeError(
-      'Invalid signature payload keys are not in canonical DAG-CBOR order'
-    )
-  }
-
   const header = sigPayload.h
   if (!(header instanceof Uint8Array)) {
     throw new TypeError('Invalid signature payload h expected bytes')
@@ -143,13 +137,18 @@ function parseSignaturePayload(sigPayload) {
   }
 }
 
+/** @param {Uint8Array} bytes */
+function decodeDagCbor(bytes) {
+  return cbor.decode(bytes, { decodeCid: (link) => CID.decode(link) })
+}
+
 /**
  * Decode and validate a signature payload
  *
  * @param {Uint8Array} bytes
  */
 export function decodeSignaturePayload(bytes) {
-  return parseSignaturePayload(cbor.decode(bytes))
+  return parseSignaturePayload(decodeDagCbor(bytes))
 }
 
 /**
@@ -222,7 +221,7 @@ export function encode(options) {
 export function decode(options) {
   const { envelope } = options
 
-  const decoded = cbor.decode(envelope)
+  const decoded = decodeDagCbor(envelope)
 
   if (!Array.isArray(decoded) || decoded.length !== 2) {
     throw new TypeError(
