@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.1.1](https://github.com/hugomrdias/iso-repo/compare/iso-web-v5.1.0...iso-web-v5.1.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **iso-web:** ship type-fest with declarations and support exact optional properties ([1806991](https://github.com/hugomrdias/iso-repo/commit/180699188cf7b0300c5edecab8e38535f4f0abba))
+* **iso-web:** upgrade p-retry to 9 ([e08b6f9](https://github.com/hugomrdias/iso-repo/commit/e08b6f9b1e2a3dee47dda5b9bfaf8fd94968d401))
+
 ## [5.1.0](https://github.com/hugomrdias/iso-repo/compare/iso-web-v5.0.0...iso-web-v5.1.0) (2026-12-21)
 
 
