@@ -89,9 +89,10 @@ export class RSASigner extends DID {
       false,
       ['sign']
     )
+    const { d: _d, ...verificationJwk } = jwk
     const publicKeyJWK = await webcrypto.subtle.importKey(
       'jwk',
-      { ...jwk, d: undefined },
+      verificationJwk,
       {
         name: 'RSASSA-PKCS1-v1_5',
         hash: 'SHA-256',
