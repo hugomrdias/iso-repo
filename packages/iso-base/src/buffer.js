@@ -16,7 +16,6 @@
  * @module
  */
 
-import { unsigned as leb128 } from './leb128.js'
 import { utf8 } from './utf8.js'
 import * as varint from './varint.js'
 
@@ -614,7 +613,7 @@ export class ISOBuffer {
         }
       }
     }
-    const [value, bytesRead] = leb128.decode(bytes, pos)
+    const [value, bytesRead] = varint.decodeBigInt(bytes, pos)
     this.offset = pos + bytesRead
     return value
   }

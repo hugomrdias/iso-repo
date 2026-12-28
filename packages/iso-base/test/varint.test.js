@@ -3,11 +3,14 @@ import { describe, it } from 'node:test'
 import { hex } from '../src/rfc4648.js'
 import {
   decode,
+  decodeBigInt,
   encode,
   encodingLength,
   tag,
   tryDecode,
+  tryDecodeBigInt,
   untag,
+  write,
 } from '../src/varint.js'
 
 /**
@@ -245,6 +248,67 @@ describe('varint', () => {
         tryDecode(
           new Uint8Array([0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80])
         ),
+      RangeError
+    )
+  })
+
+  it('supports unified bigint encoding, writing, bounded decodeBigInt, and tryDecodeBigInt', () => {
+    const values = [
+      0n,
+      127n,
+      128n,
+      0xffff_ffffn,
+      0xffff_ffff_ffff_ffffn,
+      1n << 64n,
+      (1n << 200n) + 42n,
+    ]
+
+    for (const val of values) {
+      const len = encodingLength(val)
+      const [encoded, encSize] = encode(val)
+      assert.strictEqual(encSize, len)
+      assert.strictEqual(encoded.length, len)
+      assert.deepStrictEqual(decodeBigInt(encoded), [val, len])
+
+      const target = new Uint8Array(len + 4)
+      const next = write(val, target, 2)
+      assert.strictEqual(next, 2 + len)
+      assert.deepStrictEqual(target.subarray(2, next), encoded)
+      assert.deepStrictEqual(decodeBigInt(target, 2), [val, len])
+    }
+
+    // write() also works with numbers and validates bounds/offset
+    const numBuf = new Uint8Array(8)
+    assert.strictEqual(write(300, numBuf, 1), 3)
+    assert.deepStrictEqual(decode(numBuf, 1), [300, 2])
+    assert.throws(() => write(300, new Uint8Array(1), 0), RangeError)
+    assert.throws(() => write(1, new Uint8Array(4), -1), RangeError)
+    assert.throws(() => encodingLength(-1n), RangeError)
+
+    // 64-bit protobuf & multiformats minimal + streaming
+    const maxU64 = 0xffff_ffff_ffff_ffffn
+    const [maxU64Bytes] = encode(maxU64)
+    assert.deepStrictEqual(
+      decodeBigInt(maxU64Bytes, 0, { minimal: true, maxBits: 64 }),
+      [maxU64, 10]
+    )
+    assert.strictEqual(
+      tryDecodeBigInt(maxU64Bytes.subarray(0, 9), 0, {
+        minimal: true,
+        maxBits: 64,
+      }),
+      undefined
+    )
+    assert.throws(
+      () => decodeBigInt(encode(1n << 64n)[0], 0, { maxBits: 64 }),
+      RangeError
+    )
+    assert.throws(
+      () =>
+        tryDecodeBigInt(new Uint8Array([0x80, 0x00]), 0, {
+          minimal: true,
+          maxBits: 64,
+        }),
       RangeError
     )
   })
