@@ -113,9 +113,7 @@ export interface DIDURLObject extends Omit<ParsedDID, 'params'> {
  * @see {@link https://www.w3.org/TR/cid-1.0/#verification-methods}
  */
 export type VerificationMethod =
-  | MultiKeyMethod
-  | JsonWebKeyMethod
-  | EcdsaSecp256k1RecoveryMethod2020
+  MultiKeyMethod | JsonWebKeyMethod | EcdsaSecp256k1RecoveryMethod2020
 
 /**
  * @see {@link https://www.w3.org/TR/cid-1.0/#dfn-verificationmethod}
