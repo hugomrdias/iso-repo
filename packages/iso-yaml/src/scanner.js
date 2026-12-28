@@ -5,9 +5,10 @@
  * streams) into individual documents across arbitrary `Uint8Array` or `string`
  * chunks without decoding JS objects or keeping the entire stream in memory.
  *
- * Properly tracks quoted strings, comments, flow nesting depth, directives,
- * and line starts so `---` or `...` inside strings or indented block scalars
- * never trigger false document splits.
+ * Follows YAML 1.2 §9.1.4: column-0 `---` and `...` markers cannot appear
+ * inside quoted scalars, flow collections, or block scalars, so every column-0
+ * marker cleanly delimits documents while indented markers inside block
+ * scalars are preserved verbatim.
  *
  * @module
  */
@@ -29,18 +30,26 @@ import { utf8ByteLength } from './utf8.js'
 function lineDocMarker(line) {
   if (line.length < 3) return 0
   const c0 = line.charCodeAt(0)
-  if (c0 === 0x2d) {
-    if (line.charCodeAt(1) === 0x2d && line.charCodeAt(2) === 0x2d) {
-      if (line.length === 3) return 1
-      const c3 = line.charCodeAt(3)
-      if (c3 === 0x20 || c3 === 0x09) return 1
-    }
-  } else if (c0 === 0x2e) {
-    if (line.charCodeAt(1) === 0x2e && line.charCodeAt(2) === 0x2e) {
-      if (line.length === 3) return 2
-      const c3 = line.charCodeAt(3)
-      if (c3 === 0x20 || c3 === 0x09) return 2
-    }
+  if (
+    line.length > 3 &&
+    line.charCodeAt(3) !== 0x20 &&
+    line.charCodeAt(3) !== 0x09
+  ) {
+    return 0
+  }
+  if (
+    c0 === 0x2d &&
+    line.charCodeAt(1) === 0x2d &&
+    line.charCodeAt(2) === 0x2d
+  ) {
+    return 1
+  }
+  if (
+    c0 === 0x2e &&
+    line.charCodeAt(1) === 0x2e &&
+    line.charCodeAt(2) === 0x2e
+  ) {
+    return 2
   }
   return 0
 }
@@ -59,7 +68,116 @@ function isBlankOrCommentLine(line) {
     if (c === 0x20 || c === 0x09) i++
     else break
   }
-  return i >= len || line.charCodeAt(i) === 0x23 /* # */
+  return i >= len || line.charCodeAt(i) === 0x23
+}
+
+/**
+ * Shared single-line syntax scanner for both `YamlScanner` and `scanDocumentEnd`.
+ * Updates `flowDepth` (enforcing `maxDepth` on flow collections) and detects
+ * block scalar headers (`|` / `>`), ignoring indicator chars inside plain text
+ * or quoted strings.
+ *
+ * @param {string | Uint8Array} buf
+ * @param {number} start
+ * @param {number} end
+ * @param {number} flowDepth
+ * @param {number} maxDepth
+ * @returns {{ flowDepth: number, startsBlockScalar: boolean }}
+ */
+function scanLineFlow(buf, start, end, flowDepth, maxDepth) {
+  const isBytes = buf instanceof Uint8Array
+  let atValueStart = true
+  let inSingle = false
+  let inDouble = false
+  let startsBlockScalar = false
+
+  for (let i = start; i < end; i++) {
+    const c = isBytes ? buf[i] : buf.charCodeAt(i)
+    if (inSingle) {
+      if (c === 0x27) {
+        const next =
+          i + 1 < end ? (isBytes ? buf[i + 1] : buf.charCodeAt(i + 1)) : -1
+        if (next === 0x27) i++
+        else inSingle = false
+      }
+      continue
+    }
+    if (inDouble) {
+      if (c === 0x5c) i++
+      else if (c === 0x22) inDouble = false
+      continue
+    }
+    if (c === 0x20 || c === 0x09) continue
+
+    if (c === 0x23) {
+      const prev =
+        i > start ? (isBytes ? buf[i - 1] : buf.charCodeAt(i - 1)) : 0x20
+      if (prev === 0x20 || prev === 0x09) break
+    }
+    if (atValueStart && c === 0x27) {
+      inSingle = true
+      atValueStart = false
+      continue
+    }
+    if (atValueStart && c === 0x22) {
+      inDouble = true
+      atValueStart = false
+      continue
+    }
+    if ((atValueStart || flowDepth > 0) && (c === 0x5b || c === 0x7b)) {
+      flowDepth++
+      if (flowDepth > maxDepth) {
+        throw new YamlError(
+          'max-depth',
+          `YAML nesting exceeds maxDepth (${maxDepth})`
+        )
+      }
+      atValueStart = true
+      continue
+    }
+    if (flowDepth > 0 && (c === 0x5d || c === 0x7d)) {
+      flowDepth--
+      atValueStart = false
+      continue
+    }
+    if (flowDepth > 0 && c === 0x2c) {
+      atValueStart = true
+      continue
+    }
+    if (flowDepth === 0 && atValueStart && (c === 0x7c || c === 0x3e)) {
+      let j = i + 1
+      while (j < end) {
+        const hc = isBytes ? buf[j] : buf.charCodeAt(j)
+        if (hc === 0x2d || hc === 0x2b || (hc >= 0x31 && hc <= 0x39)) j++
+        else break
+      }
+      // Rest of line after block scalar header must be blank or comment
+      let tail = j
+      while (tail < end) {
+        const tc = isBytes ? buf[tail] : buf.charCodeAt(tail)
+        if (tc === 0x20 || tc === 0x09) tail++
+        else break
+      }
+      if (
+        tail >= end ||
+        (isBytes ? buf[tail] : buf.charCodeAt(tail)) === 0x23
+      ) {
+        startsBlockScalar = true
+        break
+      }
+    }
+    if (c === 0x3a || (atValueStart && (c === 0x2d || c === 0x3f))) {
+      const next =
+        i + 1 < end ? (isBytes ? buf[i + 1] : buf.charCodeAt(i + 1)) : 0x20
+      if (next === 0x20 || next === 0x09) {
+        atValueStart = true
+        continue
+      }
+    }
+    atValueStart = false
+  }
+
+  return { flowDepth, startsBlockScalar }
 }
 
 /**
@@ -176,9 +294,7 @@ export class YamlScanner {
 
     if (!this.#strippedBom && text.length > 0) {
       this.#strippedBom = true
-      if (text.charCodeAt(0) === 0xfeff) {
-        text = text.slice(1)
-      }
+      if (text.charCodeAt(0) === 0xfeff) text = text.slice(1)
     }
 
     /** @type {string[]} */
@@ -204,9 +320,7 @@ export class YamlScanner {
     } catch {
       throw new YamlError('invalid-utf8', 'Invalid UTF-8 byte sequence at EOF')
     }
-    if (tail.length > 0) {
-      this.#consumeText(tail, emitted)
-    }
+    if (tail.length > 0) this.#consumeText(tail, emitted)
     if (this.#lineCarry.length > 0) {
       this.#processLine(this.#lineCarry, '', emitted)
       this.#lineCarry = ''
@@ -224,12 +338,9 @@ export class YamlScanner {
   #consumeText(text, emitted) {
     let i = 0
     const len = text.length
-
     if (this.#pendingCr) {
       this.#pendingCr = false
-      if (len > 0 && text.charCodeAt(0) === 0x0a) {
-        i = 1
-      }
+      if (len > 0 && text.charCodeAt(0) === 0x0a) i = 1
     }
 
     let segStart = i
@@ -243,16 +354,12 @@ export class YamlScanner {
         this.#lineCarry = ''
         let nl = '\n'
         if (c === 0x0d) {
-          if (i + 1 < len) {
-            if (text.charCodeAt(i + 1) === 0x0a) {
-              nl = '\r\n'
-              i++
-            } else {
-              nl = '\r'
-            }
+          if (i + 1 < len && text.charCodeAt(i + 1) === 0x0a) {
+            nl = '\r\n'
+            i++
           } else {
             nl = '\r'
-            this.#pendingCr = true
+            if (i + 1 >= len) this.#pendingCr = true
           }
         }
         this.#processLine(line, nl, emitted)
@@ -283,7 +390,6 @@ export class YamlScanner {
    * @param {string[]} emitted
    */
   #processLine(line, nl, emitted) {
-    // Strip BOM between documents
     if (
       line.length > 0 &&
       line.charCodeAt(0) === 0xfeff &&
@@ -294,27 +400,19 @@ export class YamlScanner {
     }
 
     const marker = lineDocMarker(line)
-
-    // YAML 1.2 §9.1.4 forbids column-0 `---` or `...` markers inside quoted
-    // scalars, flow collections, and block scalars, so every column-0 marker
-    // is a document boundary (malformed unclosed docs still fail in `parse()`).
     if (marker === 1 /* --- */) {
       this.#inBlockScalar = false
       this.#blockScalarIndent = -1
       this.#flowDepth = 0
-
-      // If previous document already had content or an explicit `---`, emit it first
       if (this.#hasContent || this.#hasExplicitStart) {
         this.#emitCurrentDoc(emitted)
       }
       this.#appendLine(line, nl)
       this.#hasExplicitStart = true
       this.#hasDirectives = false
-      // Content after `---` on the same line (e.g. `--- foo` or `--- |`)
-      const rest = line.slice(3)
-      if (!isBlankOrCommentLine(rest)) {
+      if (!isBlankOrCommentLine(line.slice(3))) {
         this.#hasContent = true
-        this.#scanLineSyntax(rest, 0)
+        this.#scanSyntax(line, 3, 0)
       }
       return
     }
@@ -330,7 +428,6 @@ export class YamlScanner {
       return
     }
 
-    // Directives at column 0 before `---`
     if (
       this.#flowDepth === 0 &&
       !this.#inBlockScalar &&
@@ -345,7 +442,6 @@ export class YamlScanner {
       return
     }
 
-    // Check if inside an indented block scalar
     if (this.#inBlockScalar) {
       if (line.trim().length === 0) {
         this.#appendLine(line, nl)
@@ -353,23 +449,19 @@ export class YamlScanner {
       }
       let spaces = 0
       while (spaces < line.length && line.charCodeAt(spaces) === 0x20) spaces++
-      if (this.#blockScalarIndent < 0) {
-        if (spaces > 0) {
-          this.#blockScalarIndent = spaces
-          this.#appendLine(line, nl)
-          return
-        }
-        this.#inBlockScalar = false
-      } else if (spaces >= this.#blockScalarIndent) {
+      if (this.#blockScalarIndent < 0 && spaces > 0) {
+        this.#blockScalarIndent = spaces
         this.#appendLine(line, nl)
         return
-      } else {
-        this.#inBlockScalar = false
-        this.#blockScalarIndent = -1
       }
+      if (this.#blockScalarIndent >= 0 && spaces >= this.#blockScalarIndent) {
+        this.#appendLine(line, nl)
+        return
+      }
+      this.#inBlockScalar = false
+      this.#blockScalarIndent = -1
     }
 
-    // Blank / comment lines before any document content
     if (
       !this.#hasContent &&
       !this.#hasExplicitStart &&
@@ -384,113 +476,27 @@ export class YamlScanner {
       this.#hasContent = true
       let spaces = 0
       while (spaces < line.length && line.charCodeAt(spaces) === 0x20) spaces++
-      this.#scanLineSyntax(line, spaces)
+      this.#scanSyntax(line, spaces, spaces)
     }
   }
 
   /**
-   * Track flow nesting depth (for `maxDepth` DoS protection) and block scalar
-   * headers (`|` / `>`), ignoring indicator chars inside plain text or quotes.
-   *
    * @param {string} line
+   * @param {number} start
    * @param {number} lineIndent
    */
-  #scanLineSyntax(line, lineIndent) {
-    const len = line.length
-    let atValueStart = true
-    let inSingle = false
-    let inDouble = false
-
-    for (let i = 0; i < len; i++) {
-      const c = line.charCodeAt(i)
-      if (inSingle) {
-        if (c === 0x27) {
-          if (i + 1 < len && line.charCodeAt(i + 1) === 0x27) i++
-          else inSingle = false
-        }
-        continue
-      }
-      if (inDouble) {
-        if (c === 0x5c) i++
-        else if (c === 0x22) inDouble = false
-        continue
-      }
-
-      if (c === 0x20 || c === 0x09) continue
-
-      if (c === 0x23 /* # */) {
-        if (
-          i === 0 ||
-          line.charCodeAt(i - 1) === 0x20 ||
-          line.charCodeAt(i - 1) === 0x09
-        ) {
-          break
-        }
-      }
-
-      if (atValueStart && c === 0x27 /* ' */) {
-        inSingle = true
-        atValueStart = false
-        continue
-      }
-      if (atValueStart && c === 0x22 /* " */) {
-        inDouble = true
-        atValueStart = false
-        continue
-      }
-
-      if ((atValueStart || this.#flowDepth > 0) && (c === 0x5b || c === 0x7b)) {
-        this.#flowDepth++
-        if (this.#flowDepth > this.#maxDepth) {
-          throw new YamlError(
-            'max-depth',
-            `YAML nesting exceeds maxDepth (${this.#maxDepth})`
-          )
-        }
-        atValueStart = true
-        continue
-      }
-
-      if (this.#flowDepth > 0 && (c === 0x5d || c === 0x7d)) {
-        this.#flowDepth--
-        atValueStart = false
-        continue
-      }
-
-      if (this.#flowDepth > 0 && c === 0x2c /* , */) {
-        atValueStart = true
-        continue
-      }
-
-      if (
-        this.#flowDepth === 0 &&
-        atValueStart &&
-        (c === 0x7c /* | */ || c === 0x3e) /* > */
-      ) {
-        let j = i + 1
-        while (j < len) {
-          const hc = line.charCodeAt(j)
-          if (hc === 0x2d || hc === 0x2b || (hc >= 0x31 && hc <= 0x39)) j++
-          else break
-        }
-        if (j >= len || isBlankOrCommentLine(line.slice(j))) {
-          this.#inBlockScalar = true
-          this.#blockScalarIndent = lineIndent > 0 ? lineIndent + 1 : -1
-          break
-        }
-      }
-
-      if (
-        (c === 0x3a || (atValueStart && (c === 0x2d || c === 0x3f))) &&
-        (i + 1 >= len ||
-          line.charCodeAt(i + 1) === 0x20 ||
-          line.charCodeAt(i + 1) === 0x09)
-      ) {
-        atValueStart = true
-        continue
-      }
-
-      atValueStart = false
+  #scanSyntax(line, start, lineIndent) {
+    const res = scanLineFlow(
+      line,
+      start,
+      line.length,
+      this.#flowDepth,
+      this.#maxDepth
+    )
+    this.#flowDepth = res.flowDepth
+    if (res.startsBlockScalar) {
+      this.#inBlockScalar = true
+      this.#blockScalarIndent = lineIndent > 0 ? lineIndent + 1 : -1
     }
   }
 
@@ -550,190 +556,33 @@ export class YamlScanner {
 export function scanDocumentEnd(input, offset = 0, options = undefined) {
   const maxBytes = options?.maxBytes ?? Number.POSITIVE_INFINITY
   const maxDepth = options?.maxDepth ?? 128
-
-  if (input instanceof Uint8Array) {
-    const len = input.byteLength
-    if (offset >= len) return len
-    let pos = offset
-    let hasContent = false
-    let hasExplicitStart = false
-    let flowDepth = 0
-
-    while (pos < len) {
-      const lineStart = pos
-      let lineEnd = pos
-      while (
-        lineEnd < len &&
-        input[lineEnd] !== 0x0a &&
-        input[lineEnd] !== 0x0d
-      ) {
-        lineEnd++
-      }
-      let nextPos = lineEnd
-      if (nextPos < len) {
-        if (
-          input[nextPos] === 0x0d &&
-          nextPos + 1 < len &&
-          input[nextPos + 1] === 0x0a
-        ) {
-          nextPos += 2
-        } else {
-          nextPos += 1
-        }
-      }
-
-      // Column-0 `---` or `...` always delimits documents per YAML 1.2 §9.1.4
-      const lineLen = lineEnd - lineStart
-      let marker = 0
-      if (lineLen >= 3) {
-        const b0 = input[lineStart]
-        const b1 = input[lineStart + 1]
-        const b2 = input[lineStart + 2]
-        const okAfter =
-          lineLen === 3 ||
-          input[lineStart + 3] === 0x20 ||
-          input[lineStart + 3] === 0x09
-        if (okAfter) {
-          if (b0 === 0x2d && b1 === 0x2d && b2 === 0x2d) marker = 1
-          else if (b0 === 0x2e && b1 === 0x2e && b2 === 0x2e) marker = 2
-        }
-      }
-
-      if (marker === 1) {
-        if (hasContent || hasExplicitStart) return lineStart
-        hasExplicitStart = true
-        flowDepth = 0
-        if (nextPos - offset > maxBytes) {
-          throw new YamlError(
-            'max-bytes',
-            `Document exceeds maximum byte length (${maxBytes})`
-          )
-        }
-        pos = nextPos
-        continue
-      }
-      if (marker === 2) {
-        if (hasContent || hasExplicitStart) {
-          if (nextPos - offset > maxBytes) {
-            throw new YamlError(
-              'max-bytes',
-              `Document exceeds maximum byte length (${maxBytes})`
-            )
-          }
-          return nextPos
-        }
-        pos = nextPos
-        continue
-      }
-
-      if (nextPos - offset > maxBytes) {
-        throw new YamlError(
-          'max-bytes',
-          `Document exceeds maximum byte length (${maxBytes})`
-        )
-      }
-
-      let firstNonWs = lineStart
-      while (
-        firstNonWs < lineEnd &&
-        (input[firstNonWs] === 0x20 || input[firstNonWs] === 0x09)
-      ) {
-        firstNonWs++
-      }
-      if (firstNonWs < lineEnd && input[firstNonWs] !== 0x23) {
-        if (
-          firstNonWs === lineStart &&
-          input[firstNonWs] === 0x25 &&
-          !hasContent &&
-          !hasExplicitStart
-        ) {
-          pos = nextPos
-          continue
-        }
-        hasContent = true
-        let atValueStart = true
-        let inSingle = false
-        let inDouble = false
-        for (let i = firstNonWs; i < lineEnd; i++) {
-          const b = input[i]
-          if (inSingle) {
-            if (b === 0x27) {
-              if (i + 1 < lineEnd && input[i + 1] === 0x27) i++
-              else inSingle = false
-            }
-          } else if (inDouble) {
-            if (b === 0x5c) i++
-            else if (b === 0x22) inDouble = false
-          } else if (b === 0x20 || b === 0x09) {
-            // preserve atValueStart across horizontal whitespace
-          } else if (
-            b === 0x23 &&
-            i > lineStart &&
-            (input[i - 1] === 0x20 || input[i - 1] === 0x09)
-          ) {
-            break
-          } else if (atValueStart && b === 0x27) {
-            inSingle = true
-            atValueStart = false
-          } else if (atValueStart && b === 0x22) {
-            inDouble = true
-            atValueStart = false
-          } else if (
-            (atValueStart || flowDepth > 0) &&
-            (b === 0x5b || b === 0x7b)
-          ) {
-            flowDepth++
-            if (flowDepth > maxDepth) {
-              throw new YamlError(
-                'max-depth',
-                `YAML nesting exceeds maxDepth (${maxDepth})`
-              )
-            }
-            atValueStart = true
-          } else if (flowDepth > 0 && (b === 0x5d || b === 0x7d)) {
-            flowDepth--
-            atValueStart = false
-          } else if (flowDepth > 0 && b === 0x2c) {
-            atValueStart = true
-          } else if (
-            (b === 0x3a || (atValueStart && (b === 0x2d || b === 0x3f))) &&
-            (i + 1 >= lineEnd || input[i + 1] === 0x20 || input[i + 1] === 0x09)
-          ) {
-            atValueStart = true
-          } else {
-            atValueStart = false
-          }
-        }
-      }
-
-      pos = nextPos
-    }
-    return len
-  }
-
-  // String path
-  const len = input.length
+  const isBytes = input instanceof Uint8Array
+  const len = isBytes ? input.byteLength : input.length
   if (offset >= len) return len
+
   let pos = offset
   let hasContent = false
   let hasExplicitStart = false
   let flowDepth = 0
+  let inBlockScalar = false
+  let blockIndent = -1
   let docBytes = 0
 
   while (pos < len) {
     const lineStart = pos
     let lineEnd = pos
     while (lineEnd < len) {
-      const c = input.charCodeAt(lineEnd)
+      const c = isBytes ? input[lineEnd] : input.charCodeAt(lineEnd)
       if (c === 0x0a || c === 0x0d) break
       lineEnd++
     }
     let nextPos = lineEnd
     if (nextPos < len) {
+      const c = isBytes ? input[nextPos] : input.charCodeAt(nextPos)
       if (
-        input.charCodeAt(nextPos) === 0x0d &&
+        c === 0x0d &&
         nextPos + 1 < len &&
-        input.charCodeAt(nextPos + 1) === 0x0a
+        (isBytes ? input[nextPos + 1] : input.charCodeAt(nextPos + 1)) === 0x0a
       ) {
         nextPos += 2
       } else {
@@ -741,43 +590,41 @@ export function scanDocumentEnd(input, offset = 0, options = undefined) {
       }
     }
 
-    const line = input.slice(lineStart, lineEnd)
-    const marker = lineDocMarker(line)
+    // Check column-0 `---` or `...` marker
+    const lineLen = lineEnd - lineStart
+    let marker = 0
+    if (lineLen >= 3) {
+      const b0 = isBytes ? input[lineStart] : input.charCodeAt(lineStart)
+      const b1 = isBytes
+        ? input[lineStart + 1]
+        : input.charCodeAt(lineStart + 1)
+      const b2 = isBytes
+        ? input[lineStart + 2]
+        : input.charCodeAt(lineStart + 2)
+      const b3 =
+        lineLen === 3
+          ? 0x20
+          : isBytes
+            ? input[lineStart + 3]
+            : input.charCodeAt(lineStart + 3)
+      if (b3 === 0x20 || b3 === 0x09) {
+        if (b0 === 0x2d && b1 === 0x2d && b2 === 0x2d) marker = 1
+        else if (b0 === 0x2e && b1 === 0x2e && b2 === 0x2e) marker = 2
+      }
+    }
+
     if (marker === 1) {
       if (hasContent || hasExplicitStart) return lineStart
       hasExplicitStart = true
+      inBlockScalar = false
+      blockIndent = -1
       flowDepth = 0
-      if (maxBytes !== Number.POSITIVE_INFINITY) {
-        docBytes += utf8ByteLength(input.slice(lineStart, nextPos))
-        if (docBytes > maxBytes) {
-          throw new YamlError(
-            'max-bytes',
-            `Document exceeds maximum byte length (${maxBytes})`
-          )
-        }
-      }
-      pos = nextPos
-      continue
-    }
-    if (marker === 2) {
-      if (hasContent || hasExplicitStart) {
-        if (maxBytes !== Number.POSITIVE_INFINITY) {
-          docBytes += utf8ByteLength(input.slice(lineStart, nextPos))
-          if (docBytes > maxBytes) {
-            throw new YamlError(
-              'max-bytes',
-              `Document exceeds maximum byte length (${maxBytes})`
-            )
-          }
-        }
-        return nextPos
-      }
-      pos = nextPos
-      continue
     }
 
     if (maxBytes !== Number.POSITIVE_INFINITY) {
-      docBytes += utf8ByteLength(input.slice(lineStart, nextPos))
+      docBytes += isBytes
+        ? nextPos - lineStart
+        : utf8ByteLength(input.slice(lineStart, nextPos))
       if (docBytes > maxBytes) {
         throw new YamlError(
           'max-bytes',
@@ -786,68 +633,68 @@ export function scanDocumentEnd(input, offset = 0, options = undefined) {
       }
     }
 
-    if (!isBlankOrCommentLine(line)) {
-      if (line.charCodeAt(0) === 0x25 && !hasContent && !hasExplicitStart) {
+    if (marker === 1) {
+      pos = nextPos
+      continue
+    }
+    if (marker === 2) {
+      if (hasContent || hasExplicitStart) return nextPos
+      pos = nextPos
+      continue
+    }
+
+    // Count leading spaces & check blank/comment
+    let p = lineStart
+    let spaces = 0
+    while (p < lineEnd) {
+      const c = isBytes ? input[p] : input.charCodeAt(p)
+      if (c === 0x20) {
+        p++
+        spaces++
+      } else if (c === 0x09) {
+        p++
+      } else {
+        break
+      }
+    }
+
+    if (inBlockScalar) {
+      if (p >= lineEnd) {
+        pos = nextPos
+        continue
+      }
+      if (blockIndent < 0 && spaces > 0) {
+        blockIndent = spaces
+        pos = nextPos
+        continue
+      }
+      if (blockIndent >= 0 && spaces >= blockIndent) {
+        pos = nextPos
+        continue
+      }
+      inBlockScalar = false
+      blockIndent = -1
+    }
+
+    if (p < lineEnd && (isBytes ? input[p] : input.charCodeAt(p)) !== 0x23) {
+      if (
+        p === lineStart &&
+        (isBytes ? input[p] : input.charCodeAt(p)) === 0x25 &&
+        !hasContent &&
+        !hasExplicitStart
+      ) {
         pos = nextPos
         continue
       }
       hasContent = true
-      let atValueStart = true
-      let inSingle = false
-      let inDouble = false
-      for (let i = 0; i < line.length; i++) {
-        const c = line.charCodeAt(i)
-        if (inSingle) {
-          if (c === 0x27) {
-            if (i + 1 < line.length && line.charCodeAt(i + 1) === 0x27) i++
-            else inSingle = false
-          }
-        } else if (inDouble) {
-          if (c === 0x5c) i++
-          else if (c === 0x22) inDouble = false
-        } else if (c === 0x20 || c === 0x09) {
-          // preserve atValueStart across horizontal whitespace
-        } else if (
-          c === 0x23 &&
-          i > 0 &&
-          (line.charCodeAt(i - 1) === 0x20 || line.charCodeAt(i - 1) === 0x09)
-        ) {
-          break
-        } else if (atValueStart && c === 0x27) {
-          inSingle = true
-          atValueStart = false
-        } else if (atValueStart && c === 0x22) {
-          inDouble = true
-          atValueStart = false
-        } else if (
-          (atValueStart || flowDepth > 0) &&
-          (c === 0x5b || c === 0x7b)
-        ) {
-          flowDepth++
-          if (flowDepth > maxDepth) {
-            throw new YamlError(
-              'max-depth',
-              `YAML nesting exceeds maxDepth (${maxDepth})`
-            )
-          }
-          atValueStart = true
-        } else if (flowDepth > 0 && (c === 0x5d || c === 0x7d)) {
-          flowDepth--
-          atValueStart = false
-        } else if (flowDepth > 0 && c === 0x2c) {
-          atValueStart = true
-        } else if (
-          (c === 0x3a || (atValueStart && (c === 0x2d || c === 0x3f))) &&
-          (i + 1 >= line.length ||
-            line.charCodeAt(i + 1) === 0x20 ||
-            line.charCodeAt(i + 1) === 0x09)
-        ) {
-          atValueStart = true
-        } else {
-          atValueStart = false
-        }
+      const res = scanLineFlow(input, p, lineEnd, flowDepth, maxDepth)
+      flowDepth = res.flowDepth
+      if (res.startsBlockScalar) {
+        inBlockScalar = true
+        blockIndent = spaces > 0 ? spaces + 1 : -1
       }
     }
+
     pos = nextPos
   }
   return len

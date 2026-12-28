@@ -446,6 +446,27 @@ function writeArray(arr, depth, cfg, seen, inFlow) {
 }
 
 /**
+ * Format a `prefix: value` block mapping entry, placing non-empty block
+ * collections on an indented following line.
+ *
+ * @param {string} prefix
+ * @param {unknown} v
+ * @param {number} depth
+ * @param {ResolvedStringifyConfig} cfg
+ * @param {Set<object>} seen
+ * @param {string} childPad
+ * @returns {string}
+ */
+function formatBlockEntry(prefix, v, depth, cfg, seen, childPad) {
+  const childFlow = cfg.flowLevel >= 0 && depth + 1 >= cfg.flowLevel
+  const valStr = writeNode(v, depth + 1, cfg, seen, false)
+  if (isCollection(v) && !isEmptyCollection(v, cfg) && !childFlow) {
+    return `${prefix}:\n${childPad}${valStr}`
+  }
+  return `${prefix}: ${valStr}`
+}
+
+/**
  * @param {Record<string, unknown>} obj
  * @param {number} depth
  * @param {ResolvedStringifyConfig} cfg
@@ -495,16 +516,8 @@ function writeObject(obj, depth, cfg, seen, inFlow) {
   for (let i = 0; i < filteredKeys.length; i++) {
     if (i > 0) out += `\n${pad}`
     const k = filteredKeys[i]
-    const v = obj[k]
     const keyStr = formatInlineString(k, cfg, false)
-    const childFlow = cfg.flowLevel >= 0 && depth + 1 >= cfg.flowLevel
-    if (isCollection(v) && !isEmptyCollection(v, cfg) && !childFlow) {
-      const valStr = writeNode(v, depth + 1, cfg, seen, false)
-      out += `${keyStr}:\n${childPad}${valStr}`
-    } else {
-      const valStr = writeNode(v, depth + 1, cfg, seen, false)
-      out += `${keyStr}: ${valStr}`
-    }
+    out += formatBlockEntry(keyStr, obj[k], depth, cfg, seen, childPad)
   }
   return out
 }
@@ -565,29 +578,22 @@ function writeMap(map, depth, cfg, seen, inFlow) {
   for (let i = 0; i < entries.length; i++) {
     if (i > 0) out += `\n${pad}`
     const [k, v] = entries[i]
-    const childFlow = cfg.flowLevel >= 0 && depth + 1 >= cfg.flowLevel
     if (isCollection(k)) {
-      // Complex key: use explicit `? key\n: val` syntax
       const keyStr = writeNode(k, depth + 1, cfg, seen, false)
       const keyBlock = isEmptyCollection(k, cfg)
         ? `? ${keyStr}`
         : `?\n${childPad}${keyStr}`
-      if (isCollection(v) && !isEmptyCollection(v, cfg) && !childFlow) {
-        const valStr = writeNode(v, depth + 1, cfg, seen, false)
-        out += `${keyBlock}\n${pad}:\n${childPad}${valStr}`
-      } else {
-        const valStr = writeNode(v, depth + 1, cfg, seen, false)
-        out += `${keyBlock}\n${pad}: ${valStr}`
-      }
+      out += formatBlockEntry(
+        `${keyBlock}\n${pad}`,
+        v,
+        depth,
+        cfg,
+        seen,
+        childPad
+      )
     } else {
       const keyStr = formatScalar(k, depth, cfg, false, true)
-      if (isCollection(v) && !isEmptyCollection(v, cfg) && !childFlow) {
-        const valStr = writeNode(v, depth + 1, cfg, seen, false)
-        out += `${keyStr}:\n${childPad}${valStr}`
-      } else {
-        const valStr = writeNode(v, depth + 1, cfg, seen, false)
-        out += `${keyStr}: ${valStr}`
-      }
+      out += formatBlockEntry(keyStr, v, depth, cfg, seen, childPad)
     }
   }
   return out

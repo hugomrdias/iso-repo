@@ -29,6 +29,49 @@ const MIN_SAFE_BIGINT = -9007199254740991n
 /**
  * Sentinel returned by number parsers when text does not match the grammar.
  */
+/**
+ * Convert a scanned integer slice into JS `number` or `bigint` per `intAsBigInt`.
+ *
+ * @param {string} src
+ * @param {number} start - Start of digits (after optional sign or `0x`/`0o`)
+ * @param {number} end
+ * @param {number} val - Accumulated JS number value
+ * @param {boolean} neg
+ * @param {number} maxSafeDigits - Max digit count guaranteed <= MAX_SAFE_INTEGER
+ * @param {string} prefix - `''`, `'0x'`, or `'0o'`
+ * @param {IntAsBigIntMode} intAsBigInt
+ * @returns {number | bigint}
+ */
+function finalizeInt(
+  src,
+  start,
+  end,
+  val,
+  neg,
+  maxSafeDigits,
+  prefix,
+  intAsBigInt
+) {
+  if (intAsBigInt === true) {
+    const bi = BigInt(`${prefix}${src.slice(start, end)}`)
+    return neg ? -bi : bi
+  }
+  if (end - start <= maxSafeDigits) {
+    if (val === 0) return 0
+    return neg ? -val : val
+  }
+  if (intAsBigInt === 'overflow') {
+    const bi = BigInt(`${prefix}${src.slice(start, end)}`)
+    const signed = neg ? -bi : bi
+    return signed >= MIN_SAFE_BIGINT && signed <= MAX_SAFE_BIGINT
+      ? Number(signed)
+      : signed
+  }
+  if (prefix !== '') return val
+  const num = Number(src.slice(neg ? start - 1 : start, end))
+  return num === 0 ? 0 : num
+}
+
 const NOT_MATCHED = Symbol('not-matched')
 
 /**
@@ -55,27 +98,14 @@ function parseCoreNumber(src, start, end, intAsBigInt) {
 
   // Fast check for .nan / .NaN / .NAN / .inf / .Inf / .INF / .123
   if (c0 === 0x2e /* . */) {
-    const len = end - start
-    if (len === 4) {
-      const c1 = src.charCodeAt(start + 1)
-      const c2 = src.charCodeAt(start + 2)
-      const c3 = src.charCodeAt(start + 3)
-      if (
-        (c1 === 0x6e && c2 === 0x61 && c3 === 0x6e) || // .nan
-        (c1 === 0x4e && c2 === 0x61 && c3 === 0x4e) || // .NaN
-        (c1 === 0x4e && c2 === 0x41 && c3 === 0x4e) // .NAN
-      ) {
-        return Number.NaN
-      }
-      if (
-        (c1 === 0x69 && c2 === 0x6e && c3 === 0x66) || // .inf
-        (c1 === 0x49 && c2 === 0x6e && c3 === 0x66) || // .Inf
-        (c1 === 0x49 && c2 === 0x4e && c3 === 0x46) // .INF
-      ) {
+    if (end - start === 4) {
+      const w = src.slice(start, end)
+      if (w === '.nan' || w === '.NaN' || w === '.NAN') return Number.NaN
+      if (w === '.inf' || w === '.Inf' || w === '.INF') {
         return Number.POSITIVE_INFINITY
       }
     }
-    return parseCoreFloatAfterDot(src, start, end, i + 1)
+    return parseFloatFraction(src, start, end, i + 1, true)
   }
 
   let neg = false
@@ -96,18 +126,12 @@ function parseCoreNumber(src, start, end, intAsBigInt) {
   // Signed .inf / .Inf / .INF or signed .123
   if (first === 0x2e /* . */) {
     if (end - i === 4) {
-      const c1 = src.charCodeAt(i + 1)
-      const c2 = src.charCodeAt(i + 2)
-      const c3 = src.charCodeAt(i + 3)
-      if (
-        (c1 === 0x69 && c2 === 0x6e && c3 === 0x66) ||
-        (c1 === 0x49 && c2 === 0x6e && c3 === 0x66) ||
-        (c1 === 0x49 && c2 === 0x4e && c3 === 0x46)
-      ) {
+      const w = src.slice(i, end)
+      if (w === '.inf' || w === '.Inf' || w === '.INF') {
         return neg ? Number.NEGATIVE_INFINITY : Number.POSITIVE_INFINITY
       }
     }
-    return parseCoreFloatAfterDot(src, start, end, i + 1)
+    return parseFloatFraction(src, start, end, i + 1, true)
   }
 
   if (first < 0x30 || first > 0x39) return NOT_MATCHED
@@ -133,7 +157,7 @@ function parseCoreNumber(src, start, end, intAsBigInt) {
       intVal = intVal * 10 + (c - 0x30)
       i++
     } else if (c === 0x2e /* . */) {
-      return parseCoreFloatAfterIntDot(src, start, end, i + 1)
+      return parseFloatFraction(src, start, end, i + 1, false)
     } else if (c === 0x65 /* e */ || c === 0x45 /* E */) {
       return parseCoreFloatExp(src, start, end, i + 1)
     } else {
@@ -141,26 +165,7 @@ function parseCoreNumber(src, start, end, intAsBigInt) {
     }
   }
 
-  const digitCount = end - digitStart
-  if (intAsBigInt === true) {
-    const bi = BigInt(src.slice(digitStart, end))
-    return neg ? -bi : bi
-  }
-  if (digitCount <= 15) {
-    if (intVal === 0) return 0
-    return neg ? -intVal : intVal
-  }
-  // 16+ digits: check exact safe integer / bigint overflow
-  if (intAsBigInt === 'overflow') {
-    const bi = BigInt(src.slice(digitStart, end))
-    const signedBi = neg ? -bi : bi
-    if (signedBi >= MIN_SAFE_BIGINT && signedBi <= MAX_SAFE_BIGINT) {
-      return Number(signedBi)
-    }
-    return signedBi
-  }
-  const num = Number(src.slice(start, end))
-  return num === 0 ? 0 : num
+  return finalizeInt(src, digitStart, end, intVal, neg, 15, '', intAsBigInt)
 }
 
 /**
@@ -182,15 +187,7 @@ function parseHexInt(src, start, end, intAsBigInt) {
     else return NOT_MATCHED
     val = val * 16 + d
   }
-  if (intAsBigInt === true) {
-    return BigInt(`0x${src.slice(start, end)}`)
-  }
-  if (end - start <= 13) return val
-  if (intAsBigInt === 'overflow') {
-    const bi = BigInt(`0x${src.slice(start, end)}`)
-    return bi <= MAX_SAFE_BIGINT ? Number(bi) : bi
-  }
-  return val
+  return finalizeInt(src, start, end, val, false, 13, '0x', intAsBigInt)
 }
 
 /**
@@ -208,54 +205,26 @@ function parseOctInt(src, start, end, intAsBigInt) {
     if (c < 0x30 || c > 0x37) return NOT_MATCHED
     val = val * 8 + (c - 0x30)
   }
-  if (intAsBigInt === true) {
-    return BigInt(`0o${src.slice(start, end)}`)
-  }
-  if (end - start <= 17) return val
-  if (intAsBigInt === 'overflow') {
-    const bi = BigInt(`0o${src.slice(start, end)}`)
-    return bi <= MAX_SAFE_BIGINT ? Number(bi) : bi
-  }
-  return val
+  return finalizeInt(src, start, end, val, false, 17, '0o', intAsBigInt)
 }
 
 /**
- * Validate float grammar after a leading dot (requires at least one digit).
+ * Validate float fractional digits after `.`.
  *
  * @param {string} src
  * @param {number} start
  * @param {number} end
  * @param {number} i - Index immediately after `.`
+ * @param {boolean} requireDigit - `true` for leading `.123`, `false` for `1.`
  * @returns {number | typeof NOT_MATCHED}
  */
-function parseCoreFloatAfterDot(src, start, end, i) {
-  if (i >= end) return NOT_MATCHED
-  const d0 = src.charCodeAt(i)
-  if (d0 < 0x30 || d0 > 0x39) return NOT_MATCHED
-  i++
-  while (i < end) {
-    const c = src.charCodeAt(i)
-    if (c >= 0x30 && c <= 0x39) {
-      i++
-    } else if (c === 0x65 || c === 0x45) {
-      return parseCoreFloatExp(src, start, end, i + 1)
-    } else {
-      return NOT_MATCHED
-    }
+function parseFloatFraction(src, start, end, i, requireDigit) {
+  if (requireDigit) {
+    if (i >= end) return NOT_MATCHED
+    const d0 = src.charCodeAt(i)
+    if (d0 < 0x30 || d0 > 0x39) return NOT_MATCHED
+    i++
   }
-  return Number(src.slice(start, end))
-}
-
-/**
- * Validate float grammar after `[0-9]+\.` (fractional digits are optional).
- *
- * @param {string} src
- * @param {number} start
- * @param {number} end
- * @param {number} i - Index immediately after `.`
- * @returns {number | typeof NOT_MATCHED}
- */
-function parseCoreFloatAfterIntDot(src, start, end, i) {
   while (i < end) {
     const c = src.charCodeAt(i)
     if (c >= 0x30 && c <= 0x39) {
@@ -324,7 +293,7 @@ function parseJsonNumber(src, start, end, intAsBigInt) {
       const next = src.charCodeAt(i)
       if (next >= 0x30 && next <= 0x39) return NOT_MATCHED
       if (next === 0x2e)
-        return parseCoreFloatAfterIntDot(src, start, end, i + 1)
+        return parseFloatFraction(src, start, end, i + 1, false)
       if (next === 0x65 || next === 0x45) {
         return parseCoreFloatExp(src, start, end, i + 1)
       }
@@ -337,7 +306,7 @@ function parseJsonNumber(src, start, end, intAsBigInt) {
         intVal = intVal * 10 + (c - 0x30)
         i++
       } else if (c === 0x2e) {
-        return parseCoreFloatAfterIntDot(src, start, end, i + 1)
+        return parseFloatFraction(src, start, end, i + 1, false)
       } else if (c === 0x65 || c === 0x45) {
         return parseCoreFloatExp(src, start, end, i + 1)
       } else {
@@ -346,24 +315,7 @@ function parseJsonNumber(src, start, end, intAsBigInt) {
     }
   }
 
-  if (intAsBigInt === true) {
-    const bi = BigInt(src.slice(digitStart, end))
-    return neg ? -bi : bi
-  }
-  if (end - digitStart <= 15) {
-    if (intVal === 0) return 0
-    return neg ? -intVal : intVal
-  }
-  if (intAsBigInt === 'overflow') {
-    const bi = BigInt(src.slice(digitStart, end))
-    const signedBi = neg ? -bi : bi
-    if (signedBi >= MIN_SAFE_BIGINT && signedBi <= MAX_SAFE_BIGINT) {
-      return Number(signedBi)
-    }
-    return signedBi
-  }
-  const num = Number(src.slice(start, end))
-  return num === 0 ? 0 : num
+  return finalizeInt(src, digitStart, end, intVal, neg, 15, '', intAsBigInt)
 }
 
 /**
@@ -445,64 +397,40 @@ export function resolvePlainScalar(
   }
 
   if (len === 4) {
-    if (c0 === 0x6e /* n */) {
-      if (
-        src.charCodeAt(start + 1) === 0x75 &&
-        src.charCodeAt(start + 2) === 0x6c &&
-        src.charCodeAt(start + 3) === 0x6c
-      ) {
-        return null
-      }
-    } else if (c0 === 0x4e /* N */) {
-      const c1 = src.charCodeAt(start + 1)
-      const c2 = src.charCodeAt(start + 2)
-      const c3 = src.charCodeAt(start + 3)
-      if (
-        (c1 === 0x75 && c2 === 0x6c && c3 === 0x6c) ||
-        (c1 === 0x55 && c2 === 0x4c && c3 === 0x4c)
-      ) {
-        return null
-      }
-    } else if (c0 === 0x74 /* t */) {
-      if (
-        src.charCodeAt(start + 1) === 0x72 &&
-        src.charCodeAt(start + 2) === 0x75 &&
-        src.charCodeAt(start + 3) === 0x65
-      ) {
-        return true
-      }
-    } else if (c0 === 0x54 /* T */) {
-      const c1 = src.charCodeAt(start + 1)
-      const c2 = src.charCodeAt(start + 2)
-      const c3 = src.charCodeAt(start + 3)
-      if (
-        (c1 === 0x72 && c2 === 0x75 && c3 === 0x65) ||
-        (c1 === 0x52 && c2 === 0x55 && c3 === 0x45)
-      ) {
-        return true
-      }
+    if (
+      c0 === 0x6e &&
+      src.charCodeAt(start + 1) === 0x75 &&
+      src.charCodeAt(start + 2) === 0x6c &&
+      src.charCodeAt(start + 3) === 0x6c
+    ) {
+      return null
+    }
+    if (
+      c0 === 0x74 &&
+      src.charCodeAt(start + 1) === 0x72 &&
+      src.charCodeAt(start + 2) === 0x75 &&
+      src.charCodeAt(start + 3) === 0x65
+    ) {
+      return true
+    }
+    if (c0 === 0x4e || c0 === 0x54) {
+      const w = src.slice(start, end)
+      if (w === 'Null' || w === 'NULL') return null
+      if (w === 'True' || w === 'TRUE') return true
     }
   } else if (len === 5) {
-    if (c0 === 0x66 /* f */) {
-      if (
-        src.charCodeAt(start + 1) === 0x61 &&
-        src.charCodeAt(start + 2) === 0x6c &&
-        src.charCodeAt(start + 3) === 0x73 &&
-        src.charCodeAt(start + 4) === 0x65
-      ) {
-        return false
-      }
-    } else if (c0 === 0x46 /* F */) {
-      const c1 = src.charCodeAt(start + 1)
-      const c2 = src.charCodeAt(start + 2)
-      const c3 = src.charCodeAt(start + 3)
-      const c4 = src.charCodeAt(start + 4)
-      if (
-        (c1 === 0x61 && c2 === 0x6c && c3 === 0x73 && c4 === 0x65) ||
-        (c1 === 0x41 && c2 === 0x4c && c3 === 0x53 && c4 === 0x45)
-      ) {
-        return false
-      }
+    if (
+      c0 === 0x66 &&
+      src.charCodeAt(start + 1) === 0x61 &&
+      src.charCodeAt(start + 2) === 0x6c &&
+      src.charCodeAt(start + 3) === 0x73 &&
+      src.charCodeAt(start + 4) === 0x65
+    ) {
+      return false
+    }
+    if (c0 === 0x46) {
+      const w = src.slice(start, end)
+      if (w === 'False' || w === 'FALSE') return false
     }
   }
 

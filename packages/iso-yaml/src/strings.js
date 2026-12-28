@@ -66,6 +66,28 @@ export function readHexCodePoint(src, pos, count, errOffset) {
   return val
 }
 
+/** @type {Record<number, string>} */
+const SIMPLE_ESCAPES = {
+  0x30: '\0',
+  0x61: '\x07',
+  0x62: '\b',
+  0x74: '\t',
+  0x09: '\t',
+  0x6e: '\n',
+  0x76: '\v',
+  0x66: '\f',
+  0x72: '\r',
+  0x65: '\x1b',
+  0x20: ' ',
+  0x22: '"',
+  0x2f: '/',
+  0x5c: '\\',
+  0x4e: '\x85',
+  0x5f: '\xa0',
+  0x4c: '\u2028',
+  0x50: '\u2029',
+}
+
 /**
  * Decode a YAML 1.2.2 §5.7 double-quoted escape starting at the character
  * immediately after `\`. Returns `{ char, nextPos }`.
@@ -85,65 +107,29 @@ export function decodeDoubleEscape(src, pos) {
     )
   }
   const c = src.charCodeAt(pos)
-  switch (c) {
-    case 0x30: // \0
-      return { char: '\0', nextPos: pos + 1 }
-    case 0x61: // \a
-      return { char: '\x07', nextPos: pos + 1 }
-    case 0x62: // \b
-      return { char: '\b', nextPos: pos + 1 }
-    case 0x74: // \t
-    case 0x09: // \<TAB>
-      return { char: '\t', nextPos: pos + 1 }
-    case 0x6e: // \n
-      return { char: '\n', nextPos: pos + 1 }
-    case 0x76: // \v
-      return { char: '\v', nextPos: pos + 1 }
-    case 0x66: // \f
-      return { char: '\f', nextPos: pos + 1 }
-    case 0x72: // \r
-      return { char: '\r', nextPos: pos + 1 }
-    case 0x65: // \e
-      return { char: '\x1b', nextPos: pos + 1 }
-    case 0x20: // \<SPACE>
-      return { char: ' ', nextPos: pos + 1 }
-    case 0x22: // \"
-      return { char: '"', nextPos: pos + 1 }
-    case 0x2f: // \/
-      return { char: '/', nextPos: pos + 1 }
-    case 0x5c: // \\
-      return { char: '\\', nextPos: pos + 1 }
-    case 0x4e: // \N (NEL U+0085)
-      return { char: '\x85', nextPos: pos + 1 }
-    case 0x5f: // \_ (NBSP U+00A0)
-      return { char: '\xa0', nextPos: pos + 1 }
-    case 0x4c: // \L (LS U+2028)
-      return { char: '\u2028', nextPos: pos + 1 }
-    case 0x50: // \P (PS U+2029)
-      return { char: '\u2029', nextPos: pos + 1 }
-    case 0x78: {
-      // \xXX
-      const cp = readHexCodePoint(src, pos + 1, 2, escOffset)
-      return { char: String.fromCharCode(cp), nextPos: pos + 3 }
-    }
-    case 0x75: {
-      // \uXXXX
-      const cp = readHexCodePoint(src, pos + 1, 4, escOffset)
-      return { char: String.fromCharCode(cp), nextPos: pos + 5 }
-    }
-    case 0x55: {
-      // \UXXXXXXXX
-      const cp = readHexCodePoint(src, pos + 1, 8, escOffset)
-      return { char: String.fromCodePoint(cp), nextPos: pos + 9 }
-    }
-    default:
-      throw yamlErrorAt(
-        'invalid-escape',
-        'Invalid escape sequence in double-quoted string',
-        src,
-        escOffset
-      )
+  const simple = SIMPLE_ESCAPES[c]
+  if (simple !== undefined) {
+    return { char: simple, nextPos: pos + 1 }
   }
+  if (c === 0x78 || c === 0x75 || c === 0x55) {
+    const count = c === 0x78 ? 2 : c === 0x75 ? 4 : 8
+    const cp = readHexCodePoint(src, pos + 1, count, escOffset)
+    return {
+      char: c === 0x55 ? String.fromCodePoint(cp) : String.fromCharCode(cp),
+      nextPos: pos + 1 + count,
+    }
+  }
+  throw yamlErrorAt(
+    'invalid-escape',
+    'Invalid escape sequence in double-quoted string',
+    src,
+    escOffset
+  )
+}
+
+/** @param {number} c */
+function isFlowIndicator(c) {
+  return c === 0x2c || c === 0x5b || c === 0x5d || c === 0x7b || c === 0x7d
 }
 
 /**
@@ -225,16 +211,7 @@ export function canEmitPlain(str, schema, inFlow) {
   if (c0 === 0x2d || c0 === 0x3f || c0 === 0x3a) {
     if (len === 1) return false
     const c1 = str.charCodeAt(1)
-    if (
-      c1 === 0x20 ||
-      c1 === 0x09 ||
-      (inFlow &&
-        (c1 === 0x2c ||
-          c1 === 0x5b ||
-          c1 === 0x5d ||
-          c1 === 0x7b ||
-          c1 === 0x7d))
-    ) {
+    if (c1 === 0x20 || c1 === 0x09 || (inFlow && isFlowIndicator(c1))) {
       return false
     }
   }
@@ -271,26 +248,12 @@ export function canEmitPlain(str, schema, inFlow) {
     if (c >= 0xdc00 && c <= 0xdfff) return false
 
     // Flow indicators forbidden in flow context
-    if (
-      inFlow &&
-      (c === 0x2c || c === 0x5b || c === 0x5d || c === 0x7b || c === 0x7d)
-    ) {
-      return false
-    }
+    if (inFlow && isFlowIndicator(c)) return false
 
     // `: ` or `:\t` or `:` followed by flow indicator in flow context
     if (c === 0x3a && i + 1 < len) {
       const next = str.charCodeAt(i + 1)
-      if (
-        next === 0x20 ||
-        next === 0x09 ||
-        (inFlow &&
-          (next === 0x2c ||
-            next === 0x5b ||
-            next === 0x5d ||
-            next === 0x7b ||
-            next === 0x7d))
-      ) {
+      if (next === 0x20 || next === 0x09 || (inFlow && isFlowIndicator(next))) {
         return false
       }
     }

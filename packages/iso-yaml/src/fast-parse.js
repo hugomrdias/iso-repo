@@ -117,6 +117,118 @@ function validateSlice(start, end) {
 }
 
 /**
+ * Convert a decoded scalar key to a JS object property key string.
+ *
+ * @param {unknown} v
+ * @returns {string}
+ */
+function keyToString(v) {
+  if (typeof v === 'string') return v
+  if (v === null) return ''
+  if (typeof v === 'number' && Object.is(v, -0)) return '0'
+  return String(v)
+}
+
+/**
+ * Consume optional trailing spaces/tabs, optional `# comment`, and line break.
+ * Returns `false` if unexpected non-comment content remains on the line.
+ *
+ * @returns {boolean}
+ */
+function finishLine() {
+  while (
+    pos < len &&
+    (src.charCodeAt(pos) === 0x20 || src.charCodeAt(pos) === 0x09)
+  ) {
+    pos++
+  }
+  if (pos < len && src.charCodeAt(pos) === 0x23) {
+    if (!skipCommentChecked()) return false
+  }
+  if (!isBreakEof(pos)) return false
+  consumeBreak()
+  return true
+}
+
+/**
+ * Commit learned record keys for the current `depth` so subsequent sibling
+ * mappings can predict keys in order.
+ *
+ * @param {string[] | null} expected
+ * @param {string[] | null} produced
+ * @param {boolean} matched
+ * @param {boolean} cacheable
+ * @param {number} kc
+ */
+function commitKeys(expected, produced, matched, cacheable, kc) {
+  if (!cacheable || kc === 0) return
+  if (!matched && produced !== null) {
+    keysByDepth[depth] = produced
+  } else if (matched && expected !== null) {
+    keysByDepth[depth] =
+      kc === expected.length ? expected : expected.slice(0, kc)
+  }
+}
+
+/**
+ * Finish a scanned single-line plain scalar by skipping any trailing `# comment`,
+ * verifying there is no more-indented multiline continuation on the next line,
+ * and resolving the Core Schema scalar value.
+ *
+ * @param {number} start
+ * @param {number} lastNonWs
+ * @param {number} afterVal
+ * @param {number} minIndent
+ * @returns {unknown}
+ */
+function finishPlainScalar(start, lastNonWs, afterVal, minIndent) {
+  if (afterVal < len && src.charCodeAt(afterVal) === 0x23) {
+    pos = afterVal
+    if (!skipCommentChecked()) return FALLBACK
+    afterVal = pos
+  }
+  let nextPos = afterVal
+  let crossedBreak = false
+  if (nextPos < len) {
+    const nc = src.charCodeAt(nextPos)
+    if (nc === 0x0a) {
+      nextPos++
+      crossedBreak = true
+    } else if (nc === 0x0d) {
+      nextPos++
+      if (nextPos < len && src.charCodeAt(nextPos) === 0x0a) nextPos++
+      crossedBreak = true
+    }
+  }
+  if (crossedBreak && nextPos < len) {
+    let sp = nextPos
+    let spaces = 0
+    while (sp < len && src.charCodeAt(sp) === 0x20) {
+      sp++
+      spaces++
+    }
+    if (sp < len) {
+      const fch = src.charCodeAt(sp)
+      if (
+        fch === 0x0a ||
+        fch === 0x0d ||
+        fch === 0x09 ||
+        (spaces > minIndent && fch !== 0x23)
+      ) {
+        return FALLBACK
+      }
+    }
+  }
+  const val = resolvePlainScalar(src, start, lastNonWs, 'core', false, start)
+  if (crossedBreak) {
+    pos = nextPos
+    lineStart = nextPos
+  } else {
+    pos = afterVal
+  }
+  return val
+}
+/**
  * Check if `p` is at horizontal whitespace, line break, or EOF.
  *
  * @param {number} p
@@ -253,7 +365,7 @@ function skipBlankLines() {
 /**
  * Safely store `(key, value)` on plain object `obj` with duplicate-key
  * rejection and `__proto__` safety. Returns `false` to trigger fallback on
- * duplicate key (so `YamlParser` throws exact line/column `YamlError`).
+ * duplicate key (so `parseFullStream` throws exact line/column `YamlError`).
  *
  * @param {Record<string, unknown>} obj
  * @param {string} key
@@ -287,7 +399,7 @@ function isFlowInd(c) {
 
 /**
  * Fast skip of flow whitespace/comments. Returns `false` on any edge case
- * (doc marker, bad indent, invalid char) to delegate to `YamlParser`.
+ * (doc marker, bad indent, invalid char) to delegate to `parseFullStream`.
  *
  * @param {number} minIndent
  * @returns {boolean}
@@ -628,15 +740,7 @@ function fastFlowMap(minIndent) {
       const rawKey = c === 0x22 ? fastDoubleQuoted() : fastFlowValue(minIndent)
       if (rawKey === FALLBACK) return FALLBACK
       if (rawKey !== null && typeof rawKey === 'object') return FALLBACK
-      key = internKey(
-        typeof rawKey === 'string'
-          ? rawKey
-          : rawKey === null
-            ? ''
-            : typeof rawKey === 'number' && Object.is(rawKey, -0)
-              ? '0'
-              : String(rawKey)
-      )
+      key = internKey(keyToString(rawKey))
       if (
         matched &&
         expected !== null &&
@@ -696,14 +800,7 @@ function fastFlowMap(minIndent) {
     return FALLBACK
   }
 
-  if (cacheable && kc > 0) {
-    if (!matched && produced !== null) {
-      keysByDepth[depth] = produced
-    } else if (matched && expected !== null) {
-      keysByDepth[depth] =
-        kc === expected.length ? expected : expected.slice(0, kc)
-    }
-  }
+  commitKeys(expected, produced, matched, cacheable, kc)
   depth--
   return obj
 }
@@ -844,56 +941,7 @@ function fastBlockPlainScalar(minIndent) {
     lastNonWs = p
   }
 
-  // Skip trailing comment if stopped on ` #`
-  let afterVal = p
-  if (afterVal < len && src.charCodeAt(afterVal) === 0x23) {
-    pos = afterVal
-    if (!skipCommentChecked()) return FALLBACK
-    afterVal = pos
-  }
-
-  // Check if next line is a more-indented continuation (multiline plain scalar)
-  let nextPos = afterVal
-  let crossedBreak = false
-  if (nextPos < len) {
-    const nc = src.charCodeAt(nextPos)
-    if (nc === 0x0a) {
-      nextPos++
-      crossedBreak = true
-    } else if (nc === 0x0d) {
-      nextPos++
-      if (nextPos < len && src.charCodeAt(nextPos) === 0x0a) nextPos++
-      crossedBreak = true
-    }
-  }
-  if (crossedBreak && nextPos < len) {
-    let sp = nextPos
-    let spaces = 0
-    while (sp < len && src.charCodeAt(sp) === 0x20) {
-      sp++
-      spaces++
-    }
-    if (sp < len) {
-      const fch = src.charCodeAt(sp)
-      if (
-        fch === 0x0a ||
-        fch === 0x0d ||
-        fch === 0x09 ||
-        (spaces > minIndent && fch !== 0x23)
-      ) {
-        return FALLBACK
-      }
-    }
-  }
-
-  const val = resolvePlainScalar(src, start, lastNonWs, 'core', false, start)
-  if (crossedBreak) {
-    pos = nextPos
-    lineStart = nextPos
-  } else {
-    pos = afterVal
-  }
-  return val
+  return finishPlainScalar(start, lastNonWs, p, minIndent)
 }
 
 /**
@@ -913,64 +961,19 @@ function fastBlockMapValue(mapIndent) {
     if (c !== 0x0a && c !== 0x0d && c !== 0x23) {
       if (c === 0x22 /* " */) {
         const s = fastDoubleQuoted()
-        if (s === FALLBACK) return FALLBACK
-        // Must end line cleanly (no `: ` after quoted value)
-        while (
-          pos < len &&
-          (src.charCodeAt(pos) === 0x20 || src.charCodeAt(pos) === 0x09)
-        )
-          pos++
-        if (pos < len && src.charCodeAt(pos) === 0x23) {
-          if (!skipCommentChecked()) return FALLBACK
-        }
-        if (!isBreakEof(pos)) return FALLBACK
-        consumeBreak()
-        return s
+        return s === FALLBACK || !finishLine() ? FALLBACK : s
       }
       if (c === 0x27 /* ' */) {
         const s = fastSingleQuoted()
-        if (s === FALLBACK) return FALLBACK
-        while (
-          pos < len &&
-          (src.charCodeAt(pos) === 0x20 || src.charCodeAt(pos) === 0x09)
-        )
-          pos++
-        if (pos < len && src.charCodeAt(pos) === 0x23) {
-          if (!skipCommentChecked()) return FALLBACK
-        }
-        if (!isBreakEof(pos)) return FALLBACK
-        consumeBreak()
-        return s
+        return s === FALLBACK || !finishLine() ? FALLBACK : s
       }
       if (c === 0x5b /* [ */) {
         const seq = fastFlowSeq(mapIndent)
-        if (seq === FALLBACK) return FALLBACK
-        while (
-          pos < len &&
-          (src.charCodeAt(pos) === 0x20 || src.charCodeAt(pos) === 0x09)
-        )
-          pos++
-        if (pos < len && src.charCodeAt(pos) === 0x23) {
-          if (!skipCommentChecked()) return FALLBACK
-        }
-        if (!isBreakEof(pos)) return FALLBACK
-        consumeBreak()
-        return seq
+        return seq === FALLBACK || !finishLine() ? FALLBACK : seq
       }
       if (c === 0x7b /* { */) {
         const mp = fastFlowMap(mapIndent)
-        if (mp === FALLBACK) return FALLBACK
-        while (
-          pos < len &&
-          (src.charCodeAt(pos) === 0x20 || src.charCodeAt(pos) === 0x09)
-        )
-          pos++
-        if (pos < len && src.charCodeAt(pos) === 0x23) {
-          if (!skipCommentChecked()) return FALLBACK
-        }
-        if (!isBreakEof(pos)) return FALLBACK
-        consumeBreak()
-        return mp
+        return mp === FALLBACK || !finishLine() ? FALLBACK : mp
       }
       if (c === 0x7c /* | */) {
         return fastLiteralBlockScalar(mapIndent)
@@ -1112,15 +1115,7 @@ function fastReadBlockKey() {
         false,
         start
       )
-      return internKey(
-        typeof resolved === 'string'
-          ? resolved
-          : resolved === null
-            ? ''
-            : typeof resolved === 'number' && Object.is(resolved, -0)
-              ? '0'
-              : String(resolved)
-      )
+      return internKey(keyToString(resolved))
     }
     if (c <= 0x20) {
       if (c === 0x20 || c === 0x09) {
@@ -1221,14 +1216,7 @@ function fastBlockMap(mapIndent, firstKey, firstMatched) {
     }
   }
 
-  if (cacheable && kc > 0) {
-    if (!matched && produced !== null) {
-      keysByDepth[depth] = produced
-    } else if (matched && expected !== null) {
-      keysByDepth[depth] =
-        kc === expected.length ? expected : expected.slice(0, kc)
-    }
-  }
+  commitKeys(expected, produced, matched, cacheable, kc)
   depth--
   return obj
 }
@@ -1248,33 +1236,11 @@ function fastBlockNode(nodeIndent) {
   }
   if (c === 0x7b /* { */) {
     const mp = fastFlowMap(nodeIndent - 1)
-    if (mp === FALLBACK) return FALLBACK
-    while (
-      pos < len &&
-      (src.charCodeAt(pos) === 0x20 || src.charCodeAt(pos) === 0x09)
-    )
-      pos++
-    if (pos < len && src.charCodeAt(pos) === 0x23) {
-      if (!skipCommentChecked()) return FALLBACK
-    }
-    if (!isBreakEof(pos)) return FALLBACK
-    consumeBreak()
-    return mp
+    return mp === FALLBACK || !finishLine() ? FALLBACK : mp
   }
   if (c === 0x5b /* [ */) {
     const seq = fastFlowSeq(nodeIndent - 1)
-    if (seq === FALLBACK) return FALLBACK
-    while (
-      pos < len &&
-      (src.charCodeAt(pos) === 0x20 || src.charCodeAt(pos) === 0x09)
-    )
-      pos++
-    if (pos < len && src.charCodeAt(pos) === 0x23) {
-      if (!skipCommentChecked()) return FALLBACK
-    }
-    if (!isBreakEof(pos)) return FALLBACK
-    consumeBreak()
-    return seq
+    return seq === FALLBACK || !finishLine() ? FALLBACK : seq
   }
   if (c === 0x7c /* | */) {
     return fastLiteralBlockScalar(nodeIndent - 1)
@@ -1312,17 +1278,7 @@ function fastBlockNode(nodeIndent) {
     if (pos < len && src.charCodeAt(pos) === 0x3a && isWsBreakEof(pos + 1)) {
       return fastBlockMap(nodeIndent, internKey(s), false)
     }
-    while (
-      pos < len &&
-      (src.charCodeAt(pos) === 0x20 || src.charCodeAt(pos) === 0x09)
-    )
-      pos++
-    if (pos < len && src.charCodeAt(pos) === 0x23) {
-      if (!skipCommentChecked()) return FALLBACK
-    }
-    if (!isBreakEof(pos)) return FALLBACK
-    consumeBreak()
-    return s
+    return finishLine() ? s : FALLBACK
   }
 
   // Single-pass scan for plain text: either block map key (`key: ...`) or plain scalar!
@@ -1342,15 +1298,7 @@ function fastBlockNode(nodeIndent) {
         false,
         start
       )
-      const key = internKey(
-        typeof resolved === 'string'
-          ? resolved
-          : resolved === null
-            ? ''
-            : typeof resolved === 'number' && Object.is(resolved, -0)
-              ? '0'
-              : String(resolved)
-      )
+      const key = internKey(keyToString(resolved))
       return fastBlockMap(nodeIndent, key, false)
     }
     if (ch <= 0x20) {
@@ -1374,53 +1322,7 @@ function fastBlockNode(nodeIndent) {
   }
 
   // Not a mapping key -> finish plain scalar directly without rescanning!
-  let afterVal = p
-  if (afterVal < len && src.charCodeAt(afterVal) === 0x23) {
-    pos = afterVal
-    if (!skipCommentChecked()) return FALLBACK
-    afterVal = pos
-  }
-  let nextPos = afterVal
-  let crossedBreak = false
-  if (nextPos < len) {
-    const nc = src.charCodeAt(nextPos)
-    if (nc === 0x0a) {
-      nextPos++
-      crossedBreak = true
-    } else if (nc === 0x0d) {
-      nextPos++
-      if (nextPos < len && src.charCodeAt(nextPos) === 0x0a) nextPos++
-      crossedBreak = true
-    }
-  }
-  if (crossedBreak && nextPos < len) {
-    let sp = nextPos
-    let spaces = 0
-    while (sp < len && src.charCodeAt(sp) === 0x20) {
-      sp++
-      spaces++
-    }
-    if (sp < len) {
-      const fch = src.charCodeAt(sp)
-      if (
-        fch === 0x0a ||
-        fch === 0x0d ||
-        fch === 0x09 ||
-        (spaces > nodeIndent - 1 && fch !== 0x23)
-      ) {
-        return FALLBACK
-      }
-    }
-  }
-
-  const val = resolvePlainScalar(src, start, lastNonWs, 'core', false, start)
-  if (crossedBreak) {
-    pos = nextPos
-    lineStart = nextPos
-  } else {
-    pos = afterVal
-  }
-  return val
+  return finishPlainScalar(start, lastNonWs, p, nodeIndent - 1)
 }
 
 /**
@@ -1478,31 +1380,13 @@ export function fastParseStream(
       const marker = docMarkerAt(pos)
       if (marker === 2 /* ... */) {
         pos += 3
-        while (
-          pos < len &&
-          (src.charCodeAt(pos) === 0x20 || src.charCodeAt(pos) === 0x09)
-        )
-          pos++
-        if (pos < len && src.charCodeAt(pos) === 0x23) {
-          if (!skipCommentChecked()) return FALLBACK
-        }
-        if (!isBreakEof(pos)) return FALLBACK
-        consumeBreak()
+        if (!finishLine()) return FALLBACK
         continue
       }
 
       if (marker === 1 /* --- */) {
         pos += 3
-        while (
-          pos < len &&
-          (src.charCodeAt(pos) === 0x20 || src.charCodeAt(pos) === 0x09)
-        )
-          pos++
-        if (pos < len && src.charCodeAt(pos) === 0x23) {
-          if (!skipCommentChecked()) return FALLBACK
-        }
-        if (!isBreakEof(pos)) return FALLBACK // same-line content after --- -> full parser
-        consumeBreak()
+        if (!finishLine()) return FALLBACK // same-line content after --- -> full parser
         if (!skipBlankLines()) return FALLBACK
       }
 
@@ -1523,16 +1407,7 @@ export function fastParseStream(
         const endM = docMarkerAt(pos)
         if (endM === 2 /* ... */) {
           pos += 3
-          while (
-            pos < len &&
-            (src.charCodeAt(pos) === 0x20 || src.charCodeAt(pos) === 0x09)
-          )
-            pos++
-          if (pos < len && src.charCodeAt(pos) === 0x23) {
-            if (!skipCommentChecked()) return FALLBACK
-          }
-          if (!isBreakEof(pos)) return FALLBACK
-          consumeBreak()
+          if (!finishLine()) return FALLBACK
         } else if (endM !== 1) {
           return FALLBACK
         }
