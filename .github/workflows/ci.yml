@@ -23,6 +23,7 @@ jobs:
           # Turbo needs the merge base to select affected packages.
           fetch-depth: 0
           filter: blob:none
+      - run: node --test .github/scripts/release-queue.test.mjs
       - uses: pnpm/setup@v3
         with:
           cache: true
