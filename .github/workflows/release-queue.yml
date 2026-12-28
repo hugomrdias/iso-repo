@@ -66,6 +66,7 @@ jobs:
             const { data } = await github.rest.actions.createWorkflowDispatch({
               ...context.repo,
               workflow_id: 'release-queue.yml',
+              return_run_details: true,
               ref: 'main',
               inputs: { label_pr: String(context.payload.pull_request.number) }
             })
