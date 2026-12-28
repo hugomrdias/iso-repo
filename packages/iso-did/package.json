@@ -79,14 +79,14 @@
   "dependencies": {
     "iso-base": "workspace:^",
     "iso-web": "workspace:^",
-    "multiformats": "catalog:"
+    "multiformats": "catalog:",
+    "type-fest": "catalog:"
   },
   "devDependencies": {
     "@noble/hashes": "catalog:",
     "@types/node": "catalog:",
     "msw": "catalog:",
     "playwright-test": "catalog:",
-    "type-fest": "catalog:",
     "typescript": "catalog:"
   },
   "publishConfig": {

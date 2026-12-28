@@ -12,9 +12,9 @@ export interface ParsedDID {
   method: string
   id: string
   params?: Record<string, string>
-  path?: string
-  query?: string
-  fragment?: string
+  path?: string | undefined
+  query?: string | undefined
+  fragment?: string | undefined
 }
 
 export type KeyCapabilitySection =
@@ -67,7 +67,7 @@ export type DIDResolver = (
 export type ResolverRegistry = Record<string, DIDResolver>
 
 export interface ResolverOptions {
-  cache?: boolean
+  cache?: boolean | undefined
 }
 
 /**
