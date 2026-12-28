@@ -197,4 +197,21 @@ describe('iso-cbor/dag (IPLD DAG-CBOR 0x71)', () => {
     assertCborError(() => dagCbor.decode(fromHex('f0')), 'invalid-simple')
     assertCborError(() => dagCbor.decode(fromHex('f820')), 'invalid-simple')
   })
+
+  it('supports rejectIntegralFloats on DAG-CBOR decode', () => {
+    // float64 1.0 allowed by default, rejected when rejectIntegralFloats: true
+    const f64One = fromHex('fb3ff0000000000000')
+    const f64NegZero = fromHex('fb8000000000000000')
+    const f64Half = fromHex('fb3ff8000000000000')
+    assert.equal(dagCbor.decode(f64One), 1)
+    assertCborError(
+      () => dagCbor.decode(f64One, { rejectIntegralFloats: true }),
+      'non-canonical'
+    )
+    assertCborError(
+      () => dagCbor.decode(f64NegZero, { rejectIntegralFloats: true }),
+      'non-canonical'
+    )
+    assert.equal(dagCbor.decode(f64Half, { rejectIntegralFloats: true }), 1.5)
+  })
 })

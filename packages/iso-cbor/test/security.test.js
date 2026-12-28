@@ -453,4 +453,20 @@ describe('CBOR strictness, determinism, and security', () => {
       'duplicate-key'
     )
   })
+
+  it('rejects integral floats when rejectIntegralFloats: true while allowing fractional floats', () => {
+    const opts = { rejectIntegralFloats: true }
+    // float16 1.0, float16 -0.0, float32 100000.0, float64 1.0 -> rejected
+    assertCborError(() => decode(fromHex('f93c00'), opts), 'non-canonical')
+    assertCborError(() => decode(fromHex('f98000'), opts), 'non-canonical')
+    assertCborError(() => decode(fromHex('fa47c35000'), opts), 'non-canonical')
+    assertCborError(
+      () => decode(fromHex('fb3ff0000000000000'), opts),
+      'non-canonical'
+    )
+    // Fractional floats and non-safe-integer float64 (2^53) still allowed
+    assert.equal(decode(fromHex('f93e00'), opts), 1.5)
+    assert.equal(decode(fromHex('fb3ff199999999999a'), opts), 1.1)
+    assert.equal(decode(fromHex('fb4340000000000000'), opts), 2 ** 53)
+  })
 })

@@ -189,6 +189,14 @@ export interface DecodeOptions {
    */
   rejectFloats?: boolean
   /**
+   * Reject CBOR floats (float16/32/64) whose decoded value is a JS safe integer
+   * (`Number.isSafeInteger(value)`, including `0.0` and `-0.0`) — i.e. floats
+   * that would re-encode as CBOR integers in JavaScript.
+   *
+   * @default false
+   */
+  rejectIntegralFloats?: boolean
+  /**
    * Reject duplicate keys in CBOR maps. Error messages never include the
    * untrusted key contents.
    *
@@ -377,4 +385,12 @@ export interface DagCborDecodeOptions<TCid = CidLike> {
    * @default true
    */
   allowBigInt?: boolean
+  /**
+   * Reject float64 values that are JS safe integers (`Number.isSafeInteger`,
+   * including `0.0` and `-0.0`) so decoded values cannot alias integer encodings
+   * on re-encode.
+   *
+   * @default false
+   */
+  rejectIntegralFloats?: boolean
 }

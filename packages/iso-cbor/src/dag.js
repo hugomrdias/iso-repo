@@ -146,6 +146,7 @@ function makeDagDecodeOptions(options) {
     strictFloats: false,
     requireFloat64: strict,
     rejectFloats: false,
+    rejectIntegralFloats: options?.rejectIntegralFloats ?? false,
     rejectDuplicateKeys: true,
     checkCanonicalOrder: strict ? 'bytewise' : false,
     rejectInvalidUtf8: true,

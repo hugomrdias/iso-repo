@@ -40,6 +40,7 @@ const FRAME_TAG = 4
  * @property {boolean} strictFloats
  * @property {boolean} requireFloat64
  * @property {boolean} rejectFloats
+ * @property {boolean} rejectIntegralFloats
  * @property {boolean} rejectDuplicateKeys
  * @property {SortKeysMode} checkCanonicalOrder
  * @property {boolean} rejectInvalidUtf8
@@ -63,6 +64,7 @@ const DEFAULT_CONFIG = {
   strictFloats: false,
   requireFloat64: false,
   rejectFloats: false,
+  rejectIntegralFloats: false,
   rejectDuplicateKeys: true,
   checkCanonicalOrder: false,
   rejectInvalidUtf8: true,
@@ -97,6 +99,7 @@ function resolveConfig(options) {
     strictFloats: options.strictFloats ?? false,
     requireFloat64: options.requireFloat64 ?? false,
     rejectFloats: options.rejectFloats ?? false,
+    rejectIntegralFloats: options.rejectIntegralFloats ?? false,
     rejectDuplicateKeys: options.rejectDuplicateKeys ?? true,
     checkCanonicalOrder: options.checkCanonicalOrder ?? false,
     rejectInvalidUtf8: options.rejectInvalidUtf8 ?? true,
@@ -589,6 +592,11 @@ function readMajor7Slow(buf, len, info, cfg) {
         'unsupported-type',
         'Infinity is not permitted by this CBOR profile'
       )
+    } else if (cfg.rejectIntegralFloats && Number.isSafeInteger(num)) {
+      throw new CborError(
+        'non-canonical',
+        'Integral float16 is not permitted; expected an integer encoding'
+      )
     }
     return num
   }
@@ -644,6 +652,11 @@ function readMajor7Slow(buf, len, info, cfg) {
         'non-canonical',
         'Non-minimal float32 (fits losslessly in float16)'
       )
+    } else if (cfg.rejectIntegralFloats && Number.isSafeInteger(num)) {
+      throw new CborError(
+        'non-canonical',
+        'Integral float32 is not permitted; expected an integer encoding'
+      )
     }
     return num
   }
@@ -695,6 +708,11 @@ function readMajor7Slow(buf, len, info, cfg) {
       throw new CborError(
         'non-canonical',
         'Non-minimal float64 (fits losslessly in narrower float)'
+      )
+    } else if (cfg.rejectIntegralFloats && Number.isSafeInteger(num)) {
+      throw new CborError(
+        'non-canonical',
+        'Integral float64 is not permitted; expected an integer encoding'
       )
     }
     return num
