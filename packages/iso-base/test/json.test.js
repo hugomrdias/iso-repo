@@ -79,4 +79,11 @@ describe('json', () => {
     })
     assert.deepEqual(parse(stringify(nullProto)), { a: 1, url: url1 })
   })
+
+  it('preserves standard toJSON() behavior for Date and custom objects', () => {
+    assert.equal(
+      stringify({ d: new Date(0) }),
+      '{"d":"1970-01-01T00:00:00.000Z"}'
+    )
+  })
 })

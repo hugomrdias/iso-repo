@@ -4,7 +4,7 @@
 
 ## Features
 
-- **RFC4648 Encoding**: Base2, Base8, Base16, Base32, Base32hex, Base64, Base64url encoding/decoding
+- **RFC4648 Encoding**: Base2, Base8, Base16, Base32, Base32lower, Base32hex, Base64, Base64url encoding/decoding
 - **Base-X Encoding**: Base10, Base36, Base58BTC encoding/decoding with leading zero compression
 - **LEB128**: Unsigned LEB128 encoding/decoding with BigInt support
 - **Varint**: Unsigned variable-length integer encoding/decoding (multiformats compatible)
@@ -53,7 +53,7 @@ const decoded = base64.decode('AQID')
 const strEncoded = base64.encode('hello')
 // 'aGVsbG8='
 
-// Available codecs: base2, base8, hex, base16, base32, base32hex, base64, base64pad, base64url
+// Available codecs: base2, base8, hex, base16, base32, base32lower, base32hex, base64, base64pad, base64url, base64urlpad
 const hexEncoded = hex.encode(new Uint8Array([255, 255]))
 // 'ffff'
 ```
