@@ -1,0 +1,84 @@
+{
+  "name": "iso-protobuf",
+  "type": "module",
+  "version": "0.1.0",
+  "description": "Fast, strict, zero-dependency, zero-codegen isomorphic Protocol Buffers wire codec, declarative typed schema runtime, and length-delimited streaming scanner",
+  "author": "Hugo Dias <hugomrdias@gmail.com> (hugodias.me)",
+  "license": "MIT",
+  "homepage": "https://github.com/hugomrdias/iso-repo/tree/main/packages/iso-protobuf",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hugomrdias/iso-repo.git",
+    "directory": "packages/iso-protobuf"
+  },
+  "bugs": {
+    "url": "https://github.com/hugomrdias/iso-repo/issues"
+  },
+  "keywords": [
+    "protobuf",
+    "protocol-buffers",
+    "proto3",
+    "proto2",
+    "wire",
+    "varint",
+    "codec",
+    "streaming",
+    "isomorphic",
+    "zero-dependency",
+    "csp-safe",
+    "workers"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./src/index.js"
+    },
+    "./wire": {
+      "types": "./dist/src/wire.d.ts",
+      "default": "./src/wire.js"
+    },
+    "./scanner": {
+      "types": "./dist/src/scanner.d.ts",
+      "default": "./src/scanner.js"
+    },
+    "./types": {
+      "types": "./dist/src/types.d.ts"
+    }
+  },
+  "main": "src/index.js",
+  "types": "dist/src/index.d.ts",
+  "sideEffects": false,
+  "typesVersions": {
+    "*": {
+      "wire": [
+        "dist/src/wire"
+      ],
+      "scanner": [
+        "dist/src/scanner"
+      ],
+      "types": [
+        "dist/src/types"
+      ]
+    }
+  },
+  "files": [
+    "src",
+    "dist/src/**/*.d.ts",
+    "dist/src/**/*.d.ts.map"
+  ],
+  "scripts": {
+    "lint": "tsc --build && biome check --no-errors-on-unmatched --files-ignore-unknown=true .",
+    "test": "tsc --build && pnpm run test:node && pnpm run test:browser",
+    "test:node": "playwright-test 'test/**/!(*.browser).test.js' --mode node --test-timeout 60000",
+    "test:browser": "playwright-test 'test/**/!(*.node).test.js' --test-timeout 60000"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "playwright-test": "catalog:",
+    "typescript": "catalog:"
+  },
+  "publishConfig": {
+    "provenance": true
+  }
+}

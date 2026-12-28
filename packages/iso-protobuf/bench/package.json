@@ -1,0 +1,15 @@
+{
+  "name": "iso-protobuf-bench",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "bench": "node --expose-gc bench.js"
+  },
+  "dependencies": {
+    "@bufbuild/protobuf": "^2.11.0",
+    "esbuild": "^0.25.0",
+    "pbf": "^4.0.1",
+    "protobufjs": "^7.5.4",
+    "tinybench": "^6.2.5"
+  }
+}

@@ -20,7 +20,8 @@
       "packages/iso-ledger",
       "packages/iso-conf",
       "packages/iso-effect",
-      "packages/iso-xml-codec"
+      "packages/iso-xml-codec",
+      "packages/iso-protobuf"
     ],
     "excludeExternals": true,
     "sourceLinkExternal": true,
