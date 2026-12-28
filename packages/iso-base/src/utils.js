@@ -141,7 +141,8 @@ export function isBufferSource(value) {
 export function isUint8Array(value) {
   return (
     value instanceof Uint8Array ||
-    (ArrayBuffer.isView(value) && value.constructor.name === 'Uint8Array')
+    (ArrayBuffer.isView(value) &&
+      objectToString.call(value) === '[object Uint8Array]')
   )
 }
 

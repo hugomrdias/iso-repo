@@ -169,4 +169,41 @@ describe('others', () => {
     // Non-zero trailing pad bit for 2 chars (10 bits -> 1 byte + 2 pad bits)
     assert.throws(() => BASES.base32lower.decode('mz'), SyntaxError)
   })
+
+  it('base64urlstrict roundtrips and rejects padding, whitespace, and non-canonical bits', () => {
+    const codecs = [
+      BASES.base64urlstrict,
+      rfc4648('base64url', false, undefined, false),
+    ]
+
+    for (const codec of codecs) {
+      for (const [plain, expected] of [
+        ['', ''],
+        ['f', 'Zg'],
+        ['fo', 'Zm8'],
+        ['foo', 'Zm9v'],
+        ['foob', 'Zm9vYg'],
+        ['fooba', 'Zm9vYmE'],
+        ['foobar', 'Zm9vYmFy'],
+        ['÷ïÿ🥰÷ïÿ😎🥶🤯', 'w7fDr8O_8J-lsMO3w6_Dv_CfmI7wn6W28J-krw'],
+      ]) {
+        assert.strictEqual(codec.encode(plain), expected)
+        assert.deepStrictEqual(codec.decode(expected), utf8.decode(plain))
+      }
+
+      // Rejects '=' padding
+      assert.throws(() => codec.decode('Zg=='), SyntaxError)
+      assert.throws(() => codec.decode('Zm8='), SyntaxError)
+      // Rejects invalid length (4k + 1)
+      assert.throws(() => codec.decode('A'), SyntaxError)
+      assert.throws(() => codec.decode('Zm9vA'), SyntaxError)
+      // Rejects non-zero trailing pad bits (2-char and 3-char remainders)
+      assert.throws(() => codec.decode('Zh'), SyntaxError)
+      assert.throws(() => codec.decode('Zm9'), SyntaxError)
+      // Rejects standard base64 alphabet and whitespace
+      assert.throws(() => codec.decode('w7fDr8O/'), SyntaxError)
+      assert.throws(() => codec.decode('Zm9v\n'), SyntaxError)
+      assert.throws(() => codec.decode(' Zm9v'), SyntaxError)
+    }
+  })
 })

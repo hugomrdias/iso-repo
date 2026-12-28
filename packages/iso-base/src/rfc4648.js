@@ -50,3 +50,13 @@ export const base64url = HAS_NATIVE_BASE64_SUPPORT
 export const base64urlpad = HAS_NATIVE_BASE64_SUPPORT
   ? nativeBase64('base64url', true)
   : rfc4648('base64url', true)
+
+/**
+ * Canonical unpadded Base 64 URL.
+ *
+ * Strictly rejects `=` padding, whitespace, invalid lengths (`4k + 1`),
+ * and non-zero unused trailing pad bits on decode.
+ */
+export const base64urlstrict = HAS_NATIVE_BASE64_SUPPORT
+  ? nativeBase64('base64url', false, true)
+  : rfc4648('base64url', false, undefined, false)
