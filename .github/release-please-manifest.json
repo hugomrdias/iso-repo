@@ -11,7 +11,7 @@
   "packages/iso-ledger": "0.1.7",
   "packages/iso-conf": "1.0.0",
   "packages/iso-effect": "1.0.0",
-  "packages/iso-xml": "0.1.0",
+  "packages/iso-xml-codec": "0.1.0",
   "packages/configs": "2.0.0",
   "packages/docs": "0.2.1"
 }

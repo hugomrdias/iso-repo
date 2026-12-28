@@ -15,7 +15,7 @@
       "packages/iso-ledger",
       "packages/iso-conf",
       "packages/iso-effect",
-      "packages/iso-xml"
+      "packages/iso-xml-codec"
     ],
     "excludeExternals": true,
     "sourceLinkExternal": true,

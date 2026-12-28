@@ -15,7 +15,7 @@
 - [iso-ucan](https://github.com/hugomrdias/iso-repo/tree/main/packages/iso-ucan) - Isomorphic UCAN primitives for delegations, invocations, proof storage and typed RPC.
 - [iso-web](https://github.com/hugomrdias/iso-repo/tree/main/packages/iso-signatures) - Isomorphic web apis utilities for fetch, signals, crypto and doh.
 - [iso-websocket](https://github.com/hugomrdias/iso-repo/tree/main/packages/iso-websocket) - `iso-websocket` implements the [Websocket](https://developer.mozilla.org/en-US/docs/Web/API/WebSocket) interface and is compatible with the browser, node.js and any other engine that implements basic Web APIs.
-- [iso-xml](https://github.com/hugomrdias/iso-repo/tree/main/packages/iso-xml) - Fast, strict, zero-dependency isomorphic XML 1.0 codec, streaming pull/SAX scanner, direct-to-object parser, serializer, and XML/HTML5 entities utility.
+- [iso-xml-codec](https://github.com/hugomrdias/iso-repo/tree/main/packages/iso-xml-codec) - Fast, strict, zero-dependency isomorphic XML 1.0 codec, streaming pull/SAX scanner, direct-to-object parser, serializer, and XML/HTML5 entities utility.
 - [iso-ledger](https://github.com/hugomrdias/iso-repo/tree/main/packages/iso-ledger) - Isomorphic ledger utilities for ledger devices
 
 ## Contributing

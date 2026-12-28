@@ -830,7 +830,7 @@ importers:
         specifier: ^8.23.0
         version: 8.23.1
 
-  packages/iso-xml:
+  packages/iso-xml-codec:
     devDependencies:
       '@types/node':
         specifier: 'catalog:'

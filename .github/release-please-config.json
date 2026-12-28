@@ -14,7 +14,7 @@
     "packages/iso-ledger": {},
     "packages/iso-conf": {},
     "packages/iso-effect": {},
-    "packages/iso-xml": {},
+    "packages/iso-xml-codec": {},
     "packages/configs": {},
     "packages/docs": {}
   }
