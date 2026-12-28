@@ -1,5 +1,16 @@
 # Changelog
 
+## [5.0.0](https://github.com/hugomrdias/iso-repo/compare/iso-did-v4.0.0...iso-did-v5.0.0) (2026-12-28)
+
+
+### ⚠ BREAKING CHANGES
+
+* **iso-did:** Removed the iso-did/plc, iso-did/atp, and iso-did/fission entrypoints.
+
+### Features
+
+* **iso-did:** remove did:plc, did:atp, and did:fission support ([#718](https://github.com/hugomrdias/iso-repo/issues/718)) ([d4e2f07](https://github.com/hugomrdias/iso-repo/commit/d4e2f07db38627b78adeb113c3205add48824560))
+
 ## [4.0.0](https://github.com/hugomrdias/iso-repo/compare/iso-did-v3.0.0...iso-did-v4.0.0) (2026-11-03)
 
 
