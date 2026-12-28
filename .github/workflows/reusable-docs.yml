@@ -7,23 +7,23 @@ on:
 concurrency:
   group: pages
   cancel-in-progress: false
-permissions:
-  contents: read
-  pages: write
-  id-token: write
+
+permissions: {}
 
 jobs:
   deploy-docs:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/setup@v3
-        with:
-          cache: true
-          save-cache: false
       - run: pnpm run build
       - run: pnpm run lint
       - run: pnpm run docs
