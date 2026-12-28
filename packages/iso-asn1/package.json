@@ -1,7 +1,7 @@
 {
   "name": "iso-asn1",
   "type": "module",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Fast, strict, zero-dependency isomorphic ASN.1 DER/BER TLV codec, PEM framing codec, and SPKI / PKCS#8 / ECDSA / X.509 certificate & CSR primitives",
   "author": "Hugo Dias <hugomrdias@gmail.com> (hugodias.me)",
   "license": "MIT",
