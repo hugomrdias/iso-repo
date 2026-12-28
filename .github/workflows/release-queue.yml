@@ -63,12 +63,18 @@ jobs:
       - uses: actions/github-script@v9
         with:
           script: |
-            await github.rest.actions.createWorkflowDispatch({
+            const { data } = await github.rest.actions.createWorkflowDispatch({
               ...context.repo,
               workflow_id: 'release-queue.yml',
+              return_run_details: true,
               ref: 'main',
               inputs: { label_pr: String(context.payload.pull_request.number) }
             })
+            const repo = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}`
+            const runs = `${repo}/actions/workflows/release-queue.yml?event=workflow_dispatch`
+            await core.summary
+              .addRaw(`Dispatched on main. [View release queue](${data?.html_url || runs}).`)
+              .write()
 
   advance:
     concurrency:
@@ -92,6 +98,6 @@ jobs:
           # Merging with the built-in token would suppress the Release push trigger.
           github-token: ${{ secrets.GH_TOKEN }}
           script: |
-            const { advance } = require('./.github/scripts/release-queue.mjs')
+            const { runQueue } = require('./.github/scripts/release-queue.mjs')
             const { stdout } = await exec.getExecOutput('git', ['rev-parse', 'HEAD'])
-            await advance(github, context.repo, stdout.trim(), core.info)
+            await runQueue(github, context.repo, stdout.trim(), core)

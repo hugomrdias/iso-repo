@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { advance, blockers } from './release-queue.mjs'
+import { advance, blockers, runQueue } from './release-queue.mjs'
 
 const repo = { owner: 'owner', repo: 'project' }
 const ready = { name: 'release:ready' }
@@ -33,7 +33,12 @@ function setup() {
     name: 'Publish ["packages/iso-ip-codec"]',
     conclusion: 'success',
   }
-  const run = { status: 'completed', conclusion: 'success', id: 5 }
+  const run = {
+    status: 'completed',
+    conclusion: 'success',
+    id: 5,
+    html_url: 'https://github.com/owner/project/actions/runs/5',
+  }
   const byId = (n) => prs.find((p) => p.number === n)
   const data = (value) => ({ data: value })
   const github = {
@@ -63,7 +68,7 @@ function setup() {
         },
         merge: ({ pull_number, sha, merge_method }) => {
           changes.push([merge_method, pull_number, sha])
-          return data({ merged: true })
+          return data({ merged: true, sha: 'merge-sha' })
         },
       },
       repos: {
@@ -99,7 +104,22 @@ function setup() {
       },
     },
   }
+  const summaries = []
+  let markdown = ''
+  const summary = {
+    addRaw(text) {
+      markdown += text
+      return this
+    },
+    write() {
+      summaries.push(markdown)
+      markdown = ''
+    },
+  }
   return {
+    summaries,
+    runQueue: () =>
+      runQueue(github, repo, main, { summary, info: () => undefined }),
     ip,
     dns,
     prs,
@@ -107,7 +127,7 @@ function setup() {
     publication,
     run,
     api: github.rest,
-    tick: (npm) => advance(github, repo, main, () => undefined, npm),
+    tick: (npm) => advance(github, repo, main, () => undefined, { npm }),
     merged: () =>
       Object.assign(ip, {
         state: 'closed',
@@ -176,6 +196,62 @@ test('does not auto-select an unlabeled dependency or skip ahead', async () => {
   q.ip.labels = []
   await q.tick()
   assert.deepEqual(q.changes, [])
+})
+
+test('summary links missing dependencies and distinguishes queued ones', async () => {
+  const q = setup()
+  q.ip.labels = []
+  await q.runQueue()
+  assert.ok(
+    q.summaries[0].includes(
+      '[iso-dns #1](https://github.com/owner/project/pull/1)'
+    )
+  )
+  assert.ok(
+    q.summaries[0].includes(
+      '[iso-ip-codec #2](https://github.com/owner/project/pull/2)'
+    )
+  )
+  assert.match(q.summaries[0], /add `release:ready`/)
+  assert.deepEqual(q.changes, [])
+
+  q.ip.labels = [ready, { name: 'autorelease: pending' }]
+  await q.runQueue()
+  assert.match(q.summaries[1], /Already queued/)
+  assert.doesNotMatch(q.summaries[1], /add `release:ready`/)
+  assert.match(q.summaries[1], /Merged .*iso-ip-codec/)
+})
+
+test('summary links failed CI and preserves errors without rendering raw API messages', async () => {
+  const q = setup()
+  q.api.actions.listWorkflowRuns = () => ({
+    data: { workflow_runs: [{ ...q.run, conclusion: 'failure' }] },
+  })
+  await q.runQueue()
+  assert.ok(
+    q.summaries[0].includes(`[CI](${q.run.html_url}) ended with \`failure\``)
+  )
+  q.api.actions.listWorkflowRuns = () => {
+    throw new Error('untrusted API response')
+  }
+  await assert.rejects(q.runQueue(), /untrusted API response/)
+  assert.match(q.summaries[1], /Check the job log/)
+  assert.doesNotMatch(q.summaries[1], /untrusted/)
+})
+
+test('summary shows publication waits, failures and cleanup', async () => {
+  const q = setup()
+  q.merged()
+  q.run.status = 'in_progress'
+  await q.runQueue()
+  assert.ok(q.summaries[0].includes(`waiting for [Release](${q.run.html_url})`))
+  q.run.status = 'completed'
+  q.run.conclusion = 'failure'
+  await assert.rejects(q.runQueue(), /paused/)
+  assert.match(q.summaries[1], /Queue paused.*iso-ip-codec/)
+  q.run.conclusion = 'success'
+  await q.runQueue()
+  assert.match(q.summaries[2], /published.*Removed `release:ready`/)
 })
 
 test('only confirmed publication of the merged dependency unlocks the next PR', async () => {

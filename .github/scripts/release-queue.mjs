@@ -3,6 +3,9 @@ import { isDeepStrictEqual } from 'node:util'
 
 import { confirmNpm } from './npm-availability.mjs'
 
+// Only queue-authored errors are safe to render as Markdown.
+class QueueError extends Error {}
+
 const ready = 'release:ready'
 const prefix = 'release-please--branches--main--components--'
 const read = (file) => JSON.parse(readFileSync(file, 'utf8'))
@@ -82,8 +85,8 @@ async function verifyPublication(api, run, pr, name, log, npm) {
   const step = job?.steps?.find((item) => item.name.startsWith('Publish ['))
   const paths = step ? JSON.parse(step.name.slice('Publish '.length)) : []
   const dir = workspace.get(name).dir
-  const paused = new Error(
-    `Queue paused. Verify npm publication for ${name} in ${run.html_url}`
+  const paused = new QueueError(
+    `Queue paused. Verify npm publication for ${name} in [Release](${run.html_url}).`
   )
   if (!paths.includes(dir)) throw paused
   if (
@@ -114,7 +117,7 @@ async function verifyPublication(api, run, pr, name, log, npm) {
   const pkg = await api.readJson(`${dir}/package.json`, pr.merge_commit_sha)
   if (pkg.name !== name || !/^\d+\.\d+\.\d+$/.test(pkg.version)) throw paused
   if (!(await confirmNpm(name, pkg.version, log, npm))) throw paused
-  log(`Recovered ${name}@${pkg.version} from npm after ${run.html_url}`)
+  return pkg.version
 }
 
 async function verifyLabel(api, name, candidate) {
@@ -126,12 +129,12 @@ async function verifyLabel(api, name, candidate) {
   const actor = events.findLast(
     (e) => e.event === 'labeled' && e.label.name === ready
   )?.actor?.login
-  if (!actor) throw new Error(`Cannot verify who queued ${name}`)
+  if (!actor) throw new QueueError(`Cannot verify who queued ${name}`)
   const { permission } = await get(repos.getCollaboratorPermissionLevel, {
     username: actor,
   })
   if (!['admin', 'write', 'maintain'].includes(permission))
-    throw new Error(`Unauthorized label on ${name}`)
+    throw new QueueError(`Unauthorized label on ${name}`)
 }
 
 async function verifyRelease(api, name, candidate) {
@@ -151,7 +154,7 @@ async function verifyRelease(api, name, candidate) {
         !allowed.has(f.filename) || !['modified', 'added'].includes(f.status)
     )
   ) {
-    throw new Error(`Unexpected release files for ${name}`)
+    throw new QueueError(`Unexpected release files for ${name}`)
   }
 
   // A branch name and file allowlist alone cannot rule out new lifecycle scripts.
@@ -168,11 +171,43 @@ async function verifyRelease(api, name, candidate) {
       [dir]: version,
     })
   ) {
-    throw new Error(`Unexpected release metadata for ${name}`)
+    throw new QueueError(`Unexpected release metadata for ${name}`)
   }
 }
 
-export async function advance(github, repo, main, log, npm) {
+export async function runQueue(github, repo, main, core) {
+  const summary = core.summary.addRaw('## Release queue\n\n')
+  let reported = false
+  function report(message) {
+    reported = true
+    core.info(message)
+    summary.addRaw(`- ${message}\n`)
+  }
+  try {
+    await advance(github, repo, main, core.info, { report })
+    if (!reported) report('No eligible release PRs found.')
+  } catch (error) {
+    report(
+      error instanceof QueueError
+        ? error.message
+        : 'Queue stopped. Check the job log for details.'
+    )
+    throw error
+  } finally {
+    await summary.write()
+  }
+}
+
+export async function advance(
+  github,
+  repo,
+  main,
+  log,
+  { report = log, npm } = {}
+) {
+  const link = (name, pr) =>
+    `[${name} #${pr.number}](https://github.com/${repo.owner}/${repo.repo}/pull/${pr.number})`
+
   const api = apiClient(github, repo)
   const { issues, pulls, list, get, pull, latest } = api
   // A merged PR keeps its label as a durable lock, including across failures,
@@ -181,20 +216,30 @@ export async function advance(github, repo, main, log, npm) {
     state: 'all',
     labels: ready,
   })
-  if (!selected.length) return
+  if (!selected.length) return report('No PRs queued with `release:ready`.')
   for (const issue of selected) {
     if (!issue.pull_request || issue.state !== 'closed') continue
     const pr = await pull(issue.number)
     const name = component(pr, repo)
     if (!name || !pr.merged) continue
     const run = await latest('release.yml', 'push', pr.merge_commit_sha)
-    if (run?.status !== 'completed') return log(`Waiting for Release: ${name}`)
-    await verifyPublication(api, run, pr, name, log, npm)
+    if (run?.status !== 'completed') {
+      const release = run ? `[Release](${run.html_url})` : 'Release'
+      return report(
+        `${link(name, pr)} is waiting for ${release} to finish before the queue continues.`
+      )
+    }
+    const recovered = await verifyPublication(api, run, pr, name, log, npm)
+    if (recovered)
+      report(
+        `Recovered ${name}@${recovered} from npm after [Release](${run.html_url}) failed.`
+      )
     await issues.removeLabel({
       ...repo,
       issue_number: issue.number,
       name: ready,
     })
+    report(`${link(name, pr)} published. Removed \`release:ready\`.`)
   }
 
   const pending = new Map()
@@ -204,14 +249,23 @@ export async function advance(github, repo, main, log, npm) {
   }
 
   for (const [name, candidate] of pending) {
-    if (
-      !labeled(candidate, ready) ||
-      !labeled(candidate, 'autorelease: pending')
-    )
+    if (!labeled(candidate, ready)) continue
+    const target = link(name, candidate)
+    if (!labeled(candidate, 'autorelease: pending')) {
+      report(
+        `${target} is missing the Release Please label \`autorelease: pending\`.`
+      )
       continue
+    }
     const waiting = blockers(name, pending)
     if (waiting.length) {
-      log(`${name} waiting for release PRs: ${waiting.join(', ')}`)
+      for (const dep of waiting) {
+        const dependency = pending.get(dep)
+        const action = labeled(dependency, ready)
+          ? 'Already queued.'
+          : 'Review the dependency and add `release:ready` to its PR to proceed.'
+        report(`${target} is waiting for ${link(dep, dependency)}. ${action}`)
+      }
       continue
     }
 
@@ -224,7 +278,12 @@ export async function advance(github, repo, main, log, npm) {
         (p) => p.number === candidate.number && p.base.sha === main
       )
     ) {
-      log(`Waiting for CI against current main: ${name}`)
+      const check = ci ? `[CI](${ci.html_url})` : 'CI'
+      const reason =
+        ci?.conclusion && ci.conclusion !== 'success'
+          ? `${check} ended with \`${ci.conclusion}\`. Check the run before retrying.`
+          : `Waiting for ${check} against the latest main.`
+      report(`${target} — ${reason}`)
       continue
     }
     // CI can pass on GitHub's synthetic merge even when the branch is stale.
@@ -234,7 +293,9 @@ export async function advance(github, repo, main, log, npm) {
       per_page: 1,
     })
     if (comparison.merge_base_commit.sha !== main) {
-      log(`Waiting for Release Please to update ${name} with main at ${main}`)
+      report(
+        `${target} is waiting for Release Please to update the branch with main at \`${main.slice(0, 7)}\`.`
+      )
       continue
     }
 
@@ -250,8 +311,8 @@ export async function advance(github, repo, main, log, npm) {
       !labeled(pr, ready) ||
       !labeled(pr, 'autorelease: pending')
     ) {
-      log(
-        `PR is no longer ready: ${name} (mergeable_state=${pr.mergeable_state})`
+      report(
+        `${target} is no longer ready (mergeable_state=\`${pr.mergeable_state}\`). Check the branch, labels and PR status.`
       )
       continue
     }
@@ -261,7 +322,7 @@ export async function advance(github, repo, main, log, npm) {
       merge_method: 'squash',
     })
     if (!result.merged) throw new Error(result.message)
-    log(`Merged ${name} at ${result.sha}`)
+    report(`Merged ${target} at \`${result.sha}\`. Waiting for publication.`)
     return
   }
 }

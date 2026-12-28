@@ -134,6 +134,10 @@ creates the `release:ready` label when it is installed on main.
    availability. The queue clears the merged PR's label after the Release run
    and its corresponding publication step succeed, then considers the next PR.
 
+Open the **Release queue** run summary to see what happened. If a dependency
+is missing `release:ready`, the summary links to its PR. Review that PR before
+adding the label. Dependencies marked **Already queued** need no extra label.
+
 ### Recovering a release
 
 If only the single-package publish step fails or times out, the queue reads
