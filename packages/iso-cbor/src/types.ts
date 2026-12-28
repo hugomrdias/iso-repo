@@ -190,8 +190,11 @@ export interface DecodeOptions {
   rejectFloats?: boolean
   /**
    * Reject CBOR floats (float16/32/64) whose decoded value is a JS safe integer
-   * (`Number.isSafeInteger(value)`, including `0.0` and `-0.0`) — i.e. floats
-   * that would re-encode as CBOR integers in JavaScript.
+   * (`Number.isSafeInteger(value)`, including `0.0` and `-0.0`).
+   *
+   * Note that `-0.0` is rejected too, so pair this with
+   * `preserveNegativeZero: false` (or `iso-cbor/dag`, which already normalizes
+   * `-0` to integer `0`) if round-tripping `-0` through `encode`.
    *
    * @default false
    */
