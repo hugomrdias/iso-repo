@@ -661,6 +661,18 @@ importers:
         specifier: 'catalog:'
         version: 6.0.3
 
+  packages/iso-protobuf:
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 26.6.12
+      playwright-test:
+        specifier: 'catalog:'
+        version: 16.0.0
+      typescript:
+        specifier: 'catalog:'
+        version: 6.0.3
+
   packages/iso-signatures:
     dependencies:
       '@noble/ed25519':

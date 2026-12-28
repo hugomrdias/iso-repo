@@ -29,6 +29,7 @@ jobs:
           - iso-kv
           - iso-ledger
           - iso-passkeys
+          - iso-protobuf
           - iso-signatures
           - iso-ucan
           - iso-web

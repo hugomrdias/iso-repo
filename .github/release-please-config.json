@@ -17,6 +17,7 @@
     "packages/iso-conf": {},
     "packages/iso-effect": {},
     "packages/iso-xml-codec": {},
+    "packages/iso-protobuf": {},
     "packages/configs": {},
     "packages/docs": {}
   }
