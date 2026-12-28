@@ -8,7 +8,13 @@
   },
   "references": [
     {
+      "path": "../iso-asn1"
+    },
+    {
       "path": "../iso-base"
+    },
+    {
+      "path": "../iso-cbor"
     },
     {
       "path": "../iso-did"
