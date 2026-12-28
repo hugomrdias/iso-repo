@@ -37,10 +37,10 @@
     "test": "pnpm run lint"
   },
   "devDependencies": {
-    "@astrojs/starlight": "^0.43.1",
+    "@astrojs/starlight": "^0.43.4",
     "@biomejs/biome": "catalog:",
     "@types/node": "catalog:",
-    "astro": "^7.4.13",
+    "astro": "^7.5.3",
     "typescript": "catalog:"
   },
   "publishConfig": {
