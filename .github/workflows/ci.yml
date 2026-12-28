@@ -21,6 +21,7 @@ jobs:
           - "@hugomrdias/configs"
           - "@hugomrdias/docs"
           - iso-base
+          - iso-cbor
           - iso-conf
           - iso-did
           - iso-effect
