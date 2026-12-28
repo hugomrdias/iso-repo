@@ -91,6 +91,7 @@
     "@noble/ed25519": "catalog:",
     "@noble/hashes": "catalog:",
     "@noble/secp256k1": "^3.3.0",
+    "iso-asn1": "workspace:^",
     "iso-base": "workspace:^",
     "iso-did": "workspace:^"
   },
