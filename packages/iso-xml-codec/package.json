@@ -1,14 +1,15 @@
 {
-  "name": "iso-xml",
+  "name": "iso-xml-codec",
   "type": "module",
   "version": "0.1.0",
   "description": "Fast, strict, zero-dependency isomorphic XML 1.0 codec, streaming pull/SAX scanner, direct-to-object parser, serializer, and XML/HTML entities utility",
   "author": "Hugo Dias <hugomrdias@gmail.com> (hugodias.me)",
   "license": "MIT",
-  "homepage": "https://github.com/hugomrdias/iso-repo/tree/main/packages/iso-xml",
+  "homepage": "https://github.com/hugomrdias/iso-repo/tree/main/packages/iso-xml-codec",
   "repository": {
-    "url": "hugomrdias/iso-repo",
-    "directory": "packages/iso-xml"
+    "type": "git",
+    "url": "git+https://github.com/hugomrdias/iso-repo.git",
+    "directory": "packages/iso-xml-codec"
   },
   "bugs": {
     "url": "https://github.com/hugomrdias/iso-repo/issues"

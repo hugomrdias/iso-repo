@@ -2,14 +2,14 @@
 /** biome-ignore-all lint/suspicious/noConsole: benchmark */
 
 /**
- * `iso-xml` benchmark suite (`tinybench` + forced-GC heap delta).
+ * `iso-xml-codec` benchmark suite (`tinybench` + forced-GC heap delta).
  *
- * Compares `iso-xml` (`parseObject`, `parse`, `scanXml`, `streamElementsSync`,
+ * Compares `iso-xml-codec` (`parseObject`, `parse`, `scanXml`, `streamElementsSync`,
  * `stringify`, `stringifyObject`) against `@rgrove/parse-xml`, `fast-xml-parser`,
  * `saxes`, and `xml2js` (any missing competitor is skipped gracefully).
  *
  * Run with:
- *   node --expose-gc packages/iso-xml/bench/bench.js
+ *   node --expose-gc packages/iso-xml-codec/bench/bench.js
  */
 
 import { createRequire } from 'node:module'
@@ -280,7 +280,7 @@ function buildGpx(pointCount) {
       `      <trkpt lat="${(38.7223 + i * 0.0001).toFixed(6)}" lon="${(-9.1393 + i * 0.00012).toFixed(6)}"><ele>${(42.5 + (i % 120) * 0.3).toFixed(1)}</ele><time>2026-07-23T08:${String(Math.floor(i / 60) % 60).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}Z</time></trkpt>`
   ).join('\n')
   return `<?xml version="1.0" encoding="UTF-8"?>
-<gpx version="1.1" creator="iso-xml-bench" xmlns="http://www.topografix.com/GPX/1/1">
+<gpx version="1.1" creator="iso-xml-codec-bench" xmlns="http://www.topografix.com/GPX/1/1">
   <metadata>
     <name>Lisbon Coastal Loop</name>
     <time>2026-07-23T08:00:00Z</time>
@@ -411,13 +411,13 @@ async function runSuite(
 
   const bench = new Bench({ time, warmupTime: 120 })
 
-  bench.add('iso-xml parseObject', () => {
+  bench.add('iso-xml-codec parseObject', () => {
     parseObject(xml, isoOpts)
   })
-  bench.add('iso-xml parse (DOM)', () => {
+  bench.add('iso-xml-codec parse (DOM)', () => {
     parse(xml)
   })
-  bench.add('iso-xml scanXml (SAX)', () => {
+  bench.add('iso-xml-codec scanXml (SAX)', () => {
     let n = 0
     scanXml(xml, {
       onOpenTag() {
@@ -427,7 +427,7 @@ async function runSuite(
     return n
   })
   if (streamTag) {
-    bench.add(`iso-xml streamElementsSync (<${streamTag}>)`, () => {
+    bench.add(`iso-xml-codec streamElementsSync (<${streamTag}>)`, () => {
       let n = 0
       for (const _item of streamElementsSync(xml, {
         ...isoOpts,
@@ -571,13 +571,17 @@ parse(camtMedium)
 if (rgrove) rgrove.parseXml(camtMedium)
 if (fxpParser) fxpParser.parse(camtMedium)
 
-measureHeapAndTime('iso-xml parseObject (string)', largeMiB, () =>
+measureHeapAndTime('iso-xml-codec parseObject (string)', largeMiB, () =>
   parseObject(camtLarge, isoCamtOpts)
 )
-measureHeapAndTime('iso-xml parseObject (Uint8Array+maxB)', largeMiB, () =>
-  parseObject(largeBytes, { ...isoCamtOpts, maxBytes: 50 * 1024 * 1024 })
+measureHeapAndTime(
+  'iso-xml-codec parseObject (Uint8Array+maxB)',
+  largeMiB,
+  () => parseObject(largeBytes, { ...isoCamtOpts, maxBytes: 50 * 1024 * 1024 })
 )
-measureHeapAndTime('iso-xml parse (DOM)', largeMiB, () => parse(camtLarge))
+measureHeapAndTime('iso-xml-codec parse (DOM)', largeMiB, () =>
+  parse(camtLarge)
+)
 function* chunkBytes(bytes, size = 64 * 1024) {
   for (let i = 0; i < bytes.byteLength; i += size) {
     yield bytes.subarray(i, Math.min(i + size, bytes.byteLength))
@@ -585,7 +589,7 @@ function* chunkBytes(bytes, size = 64 * 1024) {
 }
 
 measureHeapAndTime(
-  'iso-xml streamElementsSync (64KiB chunks)',
+  'iso-xml-codec streamElementsSync (64KiB chunks)',
   largeMiB,
   () => {
     let count = 0
@@ -634,8 +638,8 @@ console.log(
   `\n=== Serialization (1,000 CAMT entries, ${(mediumMiB * 1024).toFixed(0)} KiB) ===`
 )
 const serBench = new Bench({ time: 500, warmupTime: 150 })
-serBench.add('iso-xml stringify (AST)', () => stringify(mediumAst))
-serBench.add('iso-xml stringifyObject', () => stringifyObject(mediumObj))
+serBench.add('iso-xml-codec stringify (AST)', () => stringify(mediumAst))
+serBench.add('iso-xml-codec stringifyObject', () => stringifyObject(mediumObj))
 if (fxp) {
   const builder = new fxp.XMLBuilder({
     ignoreAttributes: false,

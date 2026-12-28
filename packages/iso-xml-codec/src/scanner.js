@@ -1,6 +1,6 @@
 /**
  * Incremental streaming SAX scanner, synchronous pull iterator, and
- * O(depth + 1-element) streaming subtree-to-object extractor (`iso-xml/scanner`).
+ * O(depth + 1-element) streaming subtree-to-object extractor (`iso-xml-codec/scanner`).
  *
  * Accepts arbitrary `string` or `Uint8Array` chunks split at any byte or
  * character boundary while preserving exact global line/column/offset errors.

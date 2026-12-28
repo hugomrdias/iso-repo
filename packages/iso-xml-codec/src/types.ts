@@ -1,5 +1,5 @@
 /**
- * Type definitions for `iso-xml`.
+ * Type definitions for `iso-xml-codec`.
  *
  * @module
  */

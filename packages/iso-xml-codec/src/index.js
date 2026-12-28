@@ -1,5 +1,5 @@
 /**
- * `iso-xml`: Fast, strict, zero-dependency isomorphic XML 1.0 codec, streaming
+ * `iso-xml-codec`: Fast, strict, zero-dependency isomorphic XML 1.0 codec, streaming
  * scanner, direct-to-object parser, serializer, and XML/HTML entities utility.
  *
  * @module
