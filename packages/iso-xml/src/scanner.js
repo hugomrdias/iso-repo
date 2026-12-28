@@ -3,34 +3,30 @@
  * O(depth + 1-element) streaming subtree-to-object extractor (`iso-xml/scanner`).
  *
  * Accepts arbitrary `string` or `Uint8Array` chunks split at any byte or
- * character boundary (mid-UTF-8, mid-BOM, mid-tag, mid-entity, mid-CDATA,
- * mid-CRLF) while preserving exact line/column/offset error reporting.
+ * character boundary while preserving exact global line/column/offset errors.
  *
  * @module
  */
 
-import {
-  ASCII_FLAGS,
-  FLAG_WS,
-  isXmlWhitespace,
-  normalizeLineEndings,
-  trimXmlWhitespace,
-} from './chars.js'
+import { normalizeLineEndings, trimXmlWhitespace } from './chars.js'
 import {
   createRecord,
   isAllXmlWhitespace,
-  readAttributeValue,
+  isXmlDeclStart,
   readElementText,
   resolveInputConfig,
+  scanCloseTag,
   scanName,
+  scanPI,
+  scanTagAttributes,
   scanXmlDecl,
   setSafeProp,
-  skipWs,
+  skipDoctype,
   stripPrefix,
   validateAndPushNamespaceScope,
   validateXmlChars,
 } from './core.js'
-import { XmlError } from './errors.js'
+import { advanceLocationCursor, XmlError, xmlErrorAt } from './errors.js'
 import {
   attachChildValue,
   resolveObjectConfig,
@@ -43,7 +39,6 @@ import { utf8Length } from './utf8.js'
  *   ElementMatch,
  *   StreamedElement,
  *   StreamElementsOptions,
- *   XmlErrorCode,
  *   XmlEvent,
  *   XmlInputOptions,
  *   XmlScannerHandlers,
@@ -54,62 +49,112 @@ import { utf8Length } from './utf8.js'
 const MODE_DATA = 0
 const MODE_COMMENT = 1
 const MODE_CDATA = 2
-const MODE_DOCTYPE = 3
 
 /**
- * Advance line/column counters across `str[start..end)`.
- *
- * @param {string} str
- * @param {number} start
- * @param {number} end
- * @param {{ offset: number, line: number, column: number }} loc
- */
-function advanceLocation(str, start, end, loc) {
-  let line = loc.line
-  let col = loc.column
-  for (let i = start; i < end; i++) {
-    const c = str.charCodeAt(i)
-    if (c === 10) {
-      line++
-      col = 1
-    } else if (c === 13) {
-      line++
-      col = 1
-      if (i + 1 < end && str.charCodeAt(i + 1) === 10) {
-        i++
-      }
-    } else {
-      col++
-    }
-  }
-  loc.offset += end - start
-  loc.line = line
-  loc.column = col
-}
-
-/**
- * Compute location at `relOffset` inside `buf` given base location `base`.
+ * Resumable scan for the closing `>` of a `<!DOCTYPE ...>` declaration,
+ * respecting quoted strings, internal `[...]` subsets, and subset comments/PIs.
  *
  * @param {string} buf
- * @param {number} relOffset
- * @param {{ offset: number, line: number, column: number }} base
- * @returns {{ offset: number, line: number, column: number }}
+ * @param {number} basePos
+ * @param {{ relPos: number, inSubset: boolean, quote: number, subMode: number }} state
+ * @returns {number} Index of closing `>`, or `-1` if incomplete.
  */
-function locAt(buf, relOffset, base) {
-  const loc = { offset: base.offset, line: base.line, column: base.column }
-  advanceLocation(buf, 0, Math.min(relOffset, buf.length), loc)
-  return loc
+function findDoctypeEndResumable(buf, basePos, state) {
+  const len = buf.length
+  let i = basePos + state.relPos
+  while (i < len) {
+    if (state.subMode === 1) {
+      const end = buf.indexOf('-->', i)
+      if (end === -1) {
+        state.relPos = Math.max(i, len - 2) - basePos
+        return -1
+      }
+      i = end + 3
+      state.subMode = 0
+      continue
+    }
+    if (state.subMode === 2) {
+      const end = buf.indexOf('?>', i)
+      if (end === -1) {
+        state.relPos = Math.max(i, len - 1) - basePos
+        return -1
+      }
+      i = end + 2
+      state.subMode = 0
+      continue
+    }
+    const c = buf.charCodeAt(i)
+    if (state.quote !== 0) {
+      if (c === state.quote) state.quote = 0
+      i++
+      continue
+    }
+    if (c === 34 || c === 39) {
+      state.quote = c
+      i++
+      continue
+    }
+    if (state.inSubset) {
+      if (c === 93) {
+        state.inSubset = false
+      } else if (c === 60) {
+        if (buf.startsWith('<!--', i)) {
+          state.subMode = 1
+          i += 4
+          continue
+        }
+        if (buf.startsWith('<?', i)) {
+          state.subMode = 2
+          i += 2
+          continue
+        }
+        if (
+          len - i < 4 &&
+          ('<!--'.startsWith(buf.slice(i)) || buf.slice(i) === '<')
+        ) {
+          state.relPos = i - basePos
+          return -1
+        }
+      }
+    } else if (c === 91) {
+      state.inSubset = true
+    } else if (c === 62) {
+      return i
+    }
+    i++
+  }
+  state.relPos = i - basePos
+  return -1
 }
 
 /**
- * Resumable scan for the closing `>` of a start tag while respecting quoted
- * attribute values. Updates `scanState` so incomplete tags spanning many chunks
- * are scanned in O(n) total time rather than O(n^2).
+ * Compute trailing characters to hold back inside streaming comment/CDATA
+ * bodies so split delimiters (`-->`, `]]>`, `\r\n`, surrogate pairs) never break.
+ *
+ * @param {string} buf
+ * @param {number} pos
+ * @param {number} len
+ * @param {number} delimCode - 45 (`-`) for comments or 93 (`]`) for CDATA
+ * @returns {number} Safe exclusive flush end
+ */
+function safeDelimFlushEnd(buf, pos, len, delimCode) {
+  const tail = buf.charCodeAt(len - 1)
+  if (tail === delimCode) {
+    return (
+      len - (len - pos >= 2 && buf.charCodeAt(len - 2) === delimCode ? 2 : 1)
+    )
+  }
+  if (tail === 13 || (tail >= 0xd800 && tail <= 0xdbff)) return len - 1
+  return len
+}
+
+/**
+ * Resumable scan for the closing `>` of a start tag while respecting quotes.
  *
  * @param {string} buf
  * @param {number} startPos
  * @param {{ quote: number }} scanState
- * @returns {number} Index of `>`, or `-1` if incomplete.
+ * @returns {number}
  */
 function findTagEndResumable(buf, startPos, scanState) {
   const len = buf.length
@@ -119,7 +164,6 @@ function findTagEndResumable(buf, startPos, scanState) {
     if (quote !== 0) {
       if (c === quote) quote = 0
       else if (c === 60) {
-        // '<' inside attribute value — let the tag parser report the error immediately.
         scanState.quote = 0
         return len - 1
       }
@@ -136,7 +180,7 @@ function findTagEndResumable(buf, startPos, scanState) {
 
 /**
  * Compute a safe prefix length of `buf[start..len)` that can be flushed as
- * element text without splitting an entity, `]]>`, `\r\n`, or surrogate pair.
+ * text without splitting an entity, `]]>`, `\r\n`, or UTF-16 surrogate pair.
  *
  * @param {string} buf
  * @param {number} start
@@ -145,43 +189,23 @@ function findTagEndResumable(buf, startPos, scanState) {
  */
 function safeTextFlushEnd(buf, start, len) {
   let safeEnd = len
-  // Hold back an incomplete '&...' entity near the tail.
   const lastAmp = buf.lastIndexOf('&', len - 1)
-  if (lastAmp >= start) {
-    const semi = buf.indexOf(';', lastAmp + 1)
-    if (semi === -1) {
-      safeEnd = lastAmp
-    }
+  if (lastAmp >= start && buf.indexOf(';', lastAmp + 1) === -1) {
+    safeEnd = lastAmp
   }
   if (safeEnd <= start) return start
-  // Hold back trailing high surrogate (UTF-16 pair split across string chunks).
-  const lastChar = buf.charCodeAt(safeEnd - 1)
-  if (lastChar >= 0xd800 && lastChar <= 0xdbff) {
-    safeEnd--
-  }
+  const last = buf.charCodeAt(safeEnd - 1)
+  if ((last >= 0xd800 && last <= 0xdbff) || last === 13) safeEnd--
   if (safeEnd <= start) return start
-  // Hold back trailing '\r' in case '\n' starts the next chunk.
-  if (buf.charCodeAt(safeEnd - 1) === 13) {
-    safeEnd--
-  }
-  if (safeEnd <= start) return start
-  // Hold back trailing ']' or ']]' in case ']>' or '>' completes ']]>' in next chunk.
   if (buf.charCodeAt(safeEnd - 1) === 93) {
     safeEnd--
-    if (safeEnd > start && buf.charCodeAt(safeEnd - 1) === 93) {
-      safeEnd--
-    }
+    if (safeEnd > start && buf.charCodeAt(safeEnd - 1) === 93) safeEnd--
   }
   return safeEnd
 }
 
 /**
  * Stateful, incremental, O(depth)-memory streaming XML 1.0 SAX scanner.
- *
- * Push `string` or `Uint8Array` chunks via {@link write} and finalize with
- * {@link end}. Enforces `maxBytes`, `maxDepth`, `maxNodes`, `maxAttributes`,
- * XXE/DOCTYPE rejection, strict UTF-8, and XML 1.0 well-formedness in a
- * single pass.
  */
 export class XmlScanner {
   /** @type {XmlScannerHandlers} */
@@ -199,18 +223,12 @@ export class XmlScanner {
   #pending = ''
   /** @type {number} */
   #mode = MODE_DATA
-  /** @type {boolean} */
-  #doctypeInSubset = false
-  /** @type {number} */
-  #doctypeQuote = 0
-  /** @type {number} */
-  #doctypeStage = 0 // 0=need WS, 1=need name, 2=body/subset
-  /** @type {number} */
-  #doctypeSubMode = 0 // 0=normal, 1=comment, 2=pi
   /** @type {number} */
   #tagScanPos = 0
   /** @type {{ quote: number }} */
   #tagScanState = { quote: 0 }
+  /** @type {{ relPos: number, inSubset: boolean, quote: number, subMode: number }} */
+  #doctypeScanState = { relPos: 9, inSubset: false, quote: 0, subMode: 0 }
   /** @type {boolean} */
   #cdataEmitted = false
   /** @type {string} */
@@ -231,15 +249,12 @@ export class XmlScanner {
   /** @type {{ offset: number, line: number, column: number }} */
   #baseLoc = { offset: 0, line: 1, column: 1 }
 
-  // Streaming byte decoder state (for Uint8Array chunks).
   /** @type {TextDecoder | undefined} */
   #decoder
   /** @type {Uint8Array | undefined} */
   #bomProbe
-  /** @type {boolean} */
-  #byteMode = false
-  /** @type {boolean} */
-  #stringMode = false
+  /** @type {number} */
+  #inputKind = 0 // 0=unset, 1=string, 2=bytes
 
   /**
    * @param {XmlScannerHandlers} handlers
@@ -267,12 +282,14 @@ export class XmlScanner {
     this.#nsStack = []
     this.#pending = ''
     this.#mode = MODE_DATA
-    this.#doctypeInSubset = false
-    this.#doctypeQuote = 0
-    this.#doctypeStage = 0
-    this.#doctypeSubMode = 0
     this.#tagScanPos = 0
     this.#tagScanState = { quote: 0 }
+    this.#doctypeScanState = {
+      relPos: 9,
+      inSubset: false,
+      quote: 0,
+      subMode: 0,
+    }
     this.#cdataEmitted = false
     this.#commentBuf = ''
     this.#atDocStart = true
@@ -284,73 +301,47 @@ export class XmlScanner {
     this.#baseLoc = { offset: 0, line: 1, column: 1 }
     this.#decoder = undefined
     this.#bomProbe = undefined
-    this.#byteMode = false
-    this.#stringMode = false
+    this.#inputKind = 0
   }
 
   /**
-   * @param {XmlErrorCode} code
-   * @param {string} message
    * @param {string} buf
-   * @param {number} relOffset
-   * @returns {XmlError}
+   * @param {number} offset
    */
-  #error(code, message, buf, relOffset) {
-    return new XmlError(code, message, locAt(buf, relOffset, this.#baseLoc))
-  }
-
-  /**
-   * Re-throw a `core.js` XmlError with global streaming coordinates.
-   *
-   * @param {unknown} err
-   * @param {string} buf
-   * @returns {never}
-   */
-  #rethrowWithLoc(err, buf) {
-    if (err instanceof XmlError) {
-      throw new XmlError(err.code, err.message, {
-        ...locAt(buf, err.offset, this.#baseLoc),
-        cause: err.cause,
-      })
+  #bumpNodes(buf, offset) {
+    this.#nodeCount++
+    if (this.#nodeCount > this.#cfg.maxNodes) {
+      throw xmlErrorAt(
+        'max-nodes',
+        'XML document exceeds maximum node count',
+        buf,
+        offset
+      )
     }
-    throw err
   }
 
   /**
-   * Decode incoming `Uint8Array` chunk with BOM detection and fatal streaming UTF-8/UTF-16.
-   *
    * @param {Uint8Array} chunk
    * @param {boolean} isFinal
    * @returns {string}
    */
   #decodeBytes(chunk, isFinal) {
     if (this.#decoder === undefined) {
-      // Buffer up to 3 leading bytes to detect UTF-8 / UTF-16 BOM reliably.
-      /** @type {Uint8Array} */
-      let data
-      if (this.#bomProbe === undefined) {
-        data = chunk
-      } else {
+      let data = chunk
+      if (this.#bomProbe !== undefined) {
         data = new Uint8Array(this.#bomProbe.length + chunk.length)
         data.set(this.#bomProbe, 0)
         data.set(chunk, this.#bomProbe.length)
         this.#bomProbe = undefined
       }
-
       if (!isFinal && data.length < 2) {
         this.#bomProbe = new Uint8Array(data)
         return ''
       }
-
       let enc = 'utf-8'
       if (data.length >= 2) {
-        const b0 = data[0]
-        const b1 = data[1]
-        if (b0 === 0xfe && b1 === 0xff) {
-          enc = 'utf-16be'
-        } else if (b0 === 0xff && b1 === 0xfe) {
-          enc = 'utf-16le'
-        }
+        if (data[0] === 0xfe && data[1] === 0xff) enc = 'utf-16be'
+        else if (data[0] === 0xff && data[1] === 0xfe) enc = 'utf-16le'
       }
       this.#decoder = new TextDecoder(enc, { fatal: true, ignoreBOM: false })
       try {
@@ -365,7 +356,6 @@ export class XmlScanner {
         )
       }
     }
-
     try {
       return this.#decoder.decode(chunk, { stream: !isFinal })
     } catch (cause) {
@@ -393,13 +383,13 @@ export class XmlScanner {
     /** @type {string} */
     let str
     if (typeof chunk === 'string') {
-      if (this.#byteMode) {
+      if (this.#inputKind === 2) {
         throw new XmlError(
           'invalid-options',
           'Cannot mix string and Uint8Array chunks in the same XmlScanner stream'
         )
       }
-      this.#stringMode = true
+      this.#inputKind = 1
       if (chunk.length === 0) return
       if (this.#cfg.maxBytes !== Number.POSITIVE_INFINITY) {
         this.#totalBytes += utf8Length(chunk)
@@ -411,23 +401,21 @@ export class XmlScanner {
           )
         }
       }
-      str = chunk
-      if (
+      str =
         this.#atDocStart &&
         this.#pending.length === 0 &&
-        str.charCodeAt(0) === 0xfeff
-      ) {
-        str = str.slice(1)
-        if (str.length === 0) return
-      }
+        chunk.charCodeAt(0) === 0xfeff
+          ? chunk.slice(1)
+          : chunk
+      if (str.length === 0) return
     } else if (chunk instanceof Uint8Array) {
-      if (this.#stringMode) {
+      if (this.#inputKind === 1) {
         throw new XmlError(
           'invalid-options',
           'Cannot mix string and Uint8Array chunks in the same XmlScanner stream'
         )
       }
-      this.#byteMode = true
+      this.#inputKind = 2
       if (chunk.byteLength === 0) return
       this.#totalBytes += chunk.byteLength
       if (this.#totalBytes > this.#cfg.maxBytes) {
@@ -452,22 +440,17 @@ export class XmlScanner {
   }
 
   /**
-   * Finalize the stream, flushing any buffered bytes/tokens and asserting
-   * complete XML document well-formedness.
+   * Finalize the stream and assert document well-formedness.
    */
   end() {
     if (this.#ended) return
     this.#ended = true
 
-    let tail = ''
-    if (this.#byteMode) {
-      tail = this.#decodeBytes(new Uint8Array(0), true)
-    }
+    const tail =
+      this.#inputKind === 2 ? this.#decodeBytes(new Uint8Array(0), true) : ''
     const buf = this.#pending.length === 0 ? tail : this.#pending + tail
     this.#pending = ''
-    if (buf.length > 0) {
-      this.#process(buf, true)
-    }
+    if (buf.length > 0) this.#process(buf, true)
 
     if (this.#mode === MODE_COMMENT) {
       throw new XmlError(
@@ -480,13 +463,6 @@ export class XmlScanner {
       throw new XmlError(
         'invalid-cdata',
         'Unterminated CDATA section',
-        this.#baseLoc
-      )
-    }
-    if (this.#mode === MODE_DOCTYPE) {
-      throw new XmlError(
-        'unexpected-eof',
-        'Unterminated DOCTYPE declaration',
         this.#baseLoc
       )
     }
@@ -503,22 +479,40 @@ export class XmlScanner {
   }
 
   /**
-   * Core buffer-processing loop. Consumes all complete tokens from `buf` and
-   * stores any trailing incomplete token fragment in `this.#pending`.
+   * Run `#processInner` and translate buffer-relative `XmlError` coordinates
+   * into global stream coordinates when prior chunks were already consumed.
    *
    * @param {string} buf
    * @param {boolean} eof
    */
   #process(buf, eof) {
+    try {
+      this.#processInner(buf, eof)
+    } catch (err) {
+      if (err instanceof XmlError && this.#baseLoc.offset > 0) {
+        const loc = { ...this.#baseLoc }
+        const globalLoc = advanceLocationCursor(buf, err.offset, loc)
+        throw new XmlError(err.code, err.message, {
+          ...globalLoc,
+          cause: err.cause,
+        })
+      }
+      throw err
+    }
+  }
+
+  /**
+   * @param {string} buf
+   * @param {boolean} eof
+   */
+  #processInner(buf, eof) {
     const cfg = this.#cfg
     const handlers = this.#handlers
     const len = buf.length
     let pos = 0
 
-    // Handle optional XML declaration at the very start of the document.
     if (this.#atDocStart) {
       if (len === 0) return
-      // Wait for at least 6 chars if buf could still be '<?xml ' or '<?xml?'.
       if (
         !eof &&
         len < 6 &&
@@ -528,76 +522,57 @@ export class XmlScanner {
         return
       }
       this.#atDocStart = false
-      if (
-        len >= 6 &&
-        buf.charCodeAt(0) === 60 &&
-        buf.charCodeAt(1) === 63 &&
-        buf.charCodeAt(2) === 120 &&
-        buf.charCodeAt(3) === 109 &&
-        buf.charCodeAt(4) === 108 &&
-        (isXmlWhitespace(buf.charCodeAt(5)) || buf.charCodeAt(5) === 63)
-      ) {
+      if (isXmlDeclStart(buf, len)) {
         const endDecl = buf.indexOf('?>', Math.max(5, this.#tagScanPos))
         if (endDecl === -1) {
           if (eof) {
-            throw this.#error(
+            throw xmlErrorAt(
               'invalid-xml-decl',
               'Unterminated XML declaration',
               buf,
               0
             )
           }
-          // Resume search from the tail of the current buffer next chunk.
           this.#tagScanPos = Math.max(5, len - 1)
           this.#atDocStart = true
           this.#pending = buf
           return
         }
         this.#tagScanPos = 0
-        try {
-          const res = scanXmlDecl(buf, len)
-          handlers.onXmlDecl?.(res.decl)
-          pos = res.nextPos
-        } catch (err) {
-          this.#rethrowWithLoc(err, buf)
-        }
+        const res = scanXmlDecl(buf, len)
+        handlers.onXmlDecl?.(res.decl)
+        pos = res.nextPos
       }
     }
 
     while (pos < len) {
-      // --- Streaming COMMENT body ---
+      // --- Streaming COMMENT ---
       if (this.#mode === MODE_COMMENT) {
         const end = buf.indexOf('-->', pos)
         if (end !== -1) {
           const dd = buf.indexOf('--', pos)
           if (dd !== -1 && dd < end) {
-            throw this.#error(
+            throw xmlErrorAt(
               'invalid-comment',
               'Double hyphen "--" is not permitted inside an XML comment',
               buf,
               dd
             )
           }
-          if (cfg.strictChars) {
-            try {
-              validateXmlChars(buf, pos, end)
-            } catch (err) {
-              this.#rethrowWithLoc(err, buf)
-            }
-          }
+          if (cfg.strictChars) validateXmlChars(buf, pos, end)
           if (handlers.onComment !== undefined) {
-            const val = normalizeLineEndings(buf.slice(pos, end))
-            handlers.onComment(this.#commentBuf + val)
+            handlers.onComment(
+              this.#commentBuf + normalizeLineEndings(buf.slice(pos, end))
+            )
             this.#commentBuf = ''
           }
           this.#mode = MODE_DATA
           pos = end + 3
           continue
         }
-        // Check for illegal '--' already completely inside buffer (before last 2 chars).
         const dd = buf.indexOf('--', pos)
         if (dd !== -1 && dd + 2 < len) {
-          throw this.#error(
+          throw xmlErrorAt(
             'invalid-comment',
             'Double hyphen "--" is not permitted inside an XML comment',
             buf,
@@ -605,35 +580,16 @@ export class XmlScanner {
           )
         }
         if (eof) {
-          throw this.#error(
+          throw xmlErrorAt(
             'invalid-comment',
             'Unterminated XML comment',
             buf,
             pos
           )
         }
-        // Hold back up to 2 trailing chars ('-' / '--' / '\r' / high surrogate).
-        let keep = 0
-        if (len - pos >= 1 && buf.charCodeAt(len - 1) === 45) {
-          keep = len - pos >= 2 && buf.charCodeAt(len - 2) === 45 ? 2 : 1
-        } else if (len - pos >= 1 && buf.charCodeAt(len - 1) === 13) {
-          keep = 1
-        } else if (
-          len - pos >= 1 &&
-          buf.charCodeAt(len - 1) >= 0xd800 &&
-          buf.charCodeAt(len - 1) <= 0xdbff
-        ) {
-          keep = 1
-        }
-        const flushEnd = len - keep
+        const flushEnd = safeDelimFlushEnd(buf, pos, len, 45)
         if (flushEnd > pos) {
-          if (cfg.strictChars) {
-            try {
-              validateXmlChars(buf, pos, flushEnd)
-            } catch (err) {
-              this.#rethrowWithLoc(err, buf)
-            }
-          }
+          if (cfg.strictChars) validateXmlChars(buf, pos, flushEnd)
           if (handlers.onComment !== undefined) {
             this.#commentBuf += normalizeLineEndings(buf.slice(pos, flushEnd))
           }
@@ -642,22 +598,14 @@ export class XmlScanner {
         break
       }
 
-      // --- Streaming CDATA body ---
+      // --- Streaming CDATA ---
       if (this.#mode === MODE_CDATA) {
         const end = buf.indexOf(']]>', pos)
         if (end !== -1) {
-          if (cfg.strictChars) {
-            try {
-              validateXmlChars(buf, pos, end)
-            } catch (err) {
-              this.#rethrowWithLoc(err, buf)
-            }
-          }
+          if (cfg.strictChars) validateXmlChars(buf, pos, end)
           if (handlers.onCdata !== undefined) {
             const val = normalizeLineEndings(buf.slice(pos, end))
-            if (val.length > 0 || !this.#cdataEmitted) {
-              handlers.onCdata(val)
-            }
+            if (val.length > 0 || !this.#cdataEmitted) handlers.onCdata(val)
           }
           this.#cdataEmitted = false
           this.#mode = MODE_DATA
@@ -665,36 +613,16 @@ export class XmlScanner {
           continue
         }
         if (eof) {
-          throw this.#error(
+          throw xmlErrorAt(
             'invalid-cdata',
             'Unterminated CDATA section',
             buf,
             pos
           )
         }
-        let flushEnd = len
-        if (flushEnd > pos && buf.charCodeAt(flushEnd - 1) === 93) {
-          flushEnd--
-          if (flushEnd > pos && buf.charCodeAt(flushEnd - 1) === 93) {
-            flushEnd--
-          }
-        } else if (flushEnd > pos && buf.charCodeAt(flushEnd - 1) === 13) {
-          flushEnd--
-        } else if (
-          flushEnd > pos &&
-          buf.charCodeAt(flushEnd - 1) >= 0xd800 &&
-          buf.charCodeAt(flushEnd - 1) <= 0xdbff
-        ) {
-          flushEnd--
-        }
+        const flushEnd = safeDelimFlushEnd(buf, pos, len, 93)
         if (flushEnd > pos) {
-          if (cfg.strictChars) {
-            try {
-              validateXmlChars(buf, pos, flushEnd)
-            } catch (err) {
-              this.#rethrowWithLoc(err, buf)
-            }
-          }
+          if (cfg.strictChars) validateXmlChars(buf, pos, flushEnd)
           if (handlers.onCdata !== undefined) {
             handlers.onCdata(normalizeLineEndings(buf.slice(pos, flushEnd)))
             this.#cdataEmitted = true
@@ -704,193 +632,12 @@ export class XmlScanner {
         break
       }
 
-      // --- Streaming DOCTYPE skip (only when allowDoctype: true) ---
-      if (this.#mode === MODE_DOCTYPE) {
-        let i = pos
-        if (this.#doctypeStage === 0) {
-          if (i >= len) {
-            if (eof) {
-              throw this.#error(
-                'unexpected-eof',
-                'Unterminated DOCTYPE declaration',
-                buf,
-                i
-              )
-            }
-            break
-          }
-          if (!isXmlWhitespace(buf.charCodeAt(i))) {
-            throw this.#error(
-              'unexpected-content',
-              'Expected whitespace after DOCTYPE',
-              buf,
-              i
-            )
-          }
-          this.#doctypeStage = 1
-          i++
-        }
-
-        if (this.#doctypeStage === 1) {
-          i = skipWs(buf, i, len)
-          if (i >= len) {
-            if (eof) {
-              throw this.#error(
-                'invalid-name',
-                'Missing root name in DOCTYPE declaration',
-                buf,
-                i
-              )
-            }
-            pos = i
-            break
-          }
-          const nameEnd = scanName(buf, i, len)
-          if (nameEnd === i) {
-            throw this.#error(
-              'invalid-name',
-              'Missing root name in DOCTYPE declaration',
-              buf,
-              i
-            )
-          }
-          if (!eof && nameEnd === len) {
-            // Root name may continue in next chunk; keep starting at `i`.
-            pos = i
-            break
-          }
-          i = nameEnd
-          this.#doctypeStage = 2
-        }
-
-        let closed = false
-        let holdFrom = -1
-        while (i < len) {
-          if (this.#doctypeSubMode === 1) {
-            // Inside <!-- ... --> comment within internal DTD subset.
-            const end = buf.indexOf('-->', i)
-            if (end !== -1) {
-              i = end + 3
-              this.#doctypeSubMode = 0
-              continue
-            }
-            if (eof) {
-              throw this.#error(
-                'invalid-comment',
-                'Unterminated comment in DOCTYPE',
-                buf,
-                i
-              )
-            }
-            let keep = 0
-            if (buf.charCodeAt(len - 1) === 45) {
-              keep = len - i >= 2 && buf.charCodeAt(len - 2) === 45 ? 2 : 1
-            }
-            holdFrom = len - keep
-            break
-          }
-          if (this.#doctypeSubMode === 2) {
-            // Inside <? ... ?> processing instruction within internal DTD subset.
-            const end = buf.indexOf('?>', i)
-            if (end !== -1) {
-              i = end + 2
-              this.#doctypeSubMode = 0
-              continue
-            }
-            if (eof) {
-              throw this.#error(
-                'invalid-pi',
-                'Unterminated processing instruction in DOCTYPE',
-                buf,
-                i
-              )
-            }
-            holdFrom = buf.charCodeAt(len - 1) === 63 ? len - 1 : len
-            break
-          }
-
-          const c = buf.charCodeAt(i)
-          if (this.#doctypeQuote !== 0) {
-            if (c === this.#doctypeQuote) this.#doctypeQuote = 0
-            i++
-            continue
-          }
-          if (c === 34 || c === 39) {
-            this.#doctypeQuote = c
-            i++
-            continue
-          }
-          if (this.#doctypeInSubset) {
-            if (c === 93) {
-              this.#doctypeInSubset = false
-              i++
-              continue
-            }
-            if (c === 60) {
-              const rem = len - i
-              if (rem >= 4 && buf.startsWith('<!--', i)) {
-                this.#doctypeSubMode = 1
-                i += 4
-                continue
-              }
-              if (!eof && rem < 4 && '<!--'.startsWith(buf.slice(i))) {
-                holdFrom = i
-                break
-              }
-              if (rem >= 2 && buf.startsWith('<?', i)) {
-                this.#doctypeSubMode = 2
-                i += 2
-                continue
-              }
-              if (!eof && rem < 2) {
-                holdFrom = i
-                break
-              }
-            }
-          } else {
-            if (c === 91) {
-              this.#doctypeInSubset = true
-              i++
-              continue
-            }
-            if (c === 62) {
-              if (cfg.strictChars) {
-                try {
-                  validateXmlChars(buf, pos, i + 1)
-                } catch (err) {
-                  this.#rethrowWithLoc(err, buf)
-                }
-              }
-              this.#mode = MODE_DATA
-              this.#seenDoctype = true
-              this.#doctypeStage = 0
-              this.#doctypeSubMode = 0
-              pos = i + 1
-              closed = true
-              break
-            }
-          }
-          i++
-        }
-        if (closed) continue
-        const endPos = holdFrom === -1 ? len : holdFrom
-        if (cfg.strictChars && endPos > pos) {
-          try {
-            validateXmlChars(buf, pos, endPos)
-          } catch (err) {
-            this.#rethrowWithLoc(err, buf)
-          }
-        }
-        pos = endPos
-        break
-      }
-
-      // --- MODE_DATA: scan text up to next '<' ---
+      // --- MODE_DATA: bulk-skip text to next '<' ---
       const lt = buf.indexOf('<', pos)
       if (lt === -1) {
         if (this.#stack.length === 0) {
           if (!isAllXmlWhitespace(buf, pos, len)) {
-            throw this.#error(
+            throw xmlErrorAt(
               'unexpected-content',
               'Unexpected character data outside root element',
               buf,
@@ -902,32 +649,17 @@ export class XmlScanner {
         }
         const flushEnd = eof ? len : safeTextFlushEnd(buf, pos, len)
         if (flushEnd > pos) {
-          try {
-            if (handlers.onText === undefined) {
-              readElementText(buf, pos, flushEnd, cfg, this.#budget)
-            } else {
-              const text = readElementText(
-                buf,
-                pos,
-                flushEnd,
-                cfg,
-                this.#budget
-              )
-              if (text.length > 0) handlers.onText(text)
-            }
-          } catch (err) {
-            this.#rethrowWithLoc(err, buf)
-          }
+          const text = readElementText(buf, pos, flushEnd, cfg, this.#budget)
+          if (text.length > 0) handlers.onText?.(text)
           pos = flushEnd
         }
         break
       }
 
-      // Emit text before '<'.
       if (lt > pos) {
         if (this.#stack.length === 0) {
           if (!isAllXmlWhitespace(buf, pos, lt)) {
-            throw this.#error(
+            throw xmlErrorAt(
               'unexpected-content',
               'Unexpected character data outside root element',
               buf,
@@ -935,25 +667,17 @@ export class XmlScanner {
             )
           }
         } else if (
-          handlers.onText === undefined &&
-          isAllXmlWhitespace(buf, pos, lt)
+          !(handlers.onText === undefined && isAllXmlWhitespace(buf, pos, lt))
         ) {
-          // Whitespace-only text is valid XML 1.0 and no onText listener exists.
-        } else {
-          try {
-            const text = readElementText(buf, pos, lt, cfg, this.#budget)
-            if (text.length > 0) handlers.onText?.(text)
-          } catch (err) {
-            this.#rethrowWithLoc(err, buf)
-          }
+          const text = readElementText(buf, pos, lt, cfg, this.#budget)
+          if (text.length > 0) handlers.onText?.(text)
         }
         pos = lt
       }
 
-      // Now buf[pos] === '<'. Ensure we have enough bytes to identify the construct.
       if (pos + 1 >= len) {
         if (eof) {
-          throw this.#error(
+          throw xmlErrorAt(
             'unexpected-eof',
             'Unexpected end of XML input',
             buf,
@@ -962,15 +686,14 @@ export class XmlScanner {
         }
         break
       }
-
       const c1 = buf.charCodeAt(pos + 1)
 
-      // 1. Closing tag: </name>
+      // 1. Closing tag
       if (c1 === 47) {
         const gt = buf.indexOf('>', pos + Math.max(2, this.#tagScanPos))
         if (gt === -1) {
           if (eof) {
-            throw this.#error(
+            throw xmlErrorAt(
               'unclosed-tag',
               'Unterminated closing tag',
               buf,
@@ -982,7 +705,7 @@ export class XmlScanner {
         }
         this.#tagScanPos = 0
         if (this.#stack.length === 0) {
-          throw this.#error(
+          throw xmlErrorAt(
             'unexpected-close-tag',
             'Unexpected closing tag',
             buf,
@@ -990,102 +713,45 @@ export class XmlScanner {
           )
         }
         const expected = this.#stack[this.#stack.length - 1]
-        const nameStart = pos + 2
-        const expectedEnd = nameStart + expected.length
-        if (
-          expectedEnd <= gt &&
-          buf.startsWith(expected, nameStart) &&
-          (expectedEnd === gt || isXmlWhitespace(buf.charCodeAt(expectedEnd)))
-        ) {
-          // Matched.
-        } else {
-          const nameEnd = scanName(buf, nameStart, gt)
-          if (nameEnd === nameStart) {
-            throw this.#error(
-              'invalid-name',
-              'Invalid closing tag name',
-              buf,
-              nameStart
-            )
-          }
-          throw this.#error(
-            'mismatched-tag',
-            'Mismatched closing tag',
-            buf,
-            pos
-          )
-        }
-        const afterName = skipWs(buf, expectedEnd, gt)
-        if (afterName !== gt) {
-          throw this.#error(
-            'unclosed-tag',
-            'Expected ">" at end of closing tag',
-            buf,
-            afterName
-          )
-        }
+        pos = scanCloseTag(buf, pos, gt + 1, expected)
         this.#stack.pop()
         if (cfg.namespaces) this.#nsStack.pop()
         handlers.onCloseTag?.(expected)
-        pos = gt + 1
         continue
       }
 
-      // 2. Markup declaration / comment / CDATA: <! ...
+      // 2. Comment / CDATA / DOCTYPE / ENTITY
       if (c1 === 33) {
         const rem = len - pos
-        // Comment: <!--
         if (rem >= 4 && buf.startsWith('<!--', pos)) {
-          this.#nodeCount++
-          if (this.#nodeCount > cfg.maxNodes) {
-            throw this.#error(
-              'max-nodes',
-              'XML document exceeds maximum node count',
-              buf,
-              pos
-            )
-          }
+          this.#bumpNodes(buf, pos)
           this.#commentBuf = ''
           this.#mode = MODE_COMMENT
           pos += 4
           continue
         }
-        if (!eof && rem < 4 && '<!--'.startsWith(buf.slice(pos))) {
-          break
-        }
+        if (!eof && rem < 4 && '<!--'.startsWith(buf.slice(pos))) break
 
-        // CDATA: <![CDATA[
         if (rem >= 9 && buf.startsWith('<![CDATA[', pos)) {
           if (this.#stack.length === 0) {
-            throw this.#error(
+            throw xmlErrorAt(
               'invalid-cdata',
               'CDATA section is not permitted outside root element',
               buf,
               pos
             )
           }
-          this.#nodeCount++
-          if (this.#nodeCount > cfg.maxNodes) {
-            throw this.#error(
-              'max-nodes',
-              'XML document exceeds maximum node count',
-              buf,
-              pos
-            )
-          }
+          this.#bumpNodes(buf, pos)
           this.#cdataEmitted = false
           this.#mode = MODE_CDATA
           pos += 9
           continue
         }
-        if (!eof && rem < 9 && '<![CDATA['.startsWith(buf.slice(pos))) {
-          break
-        }
+        if (!eof && rem < 9 && '<![CDATA['.startsWith(buf.slice(pos))) break
 
-        // DOCTYPE: <!DOCTYPE
         if (rem >= 9 && buf.startsWith('<!DOCTYPE', pos)) {
           if (!cfg.allowDoctype) {
-            throw this.#error(
+            throw xmlErrorAt(
               'doctype-disallowed',
               'DOCTYPE declarations are not allowed',
               buf,
@@ -1093,41 +759,63 @@ export class XmlScanner {
             )
           }
           if (this.#stack.length > 0 || this.#seenDoctype || this.#seenRoot) {
-            throw this.#error(
+            throw xmlErrorAt(
               'unexpected-content',
               'Unexpected DOCTYPE declaration',
               buf,
               pos
             )
           }
-          this.#mode = MODE_DOCTYPE
-          this.#doctypeInSubset = false
-          this.#doctypeQuote = 0
-          this.#doctypeStage = 0
-          this.#doctypeSubMode = 0
-          this.#cdataEmitted = false
-          this.#commentBuf = ''
-          pos += 9
+          const dtEnd = findDoctypeEndResumable(
+            buf,
+            pos,
+            this.#doctypeScanState
+          )
+          if (dtEnd === -1) {
+            if (eof) {
+              skipDoctype(
+                buf,
+                pos,
+                len,
+                true,
+                this.#seenDoctype,
+                this.#seenRoot,
+                cfg.strictChars
+              )
+            }
+            break
+          }
+          this.#doctypeScanState = {
+            relPos: 9,
+            inSubset: false,
+            quote: 0,
+            subMode: 0,
+          }
+          pos = skipDoctype(
+            buf,
+            pos,
+            dtEnd + 1,
+            true,
+            this.#seenDoctype,
+            this.#seenRoot,
+            cfg.strictChars
+          )
+          this.#seenDoctype = true
           continue
         }
-        if (!eof && rem < 9 && '<!DOCTYPE'.startsWith(buf.slice(pos))) {
-          break
-        }
+        if (!eof && rem < 9 && '<!DOCTYPE'.startsWith(buf.slice(pos))) break
 
-        // ENTITY: <!ENTITY
         if (rem >= 8 && buf.startsWith('<!ENTITY', pos)) {
-          throw this.#error(
+          throw xmlErrorAt(
             'doctype-disallowed',
             'ENTITY declarations are not allowed',
             buf,
             pos
           )
         }
-        if (!eof && rem < 8 && '<!ENTITY'.startsWith(buf.slice(pos))) {
-          break
-        }
+        if (!eof && rem < 8 && '<!ENTITY'.startsWith(buf.slice(pos))) break
 
-        throw this.#error(
+        throw xmlErrorAt(
           'unexpected-content',
           'Invalid markup declaration',
           buf,
@@ -1135,12 +823,12 @@ export class XmlScanner {
         )
       }
 
-      // 3. Processing instruction: <?target ...?>
+      // 3. Processing instruction
       if (c1 === 63) {
         const piEnd = buf.indexOf('?>', pos + Math.max(2, this.#tagScanPos))
         if (piEnd === -1) {
           if (eof) {
-            throw this.#error(
+            throw xmlErrorAt(
               'invalid-pi',
               'Unterminated processing instruction',
               buf,
@@ -1151,61 +839,20 @@ export class XmlScanner {
           break
         }
         this.#tagScanPos = 0
-        const nameStart = pos + 2
-        const nameEnd = scanName(buf, nameStart, piEnd)
-        if (nameEnd === nameStart) {
-          throw this.#error(
-            'invalid-pi',
-            'Missing processing instruction target name',
-            buf,
-            nameStart
-          )
-        }
-        const target = buf.slice(nameStart, nameEnd)
-        if (target.length === 3 && target.toLowerCase() === 'xml') {
-          throw this.#error(
-            'invalid-pi',
-            'Processing instruction target "xml" is reserved',
-            buf,
-            nameStart
-          )
-        }
-        let value = ''
-        if (nameEnd < piEnd) {
-          if (!isXmlWhitespace(buf.charCodeAt(nameEnd))) {
-            throw this.#error(
-              'invalid-pi',
-              'Expected whitespace after processing instruction target',
-              buf,
-              nameEnd
-            )
-          }
-          const dataStart = skipWs(buf, nameEnd, piEnd)
-          if (cfg.strictChars) {
-            try {
-              validateXmlChars(buf, dataStart, piEnd)
-            } catch (err) {
-              this.#rethrowWithLoc(err, buf)
-            }
-          }
-          value = normalizeLineEndings(buf.slice(dataStart, piEnd))
-        }
-        this.#nodeCount++
-        if (this.#nodeCount > cfg.maxNodes) {
-          throw this.#error(
-            'max-nodes',
-            'XML document exceeds maximum node count',
-            buf,
-            pos
-          )
-        }
-        handlers.onProcessingInstruction?.(target, value)
-        pos = piEnd + 2
+        const res = scanPI(
+          buf,
+          pos + 2,
+          piEnd + 2,
+          cfg.strictChars,
+          handlers.onProcessingInstruction !== undefined
+        )
+        this.#bumpNodes(buf, pos)
+        handlers.onProcessingInstruction?.(res.target, res.value)
+        pos = res.nextPos
         continue
       }
 
-      // 4. Opening or self-closing element tag: <name ...>
-      // Fast path for simple attribute-free tags (`<Tag>` or `<Tag/>`) without findTagEnd pre-scan.
+      // 4. Opening or self-closing tag
       const nameStart = pos + 1
       let nameEnd = nameStart
       let gt = -1
@@ -1213,12 +860,12 @@ export class XmlScanner {
       if (this.#tagScanPos === 0) {
         nameEnd = scanName(buf, nameStart, len)
         if (nameEnd > nameStart && nameEnd < len) {
-          const afterNameChar = buf.charCodeAt(nameEnd)
-          if (afterNameChar === 62) {
+          const ch = buf.charCodeAt(nameEnd)
+          if (ch === 62) {
             gt = nameEnd
             fastSimple = true
           } else if (
-            afterNameChar === 47 &&
+            ch === 47 &&
             nameEnd + 1 < len &&
             buf.charCodeAt(nameEnd + 1) === 62
           ) {
@@ -1228,16 +875,14 @@ export class XmlScanner {
         }
       }
       if (!fastSimple) {
-        const resumeFrom = pos + Math.max(1, this.#tagScanPos)
-        gt = findTagEndResumable(buf, resumeFrom, this.#tagScanState)
+        gt = findTagEndResumable(
+          buf,
+          pos + Math.max(1, this.#tagScanPos),
+          this.#tagScanState
+        )
         if (gt === -1) {
           if (eof) {
-            throw this.#error(
-              'unclosed-tag',
-              'Unterminated start tag',
-              buf,
-              pos
-            )
+            throw xmlErrorAt('unclosed-tag', 'Unterminated start tag', buf, pos)
           }
           this.#tagScanPos = len - pos
           break
@@ -1248,16 +893,15 @@ export class XmlScanner {
       }
 
       if (this.#stack.length === 0 && this.#seenRoot) {
-        throw this.#error(
+        throw xmlErrorAt(
           'multiple-roots',
           'XML document must not contain multiple root elements',
           buf,
           pos
         )
       }
-
       if (nameEnd === nameStart) {
-        throw this.#error(
+        throw xmlErrorAt(
           'invalid-name',
           'Invalid element tag name',
           buf,
@@ -1265,210 +909,38 @@ export class XmlScanner {
         )
       }
       const name = buf.slice(nameStart, nameEnd)
+      this.#bumpNodes(buf, pos)
 
-      this.#nodeCount++
-      if (this.#nodeCount > cfg.maxNodes) {
-        throw this.#error(
-          'max-nodes',
-          'XML document exceeds maximum node count',
-          buf,
-          pos
-        )
-      }
-
-      /** @type {Record<string, string>} */
-      const attributes = createRecord(false)
-      let cur = nameEnd
-      let selfClosing = false
-      let tagClosed = false
-
-      if (fastSimple) {
-        selfClosing = buf.charCodeAt(cur) === 47
-        cur = gt + 1
-        tagClosed = true
-      } else {
-        let attrCount = 0
-        while (cur <= gt) {
-          const ch = buf.charCodeAt(cur)
-          if (ch === 62) {
-            cur++
-            tagClosed = true
-            break
+      const { attributes, selfClosing, nextPos } = fastSimple
+        ? {
+            attributes: createRecord(false),
+            selfClosing: buf.charCodeAt(nameEnd) === 47,
+            nextPos: gt + 1,
           }
-          if (ch === 47) {
-            if (cur + 1 > gt || buf.charCodeAt(cur + 1) !== 62) {
-              throw this.#error(
-                'unclosed-tag',
-                'Expected ">" after "/" in self-closing tag',
-                buf,
-                cur
-              )
-            }
-            selfClosing = true
-            tagClosed = true
-            cur += 2
-            break
-          }
-          if (ch >= 128 || (ASCII_FLAGS[ch] & FLAG_WS) === 0) {
-            throw this.#error(
-              'invalid-attribute',
-              'Expected whitespace before attribute name',
-              buf,
-              cur
-            )
-          }
-          cur = skipWs(buf, cur + 1, gt + 1)
-          if (cur > gt) {
-            throw this.#error(
-              'unclosed-tag',
-              'Unterminated start tag',
-              buf,
-              pos
-            )
-          }
-          const next = buf.charCodeAt(cur)
-          if (next === 62) {
-            cur++
-            tagClosed = true
-            break
-          }
-          if (next === 47) {
-            if (cur + 1 > gt || buf.charCodeAt(cur + 1) !== 62) {
-              throw this.#error(
-                'unclosed-tag',
-                'Expected ">" after "/" in self-closing tag',
-                buf,
-                cur
-              )
-            }
-            selfClosing = true
-            tagClosed = true
-            cur += 2
-            break
-          }
-
-          const attrNameEnd = scanName(buf, cur, gt + 1)
-          if (attrNameEnd === cur) {
-            throw this.#error(
-              'invalid-name',
-              'Invalid attribute name',
-              buf,
-              cur
-            )
-          }
-          const attrName = buf.slice(cur, attrNameEnd)
-          if (Object.hasOwn(attributes, attrName)) {
-            throw this.#error(
-              'duplicate-attribute',
-              'Duplicate attribute name',
-              buf,
-              cur
-            )
-          }
-          attrCount++
-          if (attrCount > cfg.maxAttributes) {
-            throw this.#error(
-              'max-attributes',
-              'Element exceeds maximum attribute count',
-              buf,
-              cur
-            )
-          }
-
-          cur = skipWs(buf, attrNameEnd, gt + 1)
-          if (cur > gt || buf.charCodeAt(cur) !== 61) {
-            throw this.#error(
-              'invalid-attribute',
-              'Expected "=" after attribute name',
-              buf,
-              cur
-            )
-          }
-          cur = skipWs(buf, cur + 1, gt + 1)
-          if (cur > gt) {
-            throw this.#error(
-              'invalid-attribute',
-              'Missing attribute value',
-              buf,
-              cur
-            )
-          }
-          const quote = buf.charCodeAt(cur)
-          if (quote !== 34 && quote !== 39) {
-            throw this.#error(
-              'invalid-attribute',
-              'Attribute value must be quoted',
-              buf,
-              cur
-            )
-          }
-          try {
-            const valRes = readAttributeValue(
-              buf,
-              cur + 1,
-              gt + 1,
-              quote,
-              cfg,
-              this.#budget
-            )
-            setSafeProp(attributes, attrName, valRes.value)
-            cur = valRes.nextPos
-          } catch (err) {
-            this.#rethrowWithLoc(err, buf)
-          }
-        }
-      }
-
-      if (!tagClosed) {
-        throw this.#error('unclosed-tag', 'Unterminated start tag', buf, pos)
-      }
+        : scanTagAttributes(buf, pos, nameEnd, gt + 1, cfg, this.#budget, false)
 
       if (cfg.namespaces) {
-        try {
-          validateAndPushNamespaceScope(
-            name,
-            attributes,
-            this.#nsStack,
-            buf,
-            pos
-          )
-        } catch (err) {
-          this.#rethrowWithLoc(err, buf)
-        }
+        validateAndPushNamespaceScope(name, attributes, this.#nsStack, buf, pos)
         if (selfClosing) this.#nsStack.pop()
       }
-
       if (this.#stack.length + 1 > cfg.maxDepth) {
-        throw this.#error(
+        throw xmlErrorAt(
           'max-depth',
           'XML nesting exceeds maximum depth',
           buf,
           pos
         )
       }
-
-      if (this.#stack.length === 0) {
-        this.#seenRoot = true
-      }
-
-      if (!selfClosing) {
-        this.#stack.push(name)
-      }
+      if (this.#stack.length === 0) this.#seenRoot = true
+      if (!selfClosing) this.#stack.push(name)
 
       handlers.onOpenTag?.(name, attributes, selfClosing)
-      if (selfClosing) {
-        handlers.onCloseTag?.(name)
-      }
-      pos = cur
+      if (selfClosing) handlers.onCloseTag?.(name)
+      pos = nextPos
     }
 
-    // Advance base location across all consumed characters and retain remainder.
-    if (pos > 0) {
-      advanceLocation(buf, 0, pos, this.#baseLoc)
-    }
-    if (pos < len) {
-      this.#pending = buf.slice(pos)
-    }
+    if (pos > 0) advanceLocationCursor(buf, pos, this.#baseLoc)
+    if (pos < len) this.#pending = buf.slice(pos)
   }
 }
 
@@ -1487,8 +959,7 @@ export function scanXml(input, handlers, options) {
 }
 
 /**
- * Synchronously pull XML events from a complete `string | Uint8Array` or a
- * synchronous `Iterable` of chunks.
+ * Synchronously pull XML events from a `string | Uint8Array` or chunk iterable.
  *
  * @param {string | Uint8Array | Iterable<string | Uint8Array>} input
  * @param {XmlInputOptions} [options]
@@ -1499,27 +970,15 @@ export function* pullXml(input, options) {
   const queue = []
   const scanner = new XmlScanner(
     {
-      onXmlDecl(declaration) {
-        queue.push({ type: 'xmldecl', declaration })
-      },
-      onOpenTag(name, attributes, selfClosing) {
-        queue.push({ type: 'open', name, attributes, selfClosing })
-      },
-      onCloseTag(name) {
-        queue.push({ type: 'close', name })
-      },
-      onText(value) {
-        queue.push({ type: 'text', value })
-      },
-      onCdata(value) {
-        queue.push({ type: 'cdata', value })
-      },
-      onComment(value) {
-        queue.push({ type: 'comment', value })
-      },
-      onProcessingInstruction(target, value) {
-        queue.push({ type: 'pi', target, value })
-      },
+      onXmlDecl: (declaration) => queue.push({ type: 'xmldecl', declaration }),
+      onOpenTag: (name, attributes, selfClosing) =>
+        queue.push({ type: 'open', name, attributes, selfClosing }),
+      onCloseTag: (name) => queue.push({ type: 'close', name }),
+      onText: (value) => queue.push({ type: 'text', value }),
+      onCdata: (value) => queue.push({ type: 'cdata', value }),
+      onComment: (value) => queue.push({ type: 'comment', value }),
+      onProcessingInstruction: (target, value) =>
+        queue.push({ type: 'pi', target, value }),
     },
     options
   )
@@ -1527,43 +986,33 @@ export function* pullXml(input, options) {
   if (typeof input === 'string' || input instanceof Uint8Array) {
     scanner.write(input)
     scanner.end()
-    for (let i = 0; i < queue.length; i++) {
-      yield queue[i]
-    }
+    yield* queue
     return
   }
 
   for (const chunk of input) {
     scanner.write(chunk)
     if (queue.length > 0) {
-      for (let i = 0; i < queue.length; i++) {
-        yield queue[i]
-      }
+      yield* queue
       queue.length = 0
     }
   }
   scanner.end()
-  for (let i = 0; i < queue.length; i++) {
-    yield queue[i]
-  }
+  yield* queue
 }
 
 /**
- * Compile an {@link ElementMatch} into a fast predicate `(path, name) => boolean`.
- *
  * @param {ElementMatch} match
  * @returns {(path: readonly string[], name: string) => boolean}
  */
 function compileElementMatcher(match) {
   if (typeof match === 'function') return match
-  if (typeof match === 'string') {
-    return (_path, name) => name === match
-  }
+  if (typeof match === 'string') return (_path, name) => name === match
   if (Array.isArray(match)) {
-    const targetLen = match.length
+    const n = match.length
     return (path) => {
-      if (path.length !== targetLen) return false
-      for (let i = 0; i < targetLen; i++) {
+      if (path.length !== n) return false
+      for (let i = 0; i < n; i++) {
         if (path[i] !== match[i]) return false
       }
       return true
@@ -1576,9 +1025,6 @@ function compileElementMatcher(match) {
 }
 
 /**
- * Create an internal {@link XmlScanner} wired to collect matched subtrees as
- * direct `parseObject`-compatible objects in O(depth + 1 element) memory.
- *
  * @param {StreamElementsOptions} options
  * @param {StreamedElement[]} ready
  * @returns {XmlScanner}
@@ -1586,20 +1032,21 @@ function compileElementMatcher(match) {
 function createElementStreamScanner(options, ready) {
   const cfg = resolveObjectConfig(options)
   const matcher = compileElementMatcher(options.match)
-
-  const stripNs = cfg.stripNamespacePrefix
-  const ignoreNsDecls = cfg.ignoreNamespaceDeclarations
-  const attrPrefix = cfg.attributePrefix
-  const textKey = cfg.textKey
-  const trimText = cfg.trimText
-  const trimAttrs = cfg.trimAttributes
-  const repeatingSet = cfg.repeatingSet
-  const repeatingFn = cfg.repeatingFn
-  const nullProto = cfg.nullPrototype
+  const {
+    stripNamespacePrefix: stripNs,
+    ignoreNamespaceDeclarations: ignoreNsDecls,
+    attributePrefix: attrPrefix,
+    textKey,
+    trimText,
+    trimAttributes: trimAttrs,
+    repeatingSet,
+    repeatingFn,
+    nullPrototype: nullProto,
+  } = cfg
 
   /** @type {string[]} */
   const path = []
-  let captureStartDepth = 0 // 0 = not currently capturing; >0 = 1-based depth of matched element
+  let captureStartDepth = 0
   /** @type {string[]} */
   const capNameStack = []
   /** @type {(Record<string, any> | undefined)[]} */
@@ -1609,7 +1056,7 @@ function createElementStreamScanner(options, ready) {
 
   return new XmlScanner(
     {
-      onOpenTag(rawName, attributes, _selfClosing) {
+      onOpenTag(rawName, attributes) {
         const outName = stripNs ? stripPrefix(rawName) : rawName
         path.push(outName)
         const depth = path.length
@@ -1619,17 +1066,12 @@ function createElementStreamScanner(options, ready) {
           const namespaces = {}
           /** @type {Record<string, string>} */
           const rootAttrs = {}
-          const keys = Object.keys(attributes)
-          for (let i = 0; i < keys.length; i++) {
-            const k = keys[i]
+          for (const k of Object.keys(attributes)) {
             const v = attributes[k]
-            if (k === 'xmlns') {
-              namespaces[''] = v
-            } else if (k.startsWith('xmlns:')) {
+            if (k === 'xmlns') namespaces[''] = v
+            else if (k.startsWith('xmlns:'))
               setSafeProp(namespaces, k.slice(6), v)
-            } else {
-              setSafeProp(rootAttrs, k, trimAttrs ? trimXmlWhitespace(v) : v)
-            }
+            else setSafeProp(rootAttrs, k, trimAttrs ? trimXmlWhitespace(v) : v)
           }
           cfg.onRoot({
             name: rawName,
@@ -1642,27 +1084,24 @@ function createElementStreamScanner(options, ready) {
         if (captureStartDepth === 0 && matcher(path, outName)) {
           captureStartDepth = depth
         }
-
         if (captureStartDepth > 0) {
           /** @type {Record<string, any> | undefined} */
           let elemObj
           /** @type {Map<string, string> | undefined} */
-          let strippedAttrSources
-          const keys = Object.keys(attributes)
-          for (let i = 0; i < keys.length; i++) {
-            const k = keys[i]
-            const isNs = k === 'xmlns' || k.startsWith('xmlns:')
-            if (ignoreNsDecls && isNs) continue
+          let strippedSources
+          for (const k of Object.keys(attributes)) {
+            if (ignoreNsDecls && (k === 'xmlns' || k.startsWith('xmlns:'))) {
+              continue
+            }
             if (elemObj === undefined) elemObj = createRecord(nullProto)
-            const rawVal = attributes[k]
-            const outVal = trimAttrs ? trimXmlWhitespace(rawVal) : rawVal
-            strippedAttrSources = setObjectAttribute(
+            const v = attributes[k]
+            strippedSources = setObjectAttribute(
               elemObj,
               k,
-              outVal,
+              trimAttrs ? trimXmlWhitespace(v) : v,
               attrPrefix,
               stripNs,
-              strippedAttrSources
+              strippedSources
             )
           }
           capNameStack.push(outName)
@@ -1674,8 +1113,12 @@ function createElementStreamScanner(options, ready) {
       onText(text) {
         if (captureStartDepth === 0) return
         const top = capTextStack.length - 1
-        if (trimText && capTextStack[top].length === 0) {
-          if (isAllXmlWhitespace(text, 0, text.length)) return
+        if (
+          trimText &&
+          capTextStack[top].length === 0 &&
+          isAllXmlWhitespace(text, 0, text.length)
+        ) {
+          return
         }
         capTextStack[top] =
           capTextStack[top].length === 0 ? text : capTextStack[top] + text
@@ -1688,7 +1131,7 @@ function createElementStreamScanner(options, ready) {
           capTextStack[top].length === 0 ? value : capTextStack[top] + value
       },
 
-      onCloseTag(_rawName) {
+      onCloseTag() {
         const depth = path.length
         if (captureStartDepth > 0) {
           const top = capNameStack.length - 1
@@ -1696,15 +1139,12 @@ function createElementStreamScanner(options, ready) {
           const elemObj = capObjStack[top]
           const rawText = capTextStack[top]
           const finalText = trimText ? trimXmlWhitespace(rawText) : rawText
-
           /** @type {Record<string, any> | string} */
           let elemValue
           if (elemObj === undefined) {
             elemValue = finalText
           } else {
-            if (finalText.length > 0) {
-              setSafeProp(elemObj, textKey, finalText)
-            }
+            if (finalText.length > 0) setSafeProp(elemObj, textKey, finalText)
             elemValue = elemObj
           }
 
@@ -1713,11 +1153,7 @@ function createElementStreamScanner(options, ready) {
           capTextStack.pop()
 
           if (depth === captureStartDepth) {
-            ready.push({
-              name: elemKey,
-              path: path.slice(),
-              value: elemValue,
-            })
+            ready.push({ name: elemKey, path: path.slice(), value: elemValue })
             captureStartDepth = 0
           } else {
             const parentIdx = capObjStack.length - 1
@@ -1755,34 +1191,25 @@ export function* streamElementsSync(source, options) {
   if (typeof source === 'string' || source instanceof Uint8Array) {
     scanner.write(source)
     scanner.end()
-    for (let i = 0; i < ready.length; i++) {
-      yield ready[i]
-    }
+    yield* ready
     return
   }
 
   for (const chunk of source) {
     scanner.write(chunk)
     if (ready.length > 0) {
-      for (let i = 0; i < ready.length; i++) {
-        yield ready[i]
-      }
+      yield* ready
       ready.length = 0
     }
   }
   scanner.end()
-  for (let i = 0; i < ready.length; i++) {
-    yield ready[i]
-  }
+  yield* ready
 }
 
 /**
  * Asynchronously stream matched XML elements from an `AsyncIterable`,
  * `ReadableStream`, or sync `Iterable` of `string | Uint8Array` chunks in
  * O(depth + single matched element) memory.
- *
- * Ideal for large repeating-record documents such as CAMT.053 (`<Ntry>`) or
- * IBKR Flex (`<CashTransaction>`).
  *
  * @param {AsyncIterable<string | Uint8Array> | ReadableStream<Uint8Array | string> | Iterable<string | Uint8Array>} source
  * @param {StreamElementsOptions} options
@@ -1793,7 +1220,6 @@ export async function* streamElements(source, options) {
   const ready = []
   const scanner = createElementStreamScanner(options, ready)
 
-  // Handle Web ReadableStream via reader fallback if not directly AsyncIterable.
   if (
     typeof source === 'object' &&
     source !== null &&
@@ -1813,9 +1239,7 @@ export async function* streamElements(source, options) {
         }
         scanner.write(value)
         if (ready.length > 0) {
-          for (let i = 0; i < ready.length; i++) {
-            yield ready[i]
-          }
+          yield* ready
           ready.length = 0
         }
       }
@@ -1839,9 +1263,7 @@ export async function* streamElements(source, options) {
     )) {
       scanner.write(chunk)
       if (ready.length > 0) {
-        for (let i = 0; i < ready.length; i++) {
-          yield ready[i]
-        }
+        yield* ready
         ready.length = 0
       }
     }
@@ -1849,16 +1271,12 @@ export async function* streamElements(source, options) {
     for (const chunk of /** @type {Iterable<string | Uint8Array>} */ (source)) {
       scanner.write(chunk)
       if (ready.length > 0) {
-        for (let i = 0; i < ready.length; i++) {
-          yield ready[i]
-        }
+        yield* ready
         ready.length = 0
       }
     }
   }
 
   scanner.end()
-  for (let i = 0; i < ready.length; i++) {
-    yield ready[i]
-  }
+  yield* ready
 }

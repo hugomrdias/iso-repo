@@ -7,21 +7,19 @@
  * @module
  */
 
-import { ASCII_FLAGS, FLAG_WS, isXmlWhitespace } from './chars.js'
 import {
-  createRecord,
   isAllXmlWhitespace,
-  readAttributeValue,
+  isXmlDeclStart,
   readElementText,
   resolveInputConfig,
   scanCdata,
+  scanCloseTag,
   scanComment,
   scanName,
   scanPI,
+  scanTagAttributes,
   scanXmlDecl,
-  setSafeProp,
   skipDoctype,
-  skipWs,
   validateAndPushNamespaceScope,
 } from './core.js'
 import { advanceLocationCursor, xmlErrorAt } from './errors.js'
@@ -76,10 +74,9 @@ function resolveParseConfig(options) {
     const cached = parseConfigCache.get(options)
     if (cached !== undefined) return cached
   }
-  const base = resolveInputConfig(options)
   /** @type {ResolvedParseConfig} */
   const cfg = {
-    ...base,
+    ...resolveInputConfig(options),
     preserveComments: options.preserveComments ?? true,
     preserveProcessingInstructions:
       options.preserveProcessingInstructions ?? true,
@@ -88,9 +85,7 @@ function resolveParseConfig(options) {
     includeLocations: options.includeLocations ?? false,
     nullPrototype: options.nullPrototype ?? false,
   }
-  if (isFrozen) {
-    parseConfigCache.set(options, cfg)
-  }
+  if (isFrozen) parseConfigCache.set(options, cfg)
   return cfg
 }
 
@@ -109,14 +104,12 @@ export function parse(input, options) {
 
   /** @type {EntityBudget} */
   const budget = { expansions: 0, expandedChars: 0 }
-
   /** @type {XmlDeclaration | undefined} */
   let declaration
   /** @type {XmlElementNode | undefined} */
   let root
   /** @type {(XmlElementNode | XmlCommentNode | XmlProcessingInstructionNode)[]} */
   const docChildren = []
-
   /** @type {XmlElementNode[]} */
   const stack = []
   /** @type {Map<string, string>[]} */
@@ -127,16 +120,46 @@ export function parse(input, options) {
   let nodeCount = 0
   const locCursor = { offset: 0, line: 1, column: 1 }
 
-  // Optional XML declaration at offset 0 (after BOM).
-  if (
-    len >= 6 &&
-    xml.charCodeAt(0) === 60 &&
-    xml.charCodeAt(1) === 63 &&
-    xml.charCodeAt(2) === 120 &&
-    xml.charCodeAt(3) === 109 &&
-    xml.charCodeAt(4) === 108 &&
-    (isXmlWhitespace(xml.charCodeAt(5)) || xml.charCodeAt(5) === 63)
-  ) {
+  /**
+   * @param {number} offset
+   */
+  function bumpNodes(offset) {
+    nodeCount++
+    if (nodeCount > cfg.maxNodes) {
+      throw xmlErrorAt(
+        'max-nodes',
+        'XML document exceeds maximum node count',
+        xml,
+        offset
+      )
+    }
+  }
+
+  /**
+   * @param {XmlElementNode} parent
+   * @param {string} value
+   * @param {number} offset
+   */
+  function appendText(parent, value, offset) {
+    const children = parent.children
+    const prev = children.length > 0 ? children[children.length - 1] : undefined
+    if (prev !== undefined && prev.type === 'text' && !cfg.includeLocations) {
+      prev.value += value
+    } else {
+      bumpNodes(offset)
+      /** @type {XmlChildNode} */
+      const node = cfg.includeLocations
+        ? {
+            type: 'text',
+            value,
+            loc: advanceLocationCursor(xml, offset, locCursor),
+          }
+        : { type: 'text', value }
+      children.push(node)
+    }
+  }
+
+  if (isXmlDeclStart(xml, len)) {
     const res = scanXmlDecl(xml, len)
     declaration = res.decl
     pos = res.nextPos
@@ -145,7 +168,6 @@ export function parse(input, options) {
   while (pos < len) {
     const lt = xml.indexOf('<', pos)
     if (lt === -1) {
-      // Trailing content after last tag: must be whitespace only and outside elements.
       if (stack.length > 0) {
         throw xmlErrorAt('unclosed-tag', 'Unclosed XML element', xml, pos)
       }
@@ -160,7 +182,6 @@ export function parse(input, options) {
       break
     }
 
-    // Handle text between pos and lt.
     if (lt > pos) {
       if (stack.length === 0) {
         if (!isAllXmlWhitespace(xml, pos, lt)) {
@@ -174,48 +195,21 @@ export function parse(input, options) {
       } else if (
         !(cfg.ignoreWhitespaceText && isAllXmlWhitespace(xml, pos, lt))
       ) {
-        const textVal = readElementText(xml, pos, lt, cfg, budget)
-        const parent = stack[stack.length - 1]
-        const children = parent.children
-        const prev =
-          children.length > 0 ? children[children.length - 1] : undefined
-        if (
-          prev !== undefined &&
-          prev.type === 'text' &&
-          !cfg.includeLocations
-        ) {
-          prev.value += textVal
-        } else {
-          nodeCount++
-          if (nodeCount > cfg.maxNodes) {
-            throw xmlErrorAt(
-              'max-nodes',
-              'XML document exceeds maximum node count',
-              xml,
-              pos
-            )
-          }
-          /** @type {XmlChildNode} */
-          const node = cfg.includeLocations
-            ? {
-                type: 'text',
-                value: textVal,
-                loc: advanceLocationCursor(xml, pos, locCursor),
-              }
-            : { type: 'text', value: textVal }
-          children.push(node)
-        }
+        appendText(
+          stack[stack.length - 1],
+          readElementText(xml, pos, lt, cfg, budget),
+          pos
+        )
       }
     }
 
-    // Now at '<' (index lt).
     const nextIdx = lt + 1
     if (nextIdx >= len) {
       throw xmlErrorAt('unexpected-eof', 'Unexpected end of XML input', xml, lt)
     }
     const c1 = xml.charCodeAt(nextIdx)
 
-    // 1. Closing tag: </name>
+    // 1. Closing tag
     if (c1 === 47) {
       if (stack.length === 0) {
         throw xmlErrorAt(
@@ -225,50 +219,13 @@ export function parse(input, options) {
           lt
         )
       }
-      const expected = stack[stack.length - 1].name
-      const nameStart = lt + 2
-      const expectedEnd = nameStart + expected.length
-
-      // Fast path: match expected tag name directly without slicing.
-      let afterName = expectedEnd
-      if (
-        expectedEnd <= len &&
-        xml.startsWith(expected, nameStart) &&
-        (expectedEnd === len ||
-          xml.charCodeAt(expectedEnd) === 62 ||
-          isXmlWhitespace(xml.charCodeAt(expectedEnd)))
-      ) {
-        // Matched expected tag name.
-      } else {
-        const nameEnd = scanName(xml, nameStart, len)
-        if (nameEnd === nameStart) {
-          throw xmlErrorAt(
-            'invalid-name',
-            'Invalid closing tag name',
-            xml,
-            nameStart
-          )
-        }
-        throw xmlErrorAt('mismatched-tag', 'Mismatched closing tag', xml, lt)
-      }
-
-      afterName = skipWs(xml, afterName, len)
-      if (afterName >= len || xml.charCodeAt(afterName) !== 62) {
-        throw xmlErrorAt(
-          'unclosed-tag',
-          'Expected ">" at end of closing tag',
-          xml,
-          afterName
-        )
-      }
-
+      pos = scanCloseTag(xml, lt, len, stack[stack.length - 1].name)
       stack.pop()
       if (cfg.namespaces) nsStack.pop()
-      pos = afterName + 1
       continue
     }
 
-    // 2. Markup declaration / comment / CDATA: <! ...
+    // 2. Comment / CDATA / DOCTYPE / ENTITY
     if (c1 === 33) {
       if (xml.startsWith('<!--', lt)) {
         const res = scanComment(
@@ -278,15 +235,7 @@ export function parse(input, options) {
           cfg.preserveComments
         )
         if (cfg.preserveComments) {
-          nodeCount++
-          if (nodeCount > cfg.maxNodes) {
-            throw xmlErrorAt(
-              'max-nodes',
-              'XML document exceeds maximum node count',
-              xml,
-              lt
-            )
-          }
+          bumpNodes(lt)
           /** @type {XmlCommentNode} */
           const comment = cfg.includeLocations
             ? {
@@ -295,11 +244,8 @@ export function parse(input, options) {
                 loc: advanceLocationCursor(xml, lt, locCursor),
               }
             : { type: 'comment', value: res.value }
-          if (stack.length > 0) {
-            stack[stack.length - 1].children.push(comment)
-          } else {
-            docChildren.push(comment)
-          }
+          if (stack.length > 0) stack[stack.length - 1].children.push(comment)
+          else docChildren.push(comment)
         }
         pos = res.nextPos
         continue
@@ -317,15 +263,7 @@ export function parse(input, options) {
         const res = scanCdata(xml, lt + 9, cfg.strictChars)
         const parent = stack[stack.length - 1]
         if (cfg.preserveCdata) {
-          nodeCount++
-          if (nodeCount > cfg.maxNodes) {
-            throw xmlErrorAt(
-              'max-nodes',
-              'XML document exceeds maximum node count',
-              xml,
-              lt
-            )
-          }
+          bumpNodes(lt)
           parent.children.push(
             cfg.includeLocations
               ? {
@@ -336,35 +274,7 @@ export function parse(input, options) {
               : { type: 'cdata', value: res.value }
           )
         } else {
-          const children = parent.children
-          const prev =
-            children.length > 0 ? children[children.length - 1] : undefined
-          if (
-            prev !== undefined &&
-            prev.type === 'text' &&
-            !cfg.includeLocations
-          ) {
-            prev.value += res.value
-          } else {
-            nodeCount++
-            if (nodeCount > cfg.maxNodes) {
-              throw xmlErrorAt(
-                'max-nodes',
-                'XML document exceeds maximum node count',
-                xml,
-                lt
-              )
-            }
-            children.push(
-              cfg.includeLocations
-                ? {
-                    type: 'text',
-                    value: res.value,
-                    loc: advanceLocationCursor(xml, lt, locCursor),
-                  }
-                : { type: 'text', value: res.value }
-            )
-          }
+          appendText(parent, res.value, lt)
         }
         pos = res.nextPos
         continue
@@ -411,7 +321,7 @@ export function parse(input, options) {
       )
     }
 
-    // 3. Processing instruction: <?target ...?>
+    // 3. Processing instruction
     if (c1 === 63) {
       const res = scanPI(
         xml,
@@ -421,15 +331,7 @@ export function parse(input, options) {
         cfg.preserveProcessingInstructions
       )
       if (cfg.preserveProcessingInstructions) {
-        nodeCount++
-        if (nodeCount > cfg.maxNodes) {
-          throw xmlErrorAt(
-            'max-nodes',
-            'XML document exceeds maximum node count',
-            xml,
-            lt
-          )
-        }
+        bumpNodes(lt)
         /** @type {XmlProcessingInstructionNode} */
         const pi = cfg.includeLocations
           ? {
@@ -439,17 +341,14 @@ export function parse(input, options) {
               loc: advanceLocationCursor(xml, lt, locCursor),
             }
           : { type: 'pi', target: res.target, value: res.value }
-        if (stack.length > 0) {
-          stack[stack.length - 1].children.push(pi)
-        } else {
-          docChildren.push(pi)
-        }
+        if (stack.length > 0) stack[stack.length - 1].children.push(pi)
+        else docChildren.push(pi)
       }
       pos = res.nextPos
       continue
     }
 
-    // 4. Opening or self-closing element tag: <name ...> or <name .../>
+    // 4. Opening or self-closing tag
     if (stack.length === 0 && root !== undefined) {
       throw xmlErrorAt(
         'multiple-roots',
@@ -458,151 +357,25 @@ export function parse(input, options) {
         lt
       )
     }
-
     const nameEnd = scanName(xml, nextIdx, len)
     if (nameEnd === nextIdx) {
       throw xmlErrorAt('invalid-name', 'Invalid element tag name', xml, nextIdx)
     }
     const name = xml.slice(nextIdx, nameEnd)
+    bumpNodes(lt)
 
-    nodeCount++
-    if (nodeCount > cfg.maxNodes) {
-      throw xmlErrorAt(
-        'max-nodes',
-        'XML document exceeds maximum node count',
-        xml,
-        lt
-      )
-    }
-
-    /** @type {Record<string, string>} */
-    const attributes = createRecord(cfg.nullPrototype)
-    let attrCount = 0
-    let cur = nameEnd
-    let selfClosing = false
-    let tagClosed = false
-
-    while (cur < len) {
-      const ch = xml.charCodeAt(cur)
-      if (ch === 62) {
-        cur++
-        tagClosed = true
-        break
-      }
-      if (ch === 47) {
-        if (cur + 1 >= len || xml.charCodeAt(cur + 1) !== 62) {
-          throw xmlErrorAt(
-            'unclosed-tag',
-            'Expected ">" after "/" in self-closing tag',
-            xml,
-            cur
-          )
-        }
-        selfClosing = true
-        tagClosed = true
-        cur += 2
-        break
-      }
-      if (ch >= 128 || (ASCII_FLAGS[ch] & FLAG_WS) === 0) {
-        throw xmlErrorAt(
-          'invalid-attribute',
-          'Expected whitespace before attribute name',
-          xml,
-          cur
-        )
-      }
-
-      cur = skipWs(xml, cur + 1, len)
-      if (cur >= len) {
-        throw xmlErrorAt('unclosed-tag', 'Unterminated start tag', xml, lt)
-      }
-      const next = xml.charCodeAt(cur)
-      if (next === 62) {
-        cur++
-        tagClosed = true
-        break
-      }
-      if (next === 47) {
-        if (cur + 1 >= len || xml.charCodeAt(cur + 1) !== 62) {
-          throw xmlErrorAt(
-            'unclosed-tag',
-            'Expected ">" after "/" in self-closing tag',
-            xml,
-            cur
-          )
-        }
-        selfClosing = true
-        tagClosed = true
-        cur += 2
-        break
-      }
-
-      const attrNameEnd = scanName(xml, cur, len)
-      if (attrNameEnd === cur) {
-        throw xmlErrorAt('invalid-name', 'Invalid attribute name', xml, cur)
-      }
-      const attrName = xml.slice(cur, attrNameEnd)
-      if (Object.hasOwn(attributes, attrName)) {
-        throw xmlErrorAt(
-          'duplicate-attribute',
-          'Duplicate attribute name',
-          xml,
-          cur
-        )
-      }
-      attrCount++
-      if (attrCount > cfg.maxAttributes) {
-        throw xmlErrorAt(
-          'max-attributes',
-          'Element exceeds maximum attribute count',
-          xml,
-          cur
-        )
-      }
-
-      cur = skipWs(xml, attrNameEnd, len)
-      if (cur >= len || xml.charCodeAt(cur) !== 61) {
-        throw xmlErrorAt(
-          'invalid-attribute',
-          'Expected "=" after attribute name',
-          xml,
-          cur
-        )
-      }
-      cur = skipWs(xml, cur + 1, len)
-      if (cur >= len) {
-        throw xmlErrorAt(
-          'invalid-attribute',
-          'Missing attribute value',
-          xml,
-          cur
-        )
-      }
-      const quote = xml.charCodeAt(cur)
-      if (quote !== 34 && quote !== 39) {
-        throw xmlErrorAt(
-          'invalid-attribute',
-          'Attribute value must be quoted',
-          xml,
-          cur
-        )
-      }
-      const attrVal = readAttributeValue(xml, cur + 1, len, quote, cfg, budget)
-      setSafeProp(attributes, attrName, attrVal.value)
-      cur = attrVal.nextPos
-    }
-
-    if (!tagClosed) {
-      throw xmlErrorAt('unclosed-tag', 'Unterminated start tag', xml, lt)
-    }
+    const { attributes, selfClosing, nextPos } = scanTagAttributes(
+      xml,
+      lt,
+      nameEnd,
+      len,
+      cfg,
+      budget,
+      cfg.nullPrototype
+    )
 
     /** @type {XmlElementNode} */
-    const elem = {
-      type: 'element',
-      name,
-      attributes,
-      children: [],
-    }
+    const elem = { type: 'element', name, attributes, children: [] }
     if (cfg.includeLocations) {
       elem.loc = advanceLocationCursor(xml, lt, locCursor)
     }
@@ -617,9 +390,8 @@ export function parse(input, options) {
       )
       if (nsInfo.prefix !== '') elem.prefix = nsInfo.prefix
       elem.localName = nsInfo.localName
-      if (nsInfo.namespaceUri !== undefined) {
+      if (nsInfo.namespaceUri !== undefined)
         elem.namespaceUri = nsInfo.namespaceUri
-      }
       if (selfClosing) nsStack.pop()
     }
 
@@ -631,19 +403,15 @@ export function parse(input, options) {
         lt
       )
     }
-
     if (stack.length === 0) {
       root = elem
       docChildren.push(elem)
     } else {
       stack[stack.length - 1].children.push(elem)
     }
+    if (!selfClosing) stack.push(elem)
 
-    if (!selfClosing) {
-      stack.push(elem)
-    }
-
-    pos = cur
+    pos = nextPos
   }
 
   if (stack.length > 0) {
@@ -654,13 +422,7 @@ export function parse(input, options) {
   }
 
   /** @type {XmlDocumentNode} */
-  const doc = {
-    type: 'document',
-    root,
-    children: docChildren,
-  }
-  if (declaration !== undefined) {
-    doc.declaration = declaration
-  }
+  const doc = { type: 'document', root, children: docChildren }
+  if (declaration !== undefined) doc.declaration = declaration
   return doc
 }

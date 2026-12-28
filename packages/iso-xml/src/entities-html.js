@@ -163,6 +163,35 @@ function decodeHtmlCodePoint(cp) {
 }
 
 /**
+ * Parse a decimal or hex numeric body starting right after `#` inside `str`.
+ * Returns `{ cp, end }` or `undefined` if no digits were found.
+ *
+ * @param {string} str
+ * @param {number} start - Index right after `#`
+ * @param {number} endLimit
+ * @returns {{ cp: number, end: number } | undefined}
+ */
+function parseHtmlNumeric(str, start, endLimit) {
+  if (start >= endLimit) return undefined
+  const c0 = str.charCodeAt(start)
+  const isHex = c0 === 120 || c0 === 88
+  let i = isHex ? start + 1 : start
+  const digitStart = i
+  let cp = 0
+  while (i < endLimit) {
+    const c = str.charCodeAt(i)
+    let d = -1
+    if (c >= 48 && c <= 57) d = c - 48
+    else if (isHex && c >= 65 && c <= 70) d = c - 55
+    else if (isHex && c >= 97 && c <= 102) d = c - 87
+    else break
+    cp = Math.min(0x110000, cp * (isHex ? 16 : 10) + d)
+    i++
+  }
+  return i > digitStart ? { cp, end: i } : undefined
+}
+
+/**
  * Decode a single HTML5 named or numeric character reference (with or without
  * leading `&` and trailing `;`). Returns `undefined` if unknown/invalid.
  *
@@ -174,43 +203,17 @@ export function decodeHtmlEntity(name) {
   if (body.startsWith('&')) body = body.slice(1)
   if (body.endsWith(';')) body = body.slice(0, -1)
   if (body.length === 0) return undefined
-
   if (body.charCodeAt(0) === 35) {
-    const len = body.length
-    if (len < 2) return undefined
-    let cp = 0
-    const c1 = body.charCodeAt(1)
-    if (c1 === 120 || c1 === 88) {
-      if (len < 3) return undefined
-      for (let i = 2; i < len; i++) {
-        const c = body.charCodeAt(i)
-        let digit = -1
-        if (c >= 48 && c <= 57) digit = c - 48
-        else if (c >= 65 && c <= 70) digit = c - 55
-        else if (c >= 97 && c <= 102) digit = c - 87
-        else return undefined
-        cp = Math.min(0x110000, cp * 16 + digit)
-      }
-    } else {
-      for (let i = 1; i < len; i++) {
-        const c = body.charCodeAt(i)
-        if (c < 48 || c > 57) return undefined
-        cp = Math.min(0x110000, cp * 10 + (c - 48))
-      }
-    }
-    return decodeHtmlCodePoint(cp)
+    const parsed = parseHtmlNumeric(body, 1, body.length)
+    return parsed !== undefined && parsed.end === body.length
+      ? decodeHtmlCodePoint(parsed.cp)
+      : undefined
   }
-
   return getHtmlTable().get(body)
 }
 
 /**
  * Decode HTML5 named and numeric character references in `text`.
- *
- * Fast-paths when no `&` is present (returns `text` untouched).
- * Follows WHATWG HTML5 decoding rules, including multi-codepoint entities,
- * Windows-1252 C1 control remapping, and optional legacy semicolon-less refs
- * (disabled when `options.strict` is `true`).
  *
  * @param {string} text
  * @param {UnescapeHtmlOptions} [options]
@@ -236,42 +239,19 @@ export function unescapeHtml(text, options) {
     }
 
     const c1 = text.charCodeAt(next)
+    let consumed = false
+
     if (c1 === 35) {
-      // Numeric character reference: &#digits; or &#x/Xhex;
-      const c2 = next + 1 < len ? text.charCodeAt(next + 1) : 0
-      const isHex = c2 === 120 || c2 === 88
-      let i = isHex ? next + 2 : next + 1
-      const digitStart = i
-      let cp = 0
-      if (isHex) {
-        while (i < len) {
-          const c = text.charCodeAt(i)
-          let d = -1
-          if (c >= 48 && c <= 57) d = c - 48
-          else if (c >= 65 && c <= 70) d = c - 55
-          else if (c >= 97 && c <= 102) d = c - 87
-          else break
-          cp = Math.min(0x110000, cp * 16 + d)
-          i++
+      const parsed = parseHtmlNumeric(text, next + 1, len)
+      if (parsed !== undefined) {
+        const hasSemi = parsed.end < len && text.charCodeAt(parsed.end) === 59
+        if (hasSemi || !strict) {
+          out += decodeHtmlCodePoint(parsed.cp)
+          pos = hasSemi ? parsed.end + 1 : parsed.end
+          consumed = true
         }
-      } else {
-        while (i < len) {
-          const c = text.charCodeAt(i)
-          if (c < 48 || c > 57) break
-          cp = Math.min(0x110000, cp * 10 + (c - 48))
-          i++
-        }
-      }
-      const hasSemi = i < len && text.charCodeAt(i) === 59
-      if (i > digitStart && (hasSemi || !strict)) {
-        out += decodeHtmlCodePoint(cp)
-        pos = hasSemi ? i + 1 : i
-      } else {
-        out += '&'
-        pos = next
       }
     } else if ((c1 >= 65 && c1 <= 90) || (c1 >= 97 && c1 <= 122)) {
-      // Named character reference
       const maxEnd = Math.min(len, next + MAX_ENTITY_NAME_LEN)
       let i = next
       while (i < maxEnd) {
@@ -287,53 +267,28 @@ export function unescapeHtml(text, options) {
         }
       }
       if (i < len && text.charCodeAt(i) === 59) {
-        const name = text.slice(next, i)
-        const mapped = table.get(name)
+        const mapped = table.get(text.slice(next, i))
         if (mapped !== undefined) {
           out += mapped
           pos = i + 1
-        } else if (legacy === undefined) {
-          out += '&'
-          pos = next
-        } else {
-          // Try longest legacy prefix without semicolon (e.g. "&notit;" -> "¬it;")
-          let matched = false
-          const lim = Math.min(i - next, MAX_LEGACY_NAME_LEN)
-          for (let l = lim; l >= 2; l--) {
-            const prefix = text.slice(next, next + l)
-            if (legacy.has(prefix)) {
-              out += /** @type {string} */ (table.get(prefix))
-              pos = next + l
-              matched = true
-              break
-            }
-          }
-          if (!matched) {
-            out += '&'
-            pos = next
-          }
+          consumed = true
         }
-      } else if (legacy === undefined) {
-        out += '&'
-        pos = next
-      } else {
-        let matched = false
+      }
+      if (!consumed && legacy !== undefined) {
         const lim = Math.min(i - next, MAX_LEGACY_NAME_LEN)
         for (let l = lim; l >= 2; l--) {
           const prefix = text.slice(next, next + l)
           if (legacy.has(prefix)) {
             out += /** @type {string} */ (table.get(prefix))
             pos = next + l
-            matched = true
+            consumed = true
             break
           }
         }
-        if (!matched) {
-          out += '&'
-          pos = next
-        }
       }
-    } else {
+    }
+
+    if (!consumed) {
       out += '&'
       pos = next
     }

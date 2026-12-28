@@ -31,31 +31,40 @@ import { encodeUtf8 } from './utf8.js'
  * } from './types.js'
  */
 
+/** @typedef {{ kind: number, node?: XmlChildNode, name?: string, depth: number, inline: boolean }} AstTask */
+/** @typedef {{ kind: number, name: string, value?: unknown, depth: number, inline: boolean }} ObjTask */
+
 /**
- * @param {string | number | false | undefined} indent
- * @returns {string}
+ * @param {StringifyOptions | XmlWriterOptions | undefined} options
  */
-function resolveIndent(indent) {
-  if (
-    indent === undefined ||
-    indent === false ||
-    indent === '' ||
-    indent === 0
+function resolveCommonOptions(options) {
+  const rawIndent = options?.indent
+  let indent = ''
+  if (typeof rawIndent === 'string') {
+    indent = rawIndent
+  } else if (
+    typeof rawIndent === 'number' &&
+    Number.isSafeInteger(rawIndent) &&
+    rawIndent > 0
   ) {
-    return ''
-  }
-  if (typeof indent === 'string') return indent
-  if (
-    typeof indent === 'number' &&
-    Number.isSafeInteger(indent) &&
-    indent > 0
+    indent = ' '.repeat(rawIndent)
+  } else if (
+    rawIndent !== undefined &&
+    rawIndent !== false &&
+    rawIndent !== 0
   ) {
-    return ' '.repeat(indent)
+    throw new XmlError(
+      'invalid-options',
+      'indent must be a string, positive integer, or false'
+    )
   }
-  throw new XmlError(
-    'invalid-options',
-    'indent must be a string, positive integer, or false'
-  )
+  return {
+    indent,
+    newline: options?.newline ?? '\n',
+    sortAttributes: options?.sortAttributes ?? false,
+    strict: options?.strict ?? true,
+    maxDepth: validateLimit(options?.maxDepth, DEFAULT_MAX_DEPTH, 'maxDepth'),
+  }
 }
 
 /**
@@ -80,15 +89,12 @@ function assertValidChars(str, strict) {
  * @param {string} kind
  */
 function assertValidName(name, strict, kind) {
-  if (!strict) return
-  if (!isValidXmlName(name)) {
+  if (strict && !isValidXmlName(name)) {
     throw new XmlError('serialization-error', `Invalid XML ${kind} name`)
   }
 }
 
 /**
- * Format an XML declaration (`<?xml version="1.0"...?>`).
- *
  * @param {XmlDeclaration} decl
  * @param {boolean} strict
  * @returns {string}
@@ -124,8 +130,6 @@ function formatDeclaration(decl, strict) {
 }
 
 /**
- * Format element attributes into ` k="v" ...`.
- *
  * @param {Record<string, string> | undefined} attributes
  * @param {boolean} sortAttributes
  * @param {boolean} strict
@@ -135,9 +139,7 @@ function formatAttributes(attributes, sortAttributes, strict) {
   if (attributes === undefined) return ''
   const keys = Object.keys(attributes)
   if (keys.length === 0) return ''
-  if (sortAttributes && keys.length > 1) {
-    keys.sort()
-  }
+  if (sortAttributes && keys.length > 1) keys.sort()
   let out = ''
   for (let i = 0; i < keys.length; i++) {
     const k = keys[i]
@@ -152,24 +154,18 @@ function formatAttributes(attributes, sortAttributes, strict) {
 }
 
 /**
- * Format a CDATA section, safely splitting any embedded `]]>` sequence into
- * `]]]]><![CDATA[>`.
- *
  * @param {string} value
  * @param {boolean} strict
  * @returns {string}
  */
 function formatCdata(value, strict) {
   assertValidChars(value, strict)
-  if (value.indexOf(']]>') === -1) {
-    return `<![CDATA[${value}]]>`
-  }
-  return `<![CDATA[${value.replaceAll(']]>', ']]]]><![CDATA[>')}]]>`
+  return value.indexOf(']]>') === -1
+    ? `<![CDATA[${value}]]>`
+    : `<![CDATA[${value.replaceAll(']]>', ']]]]><![CDATA[>')}]]>`
 }
 
 /**
- * Format an XML comment, rejecting `--` and trailing `-` in strict mode.
- *
  * @param {string} value
  * @param {boolean} strict
  * @returns {string}
@@ -186,8 +182,6 @@ function formatComment(value, strict) {
 }
 
 /**
- * Format a processing instruction (`<?target data?>`).
- *
  * @param {string} target
  * @param {string} value
  * @param {boolean} strict
@@ -201,9 +195,7 @@ function formatPI(target, value, strict) {
       'Processing instruction target "xml" is reserved'
     )
   }
-  if (value.length === 0) {
-    return `<?${target}?>`
-  }
+  if (value.length === 0) return `<?${target}?>`
   assertValidChars(value, strict)
   if (strict && value.indexOf('?>') !== -1) {
     throw new XmlError(
@@ -216,9 +208,6 @@ function formatPI(target, value, strict) {
 
 /**
  * Imperative, streaming XML 1.0 writer.
- *
- * Supports optional indentation, deterministic attribute sorting, strict XML
- * 1.0 validation, and chunked streaming via `options.onChunk`.
  */
 export class XmlWriter {
   /** @type {string} */
@@ -239,11 +228,9 @@ export class XmlWriter {
   /** @type {string[]} */
   #stack = []
   /** @type {boolean[]} */
-  #hasContent = []
+  #hasElem = []
   /** @type {boolean[]} */
-  #hasElementChild = []
-  /** @type {boolean[]} */
-  #hasTextChild = []
+  #hasText = []
   /** @type {boolean} */
   #hasOutput = false
 
@@ -251,36 +238,28 @@ export class XmlWriter {
    * @param {XmlWriterOptions} [options]
    */
   constructor(options) {
-    this.#indent = resolveIndent(options?.indent)
-    this.#newline = options?.newline ?? '\n'
-    this.#sortAttributes = options?.sortAttributes ?? false
-    this.#strict = options?.strict ?? true
-    this.#maxDepth = validateLimit(
-      options?.maxDepth,
-      DEFAULT_MAX_DEPTH,
-      'maxDepth'
-    )
+    const cfg = resolveCommonOptions(options)
+    this.#indent = cfg.indent
+    this.#newline = cfg.newline
+    this.#sortAttributes = cfg.sortAttributes
+    this.#strict = cfg.strict
+    this.#maxDepth = cfg.maxDepth
     this.#onChunk = options?.onChunk
   }
 
-  /**
-   * @param {string} str
-   */
+  /** @param {string} str */
   #emit(str) {
     if (str.length === 0) return
     this.#hasOutput = true
-    if (this.#onChunk === undefined) {
-      this.#chunks.push(str)
-    } else {
-      this.#onChunk(str)
-    }
+    if (this.#onChunk === undefined) this.#chunks.push(str)
+    else this.#onChunk(str)
   }
 
   #emitBlockIndent() {
     if (this.#indent.length === 0) return
     const depth = this.#stack.length
     if (depth > 0) {
-      if (!this.#hasTextChild[depth - 1]) {
+      if (!this.#hasText[depth - 1]) {
         this.#emit(this.#newline + this.#indent.repeat(depth))
       }
     } else if (this.#hasOutput) {
@@ -289,8 +268,6 @@ export class XmlWriter {
   }
 
   /**
-   * Write an XML declaration (`<?xml version="1.0" encoding="UTF-8"?>`).
-   *
    * @param {XmlDeclaration} [decl]
    * @returns {this}
    */
@@ -306,8 +283,6 @@ export class XmlWriter {
   }
 
   /**
-   * Write an opening element tag (`<name ...>`).
-   *
    * @param {string} name
    * @param {Record<string, string>} [attributes]
    * @returns {this}
@@ -320,11 +295,7 @@ export class XmlWriter {
         'XML output exceeds maximum nesting depth'
       )
     }
-    const parentIdx = this.#stack.length - 1
-    if (parentIdx >= 0) {
-      this.#hasContent[parentIdx] = true
-      this.#hasElementChild[parentIdx] = true
-    }
+    if (this.#stack.length > 0) this.#hasElem[this.#stack.length - 1] = true
     this.#emitBlockIndent()
     const attrs = formatAttributes(
       attributes,
@@ -333,15 +304,12 @@ export class XmlWriter {
     )
     this.#emit(`<${name}${attrs}>`)
     this.#stack.push(name)
-    this.#hasContent.push(false)
-    this.#hasElementChild.push(false)
-    this.#hasTextChild.push(false)
+    this.#hasElem.push(false)
+    this.#hasText.push(false)
     return this
   }
 
   /**
-   * Write a self-closing empty element tag (`<name .../>`).
-   *
    * @param {string} name
    * @param {Record<string, string>} [attributes]
    * @returns {this}
@@ -354,11 +322,7 @@ export class XmlWriter {
         'XML output exceeds maximum nesting depth'
       )
     }
-    const parentIdx = this.#stack.length - 1
-    if (parentIdx >= 0) {
-      this.#hasContent[parentIdx] = true
-      this.#hasElementChild[parentIdx] = true
-    }
+    if (this.#stack.length > 0) this.#hasElem[this.#stack.length - 1] = true
     this.#emitBlockIndent()
     const attrs = formatAttributes(
       attributes,
@@ -369,87 +333,47 @@ export class XmlWriter {
     return this
   }
 
-  /**
-   * Write escaped text content inside the current element.
-   *
-   * @param {string} value
-   * @returns {this}
-   */
+  /** @param {string} value */
   text(value) {
     assertValidChars(value, this.#strict)
-    const parentIdx = this.#stack.length - 1
-    if (parentIdx >= 0) {
-      this.#hasContent[parentIdx] = true
-      this.#hasTextChild[parentIdx] = true
-    }
+    if (this.#stack.length > 0) this.#hasText[this.#stack.length - 1] = true
     this.#emit(escapeXml(value))
     return this
   }
 
-  /**
-   * Write a CDATA section (`<![CDATA[...]]>`).
-   *
-   * @param {string} value
-   * @returns {this}
-   */
+  /** @param {string} value */
   cdata(value) {
-    const parentIdx = this.#stack.length - 1
-    if (parentIdx >= 0) {
-      this.#hasContent[parentIdx] = true
-      this.#hasTextChild[parentIdx] = true
-    }
+    if (this.#stack.length > 0) this.#hasText[this.#stack.length - 1] = true
     this.#emit(formatCdata(value, this.#strict))
     return this
   }
 
-  /**
-   * Write an XML comment (`<!--...-->`).
-   *
-   * @param {string} value
-   * @returns {this}
-   */
+  /** @param {string} value */
   comment(value) {
-    const parentIdx = this.#stack.length - 1
-    if (parentIdx >= 0) {
-      this.#hasContent[parentIdx] = true
-      this.#hasElementChild[parentIdx] = true
-    }
+    if (this.#stack.length > 0) this.#hasElem[this.#stack.length - 1] = true
     this.#emitBlockIndent()
     this.#emit(formatComment(value, this.#strict))
     return this
   }
 
   /**
-   * Write a processing instruction (`<?target value?>`).
-   *
    * @param {string} target
    * @param {string} [value='']
-   * @returns {this}
    */
   pi(target, value = '') {
-    const parentIdx = this.#stack.length - 1
-    if (parentIdx >= 0) {
-      this.#hasContent[parentIdx] = true
-      this.#hasElementChild[parentIdx] = true
-    }
+    if (this.#stack.length > 0) this.#hasElem[this.#stack.length - 1] = true
     this.#emitBlockIndent()
     this.#emit(formatPI(target, value, this.#strict))
     return this
   }
 
-  /**
-   * Close the innermost open element (`</name>`).
-   *
-   * @returns {this}
-   */
   close() {
     if (this.#stack.length === 0) {
       throw new XmlError('serialization-error', 'No open XML element to close')
     }
     const name = /** @type {string} */ (this.#stack.pop())
-    this.#hasContent.pop()
-    const hadElem = /** @type {boolean} */ (this.#hasElementChild.pop())
-    const hadText = /** @type {boolean} */ (this.#hasTextChild.pop())
+    const hadElem = /** @type {boolean} */ (this.#hasElem.pop())
+    const hadText = /** @type {boolean} */ (this.#hasText.pop())
     if (this.#indent.length > 0 && hadElem && !hadText) {
       this.#emit(this.#newline + this.#indent.repeat(this.#stack.length))
     }
@@ -457,79 +381,36 @@ export class XmlWriter {
     return this
   }
 
-  /**
-   * Close all remaining open elements.
-   *
-   * @returns {this}
-   */
   flush() {
-    while (this.#stack.length > 0) {
-      this.close()
-    }
+    while (this.#stack.length > 0) this.close()
     return this
   }
 
-  /**
-   * Return the accumulated XML string (when not using `onChunk`).
-   *
-   * @returns {string}
-   */
   toString() {
     return this.#chunks.join('')
   }
 
-  /**
-   * Encode the accumulated XML string to UTF-8 bytes.
-   *
-   * @returns {Uint8Array}
-   */
   toBytes() {
     return encodeUtf8(this.toString())
   }
 }
 
 /**
- * Determine whether an element has mixed text/CDATA children (disabling
- * pretty-print whitespace insertion inside that element).
- *
- * @param {XmlChildNode[]} children
- * @returns {boolean}
- */
-function hasTextOrCdataChild(children) {
-  for (let i = 0; i < children.length; i++) {
-    const t = children[i].type
-    if (t === 'text' || t === 'cdata') return true
-  }
-  return false
-}
-
-/**
  * Serialize an XML AST ({@link XmlDocumentNode} or {@link XmlChildNode}) into
- * a well-formed XML 1.0 string iteratively (zero JS recursion).
+ * a well-formed XML 1.0 string iteratively.
  *
  * @param {XmlDocumentNode | XmlChildNode} node
  * @param {StringifyOptions} [options]
  * @returns {string}
  */
 export function stringify(node, options) {
-  const indent = resolveIndent(options?.indent)
-  const newline = options?.newline ?? '\n'
+  const { indent, newline, sortAttributes, strict, maxDepth } =
+    resolveCommonOptions(options)
   const selfCloseEmpty = options?.selfCloseEmpty ?? true
-  const sortAttributes = options?.sortAttributes ?? false
-  const strict = options?.strict ?? true
-  const maxDepth = validateLimit(
-    options?.maxDepth,
-    DEFAULT_MAX_DEPTH,
-    'maxDepth'
-  )
 
   /** @type {string[]} */
   const parts = []
-
-  // Iterative work stack:
-  //   kind 0 = emit node
-  //   kind 1 = emit closing tag
-  /** @type {{ kind: number, node?: XmlChildNode, name?: string, depth: number, inline: boolean }[]} */
+  /** @type {AstTask[]} */
   const stack = []
 
   if (node.type === 'document') {
@@ -540,9 +421,7 @@ export function stringify(node, options) {
         : optDecl === false
           ? undefined
           : (optDecl ?? node.declaration)
-    if (decl !== undefined) {
-      parts.push(formatDeclaration(decl, strict))
-    }
+    if (decl !== undefined) parts.push(formatDeclaration(decl, strict))
     const topNodes =
       node.children !== undefined && node.children.length > 0
         ? node.children
@@ -562,11 +441,7 @@ export function stringify(node, options) {
   }
 
   while (stack.length > 0) {
-    const task =
-      /** @type {{ kind: number, node?: XmlChildNode, name?: string, depth: number, inline: boolean }} */ (
-        stack.pop()
-      )
-
+    const task = /** @type {AstTask} */ (stack.pop())
     if (task.kind === 1) {
       if (indent.length > 0 && !task.inline) {
         parts.push(newline + indent.repeat(task.depth))
@@ -585,22 +460,18 @@ export function stringify(node, options) {
       parts.push(formatCdata(cur.value, strict))
       continue
     }
-    if (cur.type === 'comment') {
+    if (cur.type === 'comment' || cur.type === 'pi') {
       if (indent.length > 0 && !task.inline && parts.length > 0) {
         parts.push(newline + indent.repeat(task.depth))
       }
-      parts.push(formatComment(cur.value, strict))
-      continue
-    }
-    if (cur.type === 'pi') {
-      if (indent.length > 0 && !task.inline && parts.length > 0) {
-        parts.push(newline + indent.repeat(task.depth))
-      }
-      parts.push(formatPI(cur.target, cur.value, strict))
+      parts.push(
+        cur.type === 'comment'
+          ? formatComment(cur.value, strict)
+          : formatPI(cur.target, cur.value, strict)
+      )
       continue
     }
 
-    // Element node
     const elem = /** @type {XmlElementNode} */ (cur)
     if (task.depth + 1 > maxDepth) {
       throw new XmlError(
@@ -616,16 +487,25 @@ export function stringify(node, options) {
     const attrs = formatAttributes(elem.attributes, sortAttributes, strict)
     const children = elem.children
     if (children.length === 0) {
-      if (selfCloseEmpty) {
-        parts.push(`<${elem.name}${attrs}/>`)
-      } else {
-        parts.push(`<${elem.name}${attrs}></${elem.name}>`)
-      }
+      parts.push(
+        selfCloseEmpty
+          ? `<${elem.name}${attrs}/>`
+          : `<${elem.name}${attrs}></${elem.name}>`
+      )
       continue
     }
 
     parts.push(`<${elem.name}${attrs}>`)
-    const childInline = task.inline || hasTextOrCdataChild(children)
+    let childInline = task.inline
+    if (!childInline) {
+      for (let i = 0; i < children.length; i++) {
+        const t = children[i].type
+        if (t === 'text' || t === 'cdata') {
+          childInline = true
+          break
+        }
+      }
+    }
     stack.push({
       kind: 1,
       name: elem.name,
@@ -647,7 +527,7 @@ export function stringify(node, options) {
 
 /**
  * Serialize a plain JS object (in `parseObject` shape) into a well-formed XML
- * 1.0 string iteratively (zero JS recursion).
+ * 1.0 string iteratively.
  *
  * @param {Record<string, unknown>} obj
  * @param {StringifyObjectOptions} [options]
@@ -660,17 +540,9 @@ export function stringifyObject(obj, options) {
       'stringifyObject expects a plain object with a single root element key'
     )
   }
-
-  const indent = resolveIndent(options?.indent)
-  const newline = options?.newline ?? '\n'
+  const { indent, newline, sortAttributes, strict, maxDepth } =
+    resolveCommonOptions(options)
   const selfCloseEmpty = options?.selfCloseEmpty ?? true
-  const sortAttributes = options?.sortAttributes ?? false
-  const strict = options?.strict ?? true
-  const maxDepth = validateLimit(
-    options?.maxDepth,
-    DEFAULT_MAX_DEPTH,
-    'maxDepth'
-  )
   const attrPrefix = options?.attributePrefix ?? '@_'
   const textKey = options?.textKey ?? '#text'
   const cdataKey = options?.cdataKey ?? '#cdata'
@@ -694,11 +566,7 @@ export function stringifyObject(obj, options) {
     parts.push(formatDeclaration(decl, strict))
   }
 
-  // Iterative stack:
-  //   kind 0 = emit element (name, value)
-  //   kind 1 = emit closing tag
-  //   kind 2 = emit raw pre-formatted fragment (text/cdata/comment)
-  /** @type {{ kind: number, name: string, value?: unknown, depth: number, inline: boolean }[]} */
+  /** @type {ObjTask[]} */
   const stack = [
     {
       kind: 0,
@@ -710,11 +578,7 @@ export function stringifyObject(obj, options) {
   ]
 
   while (stack.length > 0) {
-    const task =
-      /** @type {{ kind: number, name: string, value?: unknown, depth: number, inline: boolean }} */ (
-        stack.pop()
-      )
-
+    const task = /** @type {ObjTask} */ (stack.pop())
     if (task.kind === 1) {
       if (indent.length > 0 && !task.inline) {
         parts.push(newline + indent.repeat(task.depth))
@@ -722,7 +586,6 @@ export function stringifyObject(obj, options) {
       parts.push(`</${task.name}>`)
       continue
     }
-
     if (task.kind === 2) {
       if (task.name === 'comment') {
         if (indent.length > 0 && !task.inline && parts.length > 0) {
@@ -739,10 +602,7 @@ export function stringifyObject(obj, options) {
       continue
     }
 
-    // Element
-    const name = task.name
-    const val = task.value
-
+    const { name, value: val } = task
     if (Array.isArray(val)) {
       if (task.depth === 0) {
         throw new XmlError(
@@ -769,7 +629,6 @@ export function stringifyObject(obj, options) {
       )
     }
     assertValidName(name, strict, 'element')
-
     if (indent.length > 0 && !task.inline && parts.length > 0) {
       parts.push(newline + indent.repeat(task.depth))
     }
@@ -778,7 +637,6 @@ export function stringifyObject(obj, options) {
       parts.push(selfCloseEmpty ? `<${name}/>` : `<${name}></${name}>`)
       continue
     }
-
     if (typeof val !== 'object') {
       const strVal = String(val)
       assertValidChars(strVal, strict)
@@ -786,7 +644,6 @@ export function stringifyObject(obj, options) {
       continue
     }
 
-    // Plain object value: separate attributes from child entries.
     const rec = /** @type {Record<string, unknown>} */ (val)
     const keys = Object.keys(rec)
     /** @type {Record<string, string> | undefined} */
@@ -800,12 +657,9 @@ export function stringifyObject(obj, options) {
       const v = rec[k]
       if (v === undefined) continue
       if (attrPrefix.length > 0 && k.startsWith(attrPrefix)) {
-        const attrName = k.slice(attrPrefix.length)
-        if (attrs === undefined) {
-          attrs = Object.create(null)
-        }
+        if (attrs === undefined) attrs = Object.create(null)
         const attrMap = /** @type {Record<string, string>} */ (attrs)
-        attrMap[attrName] = String(v)
+        attrMap[k.slice(attrPrefix.length)] = String(v)
       } else if (k === textKey) {
         hasInlineText = true
         childEntries.push({ kind: 2, name: 'text', value: v })
