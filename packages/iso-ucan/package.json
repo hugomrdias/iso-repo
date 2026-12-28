@@ -111,7 +111,7 @@
     "@ipld/dag-cbor": "^10.0.2",
     "@standard-schema/spec": "catalog:",
     "@standard-schema/utils": "catalog:",
-    "iobuffer": "^6.0.1",
+    "iobuffer": "^6.0.2",
     "iso-base": "workspace:^",
     "iso-did": "workspace:^",
     "iso-kv": "workspace:^",
