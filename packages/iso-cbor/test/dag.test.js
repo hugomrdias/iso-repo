@@ -1,0 +1,192 @@
+import assert from 'node:assert/strict'
+import { describe, it } from 'node:test'
+import * as dagCbor from '../src/dag.js'
+import { CborError, encode as coreEncode, Tag } from '../src/index.js'
+
+/**
+ * @param {string} hex
+ * @returns {Uint8Array}
+ */
+function fromHex(hex) {
+  const clean = hex.replace(/\s+/g, '')
+  const out = new Uint8Array(clean.length / 2)
+  for (let i = 0; i < out.length; i++) {
+    out[i] = Number.parseInt(clean.slice(i * 2, i * 2 + 2), 16)
+  }
+  return out
+}
+
+/**
+ * @param {Uint8Array} bytes
+ * @returns {string}
+ */
+function toHex(bytes) {
+  let out = ''
+  for (let i = 0; i < bytes.length; i++) {
+    out += bytes[i].toString(16).padStart(2, '0')
+  }
+  return out
+}
+
+/**
+ * @param {() => unknown} fn
+ * @param {string} code
+ */
+function assertCborError(fn, code) {
+  assert.throws(fn, (err) => {
+    assert.ok(err instanceof CborError, `Expected CborError, got ${err}`)
+    assert.equal(err.code, code)
+    return true
+  })
+}
+
+describe('iso-cbor/dag (IPLD DAG-CBOR 0x71)', () => {
+  it('exposes multicodec metadata', () => {
+    assert.equal(dagCbor.name, 'dag-cbor')
+    assert.equal(dagCbor.code, 0x71)
+  })
+
+  it('encodes & decodes CARv1 header byte-for-byte with IPLD DAG-CBOR', () => {
+    // CIDv1 raw sha2-256 sample bytes
+    const rawCidBytes = new Uint8Array([
+      0x01,
+      0x55,
+      0x12,
+      0x20,
+      ...new Uint8Array(32).fill(0xab),
+    ])
+    const link = new dagCbor.CidLink(rawCidBytes)
+    const encoded = dagCbor.encode({ version: 1, roots: [link] })
+
+    // Expected canonical DAG-CBOR:
+    // a2 (map 2) | 65 "roots" | 81 (arr 1) | d8 2a (tag 42) | 58 25 (bstr 37) | 00 || cid | 67 "version" | 01
+    const expectedHex =
+      'a2' +
+      '65726f6f7473' +
+      '81' +
+      'd82a' +
+      '5825' +
+      '00' +
+      toHex(rawCidBytes) +
+      '6776657273696f6e' +
+      '01'
+    assert.equal(toHex(encoded), expectedHex)
+
+    const decoded =
+      /** @type {{ roots: dagCbor.CidLink[], version: number }} */ (
+        dagCbor.decode(encoded)
+      )
+    assert.equal(decoded.version, 1)
+    assert.equal(decoded.roots.length, 1)
+    assert.ok(dagCbor.isCidLink(decoded.roots[0]))
+    assert.deepEqual(decoded.roots[0].bytes, rawCidBytes)
+  })
+
+  it('supports multiformats-shaped CID objects and custom encodeCid/decodeCid hooks', () => {
+    const cidBytes = new Uint8Array([
+      0x01,
+      0x71,
+      0x12,
+      0x20,
+      ...new Uint8Array(32).fill(0xcd),
+    ])
+    // Structural multiformats CID duck type
+    const multiformatsLike = { asCID: {}, bytes: cidBytes }
+    const encoded = dagCbor.encode({ link: multiformatsLike })
+
+    const decoded = /** @type {{ link: { custom: Uint8Array } }} */ (
+      dagCbor.decode(encoded, {
+        decodeCid: (bytes) => ({ custom: bytes }),
+      })
+    )
+    assert.deepEqual(decoded.link.custom, cidBytes)
+
+    // Custom encodeCid
+    const reencoded = dagCbor.encode(decoded, {
+      encodeCid: (v) =>
+        typeof v === 'object' && v !== null && 'custom' in v
+          ? /** @type {{ custom: Uint8Array }} */ (v).custom
+          : undefined,
+    })
+    assert.deepEqual(reencoded, encoded)
+  })
+
+  it('enforces DAG-CBOR float64, -0 -> 0, and rejects NaN / Infinity / undefined', () => {
+    // 1.5 MUST encode as float64 (0xfb), NOT float16
+    assert.equal(toHex(dagCbor.encode(1.5)), 'fb3ff8000000000000')
+    assert.equal(dagCbor.decode(fromHex('fb3ff8000000000000')), 1.5)
+
+    // -0 encodes as integer 0x00
+    assert.equal(toHex(dagCbor.encode(-0)), '00')
+
+    // Rejects float16 and float32 on strict decode
+    assertCborError(() => dagCbor.decode(fromHex('f93e00')), 'non-canonical')
+    assertCborError(
+      () => dagCbor.decode(fromHex('fa3fc00000')),
+      'non-canonical'
+    )
+    // Lenient mode accepts float16/float32
+    assert.equal(dagCbor.decode(fromHex('f93e00'), { strict: false }), 1.5)
+
+    // Rejects NaN, Infinity, -Infinity, undefined on both encode and decode
+    assertCborError(() => dagCbor.encode(Number.NaN), 'unsupported-type')
+    assertCborError(
+      () => dagCbor.encode(Number.POSITIVE_INFINITY),
+      'unsupported-type'
+    )
+    assertCborError(
+      () => dagCbor.encode(Number.NEGATIVE_INFINITY),
+      'unsupported-type'
+    )
+    assertCborError(() => dagCbor.encode(undefined), 'unsupported-type')
+    assertCborError(() => dagCbor.encode({ a: undefined }), 'unsupported-type')
+    assertCborError(
+      () => dagCbor.decode(fromHex('fb7ff8000000000000')),
+      'unsupported-type'
+    )
+    assertCborError(
+      () => dagCbor.decode(fromHex('fb7ff0000000000000')),
+      'unsupported-type'
+    )
+    assertCborError(() => dagCbor.decode(fromHex('f7')), 'unsupported-type')
+  })
+
+  it('rejects non-canonical map key order, unknown tags, and malformed tag 42 on strict decode', () => {
+    // Unsorted map: { "version": 1, "roots": [] } ("version" before "roots")
+    const unsorted = coreEncode({ version: 1, roots: [] }, { sortKeys: false })
+    assertCborError(() => dagCbor.decode(unsorted), 'non-canonical')
+    // Accepted with strict: false
+    assert.deepEqual(dagCbor.decode(unsorted, { strict: false }), {
+      version: 1,
+      roots: [],
+    })
+
+    // Non-42 tag rejected
+    assertCborError(
+      () => dagCbor.decode(coreEncode(new Tag(1, 12345))),
+      'invalid-tag'
+    )
+    // Tag 42 missing 0x00 multibase prefix rejected
+    assertCborError(
+      () =>
+        dagCbor.decode(
+          coreEncode(new Tag(42, new Uint8Array([0x01, 0x55, 0x12])))
+        ),
+      'invalid-tag'
+    )
+    // Tag 42 empty after 0x00 rejected
+    assertCborError(
+      () => dagCbor.decode(coreEncode(new Tag(42, new Uint8Array([0x00])))),
+      'invalid-tag'
+    )
+    // Tag 42 wrapping non-bytes rejected
+    assertCborError(
+      () => dagCbor.decode(coreEncode(new Tag(42, 'not-bytes'))),
+      'invalid-tag'
+    )
+    // decodeFirst supports trailing bytes
+    const encoded = dagCbor.encode({ a: 1 })
+    const combined = new Uint8Array([...encoded, 0xde, 0xad])
+    assert.deepEqual(dagCbor.decodeFirst(combined), [{ a: 1 }, encoded.length])
+  })
+})
