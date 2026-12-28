@@ -204,6 +204,8 @@ function setSafeProp(obj, key, value) {
   }
 }
 
+const INT_KEY_RE = /^-?\d+$/
+
 /**
  * Parse a JS object key string back into its typed protobuf map key value.
  *
@@ -218,6 +220,9 @@ function parseMapKey(keyTypeId, strKey) {
     if (strKey === 'false') return false
     fail('invalid-value', 'Boolean map key must be "true" or "false"')
   }
+  if (!INT_KEY_RE.test(strKey)) {
+    fail('invalid-value', 'Invalid integer map key')
+  }
   if (scalarZero(keyTypeId) === 0n) {
     try {
       return BigInt(strKey)
@@ -226,7 +231,7 @@ function parseMapKey(keyTypeId, strKey) {
     }
   }
   const n = Number(strKey)
-  if (!Number.isInteger(n)) {
+  if (!Number.isSafeInteger(n)) {
     fail('invalid-value', 'Invalid 32-bit integer map key')
   }
   return n

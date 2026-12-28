@@ -222,6 +222,60 @@ describe('iso-protobuf/scanner', () => {
     )
   })
 
+  it('yields earlier valid frames in the same chunk before throwing on a bad later frame', async () => {
+    const good = writeDelimited(frames[0])
+    // Second frame has an overflowing length varint (> maxFrameBytes)
+    const combined = concat([
+      good,
+      new Uint8Array([0xff, 0xff, 0xff, 0xff, 0x0f]),
+    ])
+
+    /** @type {Uint8Array[]} */
+    const syncYielded = []
+    assert.throws(
+      () => {
+        for (const frame of readDelimitedSync(combined, {
+          maxFrameBytes: 1024,
+        })) {
+          syncYielded.push(frame)
+        }
+      },
+      (err) => err instanceof ProtobufError && err.code === 'max-bytes'
+    )
+    assert.equal(syncYielded.length, 1)
+    assert.deepEqual(syncYielded[0], frames[0])
+
+    /** @type {Uint8Array[]} */
+    const asyncYielded = []
+    await assert.rejects(
+      async () => {
+        for await (const frame of readDelimited(combined, {
+          maxFrameBytes: 1024,
+        })) {
+          asyncYielded.push(frame)
+        }
+      },
+      (err) => err instanceof ProtobufError && err.code === 'max-bytes'
+    )
+    assert.equal(asyncYielded.length, 1)
+    assert.deepEqual(asyncYielded[0], frames[0])
+
+    // Direct DelimitedScanner.scan(chunk) yields incrementally too
+    const scanner = new DelimitedScanner({ maxFrameBytes: 1024 })
+    /** @type {Uint8Array[]} */
+    const scanYielded = []
+    assert.throws(
+      () => {
+        for (const frame of scanner.scan(combined)) {
+          scanYielded.push(frame)
+        }
+      },
+      (err) => err instanceof ProtobufError && err.code === 'max-bytes'
+    )
+    assert.equal(scanYielded.length, 1)
+    assert.deepEqual(scanYielded[0], frames[0])
+  })
+
   it('validates wire structure with validateWire()', () => {
     validateWire(frames[0])
     validateWire(new Uint8Array(0))

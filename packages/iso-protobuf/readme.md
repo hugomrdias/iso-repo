@@ -96,7 +96,7 @@ Measured on Node.js `v26.15.1` (Apple Silicon) via [`bench/bench.js`](./bench/be
 | Library                     |    Throughput |         Memory | Size (gzip) |  Deps |
 | :-------------------------- | ------------: | -------------: | ----------: | ----: |
 | **`iso-protobuf`** (wire)   | **244 MiB/s** |     3.46 KB/op |      5.3 KB | **0** |
-| **`iso-protobuf`** (schema) |     139 MiB/s |     3.95 KB/op |     11.3 KB | **0** |
+| **`iso-protobuf`** (schema) |     139 MiB/s |     3.95 KB/op |     11.4 KB | **0** |
 | `protobufjs`                |     117 MiB/s | **2.09 KB/op** |     29.8 KB |    11 |
 | `@bufbuild/protobuf`        |     109 MiB/s |    14.98 KB/op |     28.6 KB | **0** |
 | `pbf`                       |     102 MiB/s |     8.01 KB/op |  **2.3 KB** |     1 |
@@ -115,7 +115,7 @@ Measured on Node.js `v26.15.1` (Apple Silicon) via [`bench/bench.js`](./bench/be
 | Encode: Large Batch (24.6 KB)    |               **446** |                     314 |   377 |          201 |                  321 |
 
 - **Zero `eval` / `new Function`**: Unlike `protobufjs` (which uses `@protobufjs/codegen` `new Function` JIT and `long`), `iso-protobuf` runs natively under strict CSP and Cloudflare Workers with full 64-bit `BigInt` precision.
-- **Tree-shaken subpaths**: `iso-protobuf/wire` is `1.9 KB` gzip, `iso-protobuf/scanner` is `2.7 KB` gzip, tree-shaken `ProtoReader`/`ProtoWriter` is `5.3 KB` gzip, and full `iso-protobuf` root (including declarative `message()`) is `11.3 KB` gzip (`0` runtime dependencies).
+- **Tree-shaken subpaths**: `iso-protobuf/wire` is `1.9 KB` gzip, `iso-protobuf/scanner` is `2.7 KB` gzip, tree-shaken `ProtoReader`/`ProtoWriter` is `5.3 KB` gzip, and full `iso-protobuf` root (including declarative `message()`) is `11.4 KB` gzip (`0` runtime dependencies).
 
 Run locally:
 

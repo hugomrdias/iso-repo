@@ -271,9 +271,9 @@ export class DelimitedScanner {
 
   /**
    * @param {Uint8Array} frame
-   * @param {Uint8Array[]} frames
+   * @returns {Uint8Array}
    */
-  #emitFrame(frame, frames) {
+  #validateFrame(frame) {
     if (this.#frameCount >= this.#maxFrames) {
       fail(
         'max-repeated',
@@ -288,27 +288,23 @@ export class DelimitedScanner {
       })
     }
     this.#frameCount++
-    frames.push(frame)
+    return frame
   }
 
   /**
-   * Feed the next `Uint8Array` chunk and return all complete frames extracted
-   * from it.
+   * Feed the next `Uint8Array` chunk and lazily yield each complete frame as
+   * soon as it is parsed, so an error in a later frame within the same chunk
+   * does not discard earlier valid frames.
    *
    * @param {Uint8Array} chunk
-   * @returns {Uint8Array[]}
+   * @returns {Generator<Uint8Array, void, undefined>}
    */
-  update(chunk) {
+  *scan(chunk) {
     if (!isUint8Array(chunk)) {
-      fail(
-        'invalid-value',
-        'DelimitedScanner.update expects a Uint8Array chunk'
-      )
+      fail('invalid-value', 'DelimitedScanner expects a Uint8Array chunk')
     }
     const local = toLocalUint8Array(chunk)
     const len = local.length
-    /** @type {Uint8Array[]} */
-    const frames = []
     let pos = 0
 
     while (pos < len) {
@@ -371,9 +367,8 @@ export class DelimitedScanner {
         }
 
         if (frameLen === 0) {
-          this.#emitFrame(
-            this.#copyFrames ? new Uint8Array(0) : EMPTY_BYTES,
-            frames
+          yield this.#validateFrame(
+            this.#copyFrames ? new Uint8Array(0) : EMPTY_BYTES
           )
           continue
         }
@@ -384,7 +379,7 @@ export class DelimitedScanner {
             : local.subarray(pos, pos + frameLen)
           pos += frameLen
           this.#totalBytes += frameLen
-          this.#emitFrame(slice, frames)
+          yield this.#validateFrame(slice)
           continue
         }
 
@@ -423,10 +418,25 @@ export class DelimitedScanner {
         this.#frameLen = 0
         this.#frameHave = 0
         this.#frameBuf = null
-        this.#emitFrame(assembled, frames)
+        yield this.#validateFrame(assembled)
       }
     }
+  }
 
+  /**
+   * Feed the next `Uint8Array` chunk and return all complete frames extracted
+   * from it. If a later frame in the same chunk fails validation or limits,
+   * this method throws and discards earlier frames from that chunk; use
+   * {@link scan}, {@link readDelimitedSync}, or {@link readDelimited} to
+   * consume each frame incrementally as it completes.
+   *
+   * @param {Uint8Array} chunk
+   * @returns {Uint8Array[]}
+   */
+  update(chunk) {
+    /** @type {Uint8Array[]} */
+    const frames = []
+    for (const frame of this.scan(chunk)) frames.push(frame)
     return frames
   }
 
@@ -456,9 +466,9 @@ export class DelimitedScanner {
 export function* readDelimitedSync(source, options) {
   const scanner = new DelimitedScanner(options)
   if (isUint8Array(source)) {
-    yield* scanner.update(source)
+    yield* scanner.scan(source)
   } else {
-    for (const chunk of source) yield* scanner.update(chunk)
+    for (const chunk of source) yield* scanner.scan(chunk)
   }
   scanner.finish()
 }
@@ -474,7 +484,7 @@ export function* readDelimitedSync(source, options) {
 export async function* readDelimited(source, options) {
   const scanner = new DelimitedScanner(options)
   if (isUint8Array(source)) {
-    yield* scanner.update(source)
+    yield* scanner.scan(source)
     scanner.finish()
     return
   }
@@ -494,7 +504,7 @@ export async function* readDelimited(source, options) {
           finished = true
           break
         }
-        yield* scanner.update(value)
+        yield* scanner.scan(value)
       }
     } finally {
       if (!finished) {
@@ -513,7 +523,7 @@ export async function* readDelimited(source, options) {
   for await (const chunk of /** @type {AsyncIterable<Uint8Array> | Iterable<Uint8Array>} */ (
     source
   )) {
-    yield* scanner.update(chunk)
+    yield* scanner.scan(chunk)
   }
   scanner.finish()
 }

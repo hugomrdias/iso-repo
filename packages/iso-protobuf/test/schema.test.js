@@ -664,6 +664,31 @@ describe('Declarative message() / defineMessage() schema runtime', () => {
     assert.deepEqual(Blob.decode(Blob.encode({ data: big })).data, big)
   })
 
+  it('rejects empty, whitespace, and non-decimal integer map keys', () => {
+    const M32 = message({ m: f.map(1, 'int32', 'string') })
+    const M64 = message({ m: f.map(1, 'int64', 'string') })
+
+    for (const bad of ['', '   ', ' 1', '1 ', '+1', '0x10', '1e2', '1.5']) {
+      assert.throws(
+        () => M32.encode({ m: { [bad]: 'v' } }),
+        (err) => err instanceof ProtobufError && err.code === 'invalid-value'
+      )
+      assert.throws(
+        () => M64.encode({ m: { [bad]: 'v' } }),
+        (err) => err instanceof ProtobufError && err.code === 'invalid-value'
+      )
+    }
+
+    assert.deepEqual(M32.decode(M32.encode({ m: { '-1': 'a', 0: 'b' } })).m, {
+      '-1': 'a',
+      0: 'b',
+    })
+    assert.deepEqual(M64.decode(M64.encode({ m: { '-1': 'a', 0: 'b' } })).m, {
+      '-1': 'a',
+      0: 'b',
+    })
+  })
+
   it('rejects invalid schema definitions', () => {
     assert.throws(
       () => message({ a: f.int32(0) }),
