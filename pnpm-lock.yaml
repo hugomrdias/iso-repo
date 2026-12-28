@@ -742,6 +742,9 @@ importers:
       '@noble/secp256k1':
         specifier: ^3.3.0
         version: 3.3.0
+      iso-asn1:
+        specifier: workspace:^
+        version: link:../iso-asn1
       iso-base:
         specifier: workspace:^
         version: link:../iso-base
