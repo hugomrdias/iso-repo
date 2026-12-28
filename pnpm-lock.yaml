@@ -697,9 +697,6 @@ importers:
 
   packages/iso-ucan:
     dependencies:
-      '@ipld/dag-cbor':
-        specifier: ^10.0.2
-        version: 10.0.2
       '@standard-schema/spec':
         specifier: 'catalog:'
         version: 1.1.0
@@ -712,6 +709,9 @@ importers:
       iso-base:
         specifier: workspace:^
         version: link:../iso-base
+      iso-cbor:
+        specifier: workspace:^
+        version: link:../iso-cbor
       iso-did:
         specifier: workspace:^
         version: link:../iso-did
@@ -1744,9 +1744,6 @@ packages:
       '@types/node':
         optional: true
 
-  '@ipld/dag-cbor@10.0.2':
-    resolution: {integrity: sha512-1eCD4YMTlkx5i36oQUmeAojLS/wu+XCd1Gs31BA0afk0TaVkhnyMofIAT/pi0wV3HS3/G7QSN/1NibhiksMyZQ==}
-
   '@ipld/dag-cbor@9.2.7':
     resolution: {integrity: sha512-ZmfXmElRWATr+hoUTSAOr6HUcjVhOcNHDqgczc76qte2DHHFEK0ZhNzUcdTDQhF/VSIvf2ioaRTRLWwLc83sNw==}
 
@@ -2565,10 +2562,6 @@ packages:
 
   cborg@5.1.11:
     resolution: {integrity: sha512-oc6Pzg/gkTobxHZNgMmny+G99dOeBMbAmnGHcZWMKtolxZBIVwfi0Pj0khxEtNU8HMFdbT5sK0HmtgecDUPP0A==}
-    hasBin: true
-
-  cborg@6.1.2:
-    resolution: {integrity: sha512-hQfFh6FuuCDoycN68FtUpjtQx5kCtxOLA8msbpJZxjtxaMqxgHl+4GNwO+0YexH/lHmVzhhAKa0ua+vtmTRoVw==}
     hasBin: true
 
   ccount@2.0.1:
@@ -5122,11 +5115,6 @@ snapshots:
     optionalDependencies:
       '@types/node': 26.6.12
 
-  '@ipld/dag-cbor@10.0.2':
-    dependencies:
-      cborg: 6.1.2
-      multiformats: 14.0.8
-
   '@ipld/dag-cbor@9.2.7':
     dependencies:
       cborg: 5.1.11
@@ -5933,8 +5921,6 @@ snapshots:
       cbor-extract: 2.2.3
 
   cborg@5.1.11: {}
-
-  cborg@6.1.2: {}
 
   ccount@2.0.1: {}
 

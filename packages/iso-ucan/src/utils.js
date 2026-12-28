@@ -1,5 +1,5 @@
-import * as dagCbor from '@ipld/dag-cbor'
 import { equals } from 'iso-base/utils'
+import * as dagCbor from 'iso-cbor/dag'
 import { DID } from 'iso-did'
 import { CID } from 'multiformats/cid'
 import { sha256 } from 'multiformats/hashes/sha2'
@@ -55,9 +55,9 @@ export async function cid(envelope) {
 /**
  * Assert that `bytes` is the canonical DAG-CBOR encoding of `envelope`.
  *
- * {@link cid} hashes the re-encoded envelope, and the DAG-CBOR decoder accepts
- * some non-canonical input (e.g. unsorted map keys or short floats). Without
- * this check, different byte strings would share a CID.
+ * {@link cid} hashes the re-encoded envelope. Even strict DAG-CBOR decoding
+ * can lose representation details, such as a float64 with an integer value.
+ * Reject alternate encodings that would share a CID.
  *
  * @param {import('./types.js').DecodedEnvelope<PayloadSpec>} envelope
  * @param {Uint8Array} bytes

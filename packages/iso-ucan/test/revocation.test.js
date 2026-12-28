@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import * as dagCbor from '@ipld/dag-cbor'
+import * as dagCbor from 'iso-cbor/dag'
 import { ECDSASigner } from 'iso-signatures/signers/ecdsa.js'
 import { EIP191Signer } from 'iso-signatures/signers/eip191.js'
 import { ES256KSigner } from 'iso-signatures/signers/es256k.js'
