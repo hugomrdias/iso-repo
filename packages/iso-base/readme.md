@@ -53,7 +53,7 @@ const decoded = base64.decode('AQID')
 const strEncoded = base64.encode('hello')
 // 'aGVsbG8='
 
-// Available codecs: base2, base8, hex, base16, base32, base32lower, base32hex, base64, base64pad, base64url, base64urlpad, base64urlstrict
+// Available codecs: base2, base8, hex, base16, base32, base32lower, base32hex, base64, base64pad, base64url, base64urlpad
 const hexEncoded = hex.encode(new Uint8Array([255, 255]))
 // 'ffff'
 ```

@@ -170,9 +170,9 @@ describe('others', () => {
     assert.throws(() => BASES.base32lower.decode('mz'), SyntaxError)
   })
 
-  it('base64urlstrict roundtrips and rejects padding, whitespace, and non-canonical bits', () => {
+  it('base64url strictly rejects padding, whitespace, and non-canonical trailing bits', () => {
     const codecs = [
-      BASES.base64urlstrict,
+      BASES.base64url,
       rfc4648('base64url', false, undefined, false),
     ]
 
@@ -205,5 +205,11 @@ describe('others', () => {
       assert.throws(() => codec.decode('Zm9v\n'), SyntaxError)
       assert.throws(() => codec.decode(' Zm9v'), SyntaxError)
     }
+
+    // base64 accepts both padded and unpadded, while rejecting non-zero trailing pad bits
+    assert.deepStrictEqual(BASES.base64.decode('Zg'), utf8.decode('f'))
+    assert.deepStrictEqual(BASES.base64.decode('Zg=='), utf8.decode('f'))
+    assert.throws(() => BASES.base64.decode('Zh'), SyntaxError)
+    assert.throws(() => BASES.base64.decode('Zm9'), SyntaxError)
   })
 })

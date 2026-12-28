@@ -540,21 +540,23 @@ const ASCII_WHITESPACE = /[\t\n\f\r ]/
 /**
  * Native Base64 Support
  *
+ * Always validates canonical trailing pad bits (`lastChunkHandling: 'strict'`).
+ *
  * @see https://caniuse.com/mdn-javascript_builtins_uint8array_frombase64
  * @param {'base64' | 'base64url'} base - Base
- * @param {boolean} [padding=false] - Emit padding on encode / require strict padding on decode
- * @param {boolean} [strict=false] - Reject padding and non-zero trailing pad bits when unpadded
+ * @param {boolean} [padding=false] - Emit padding on encode and require padding on decode
+ * @param {boolean} [allowPadding=true] - When unpadded (`padding=false`), whether decode accepts padded input
  * @returns {Codec}
  */
-export function nativeBase64(base, padding = false, strict = false) {
+export function nativeBase64(base, padding = false, allowPadding = true) {
   /** @type {{ alphabet: 'base64' | 'base64url', omitPadding: boolean }} */
   const encodeOptsPad = { alphabet: base, omitPadding: false }
   /** @type {{ alphabet: 'base64' | 'base64url', omitPadding: boolean }} */
   const encodeOptsNoPad = { alphabet: base, omitPadding: true }
-  /** @type {{ alphabet: 'base64' | 'base64url', lastChunkHandling: 'loose' | 'strict' }} */
+  /** @type {{ alphabet: 'base64' | 'base64url', lastChunkHandling: 'strict' }} */
   const decodeOpts = {
     alphabet: base,
-    lastChunkHandling: padding || strict ? 'strict' : 'loose',
+    lastChunkHandling: 'strict',
   }
 
   return {
@@ -571,16 +573,21 @@ export function nativeBase64(base, padding = false, strict = false) {
       if (input.length > 0 && ASCII_WHITESPACE.test(input)) {
         throw new SyntaxError('invalid base64')
       }
-      if (strict && !padding) {
-        const rem = input.length & 3
-        if (rem === 1 || input.includes('=')) {
+      if (padding) {
+        return Uint8Array.fromBase64(input, decodeOpts)
+      }
+      if (input.includes('=')) {
+        if (!allowPadding) {
           throw new SyntaxError('invalid base64')
         }
-        const padded =
-          rem === 2 ? `${input}==` : rem === 3 ? `${input}=` : input
-        return Uint8Array.fromBase64(padded, decodeOpts)
+        return Uint8Array.fromBase64(input, decodeOpts)
       }
-      return Uint8Array.fromBase64(input, decodeOpts)
+      const rem = input.length & 3
+      if (rem === 1) {
+        throw new SyntaxError('invalid base64')
+      }
+      const padded = rem === 2 ? `${input}==` : rem === 3 ? `${input}=` : input
+      return Uint8Array.fromBase64(padded, decodeOpts)
     },
   }
 }
