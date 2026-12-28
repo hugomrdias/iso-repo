@@ -4,6 +4,7 @@
     "entryPointStrategy": "packages",
     "entryPoints": [
       "packages/iso-base",
+      "packages/iso-cbor",
       "packages/iso-passkeys",
       "packages/iso-did",
       "packages/iso-signatures",
