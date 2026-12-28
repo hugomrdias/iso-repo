@@ -1,0 +1,16 @@
+{
+  "name": "iso-ip-codec-bench",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "bench": "node --expose-gc bench.js"
+  },
+  "dependencies": {
+    "@leichtgewicht/ip-codec": "latest",
+    "esbuild": "latest",
+    "ip-address": "latest",
+    "ipaddr.js": "latest",
+    "netmask": "latest",
+    "tinybench": "^6.2.5"
+  }
+}

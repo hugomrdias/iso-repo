@@ -1,0 +1,94 @@
+{
+  "name": "iso-ip-codec",
+  "type": "module",
+  "version": "0.1.0",
+  "description": "Fast, strict, zero-dependency, SSRF-hardened isomorphic IPv4/IPv6 wire codec, CIDR utility, and O(32)/O(128) prefix-trie matcher",
+  "author": "Hugo Dias <hugomrdias@gmail.com> (hugodias.me)",
+  "license": "MIT",
+  "homepage": "https://github.com/hugomrdias/iso-repo/tree/main/packages/iso-ip-codec",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hugomrdias/iso-repo.git",
+    "directory": "packages/iso-ip-codec"
+  },
+  "bugs": {
+    "url": "https://github.com/hugomrdias/iso-repo/issues"
+  },
+  "keywords": [
+    "ip",
+    "ipv4",
+    "ipv6",
+    "cidr",
+    "subnet",
+    "trie",
+    "radix-trie",
+    "ssrf",
+    "rfc5952",
+    "rfc4291",
+    "wire",
+    "dns",
+    "arpa",
+    "isomorphic",
+    "zero-dependency"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./src/index.js"
+    },
+    "./wire": {
+      "types": "./dist/src/wire.d.ts",
+      "default": "./src/wire.js"
+    },
+    "./cidr": {
+      "types": "./dist/src/cidr.d.ts",
+      "default": "./src/cidr.js"
+    },
+    "./trie": {
+      "types": "./dist/src/trie.d.ts",
+      "default": "./src/trie.js"
+    },
+    "./types": {
+      "types": "./dist/src/types.d.ts"
+    }
+  },
+  "main": "src/index.js",
+  "types": "dist/src/index.d.ts",
+  "sideEffects": false,
+  "typesVersions": {
+    "*": {
+      "wire": [
+        "dist/src/wire"
+      ],
+      "cidr": [
+        "dist/src/cidr"
+      ],
+      "trie": [
+        "dist/src/trie"
+      ],
+      "types": [
+        "dist/src/types"
+      ]
+    }
+  },
+  "files": [
+    "src",
+    "dist/src/**/*.d.ts",
+    "dist/src/**/*.d.ts.map"
+  ],
+  "scripts": {
+    "lint": "tsc --build && biome check --no-errors-on-unmatched --files-ignore-unknown=true .",
+    "test": "tsc --build && pnpm run test:node && pnpm run test:browser",
+    "test:node": "playwright-test 'test/**/!(*.browser).test.js' --mode node --test-timeout 60000",
+    "test:browser": "playwright-test 'test/**/!(*.node).test.js' --test-timeout 60000"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "playwright-test": "catalog:",
+    "typescript": "catalog:"
+  },
+  "publishConfig": {
+    "provenance": true
+  }
+}
