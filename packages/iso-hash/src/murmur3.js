@@ -66,7 +66,7 @@ function fmix32(h) {
  */
 function x8632Bytes(bytes, len, seed) {
   let h1 = seed | 0
-  const end = len & ~3
+  const end = len - (len & 3)
 
   for (let i = 0; i < end; i += 4) {
     let k1 =
@@ -113,7 +113,7 @@ function x8632String(str, seed) {
   }
 
   let h1 = seed | 0
-  const end = len & ~3
+  const end = len - (len & 3)
   let i = 0
 
   for (; i < end; i += 4) {
@@ -592,7 +592,7 @@ export class Murmur3X86128 {
       offset = need
     }
 
-    const blocksEnd = offset + ((len - offset) & ~15)
+    const blocksEnd = len - ((len - offset) & 15)
     if (blocksEnd > offset) {
       x86128Compress(
         bytes,
@@ -1213,7 +1213,7 @@ class Murmur3X64Base {
       offset = need
     }
 
-    const blocksEnd = offset + ((len - offset) & ~15)
+    const blocksEnd = len - ((len - offset) & 15)
     if (blocksEnd > offset) {
       x64Compress(
         bytes,

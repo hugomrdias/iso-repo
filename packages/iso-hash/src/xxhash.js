@@ -149,7 +149,7 @@ function xxh32Bytes(bytes, len, seed) {
   let h32
   let i = 0
   if (len >= 16) {
-    const end = len & ~15
+    const end = len - (len & 15)
     xxh32Stripes(
       bytes,
       0,
@@ -275,7 +275,7 @@ export class Xxh32 {
       offset = need
     }
 
-    const stripesEnd = offset + ((len - offset) & ~15)
+    const stripesEnd = len - ((len - offset) & 15)
     if (stripesEnd > offset) {
       xxh32Stripes(
         bytes,
@@ -716,7 +716,7 @@ function xxh64Bytes(bytes, len, seedHi, seedLo) {
   let i = 0
   if (len >= 32) {
     xxh64InitLanes(seedHi, seedLo)
-    const end = len & ~31
+    const end = len - (len & 31)
     xxh64Stripes(
       bytes,
       0,
@@ -844,7 +844,7 @@ export class Xxh64 {
       offset = need
     }
 
-    const stripesEnd = offset + ((len - offset) & ~31)
+    const stripesEnd = len - ((len - offset) & 31)
     if (stripesEnd > offset) {
       xxh64Stripes(
         bytes,

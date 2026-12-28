@@ -408,7 +408,7 @@ class SipHash24Base {
       offset = need
     }
 
-    const blocksEnd = offset + ((len - offset) & ~7)
+    const blocksEnd = len - ((len - offset) & 7)
     if (blocksEnd > offset) {
       this.#loadState()
       sipCompress(bytes, offset, blocksEnd)

@@ -77,7 +77,7 @@ function updateBytes(t, bytes, len, crc) {
   if (IS_LE && len >= 128) {
     const align = (4 - (bytes.byteOffset & 3)) & 3
     while (i < align) c = (c >>> 8) ^ t[(c ^ bytes[i++]) & 0xff]
-    const n32 = (len - i) >>> 2
+    const n32 = Math.floor((len - i) / 4)
     const w = new Int32Array(bytes.buffer, bytes.byteOffset + i, n32)
     let j = 0
     const end32 = n32 - 3
@@ -105,7 +105,7 @@ function updateBytes(t, bytes, len, crc) {
         t[w3 >>> 24]
       j += 4
     }
-    i += j << 2
+    i += j * 4
   } else {
     const end = len - 7
     while (i < end) {

@@ -89,6 +89,7 @@ function updateBytes(bytes, len, adler) {
  */
 function updateString(str, adler) {
   const len = str.length
+  if (len === 0) return adler >>> 0
   if (len > 512) {
     const bytes = encodeUtf8(str)
     return updateBytes(bytes, bytes.length, adler)
