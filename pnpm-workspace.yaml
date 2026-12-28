@@ -15,32 +15,32 @@ allowBuilds:
   workerd: true
 
 catalog:
-  "@biomejs/biome": ^2.6.8
+  "@biomejs/biome": ^2.6.12
   "@msw/cloudflare": ^0.2.0
-  "@noble/ed25519": ^3.2.0
-  "@noble/hashes": ^2.4.0
+  "@noble/ed25519": ^3.3.0
+  "@noble/hashes": ^2.5.1
   "@standard-schema/spec": ^1.1.0
   "@standard-schema/utils": ^0.3.0
   "@types/debug": ^4.1.13
-  "@types/node": ^26.6.6
-  "@types/react": ^19.3.0
+  "@types/node": ^26.6.12
+  "@types/react": ^19.3.4
   "@types/react-dom": ^19.3.0
-  "@vitejs/plugin-react": ^6.3.0
+  "@vitejs/plugin-react": ^6.4.0
   delay: ^7.0.0
-  globals: ^17.14.0
-  hono: ^4.13.21
-  miniflare: ^5.20261210.1
-  msw: ^3.0.8
-  multiformats: ^14.0.7
+  globals: ^17.15.1
+  hono: ^4.13.28
+  miniflare: ^5.20261217.1
+  msw: ^3.0.13
+  multiformats: ^14.0.8
   playwright-test: ^16.0.0
   react: ^19.3.1
   react-dom: ^19.3.1
   tempy: ^3.2.0
   type-fest: ^5.10.0
   typescript: ^6.0.3
-  viem: ~2.58.8
-  vite: ^8.3.8
-  wrangler: ^4.167.0
+  viem: ~2.58.15
+  vite: ^8.4.6
+  wrangler: ^4.177.0
   zod: ^4.6.7
 
 minimumReleaseAgeExclude:
