@@ -102,6 +102,51 @@ unescapeXml('Caf&#233; &#x20AC;') // 'Café €'
 unescapeHtml('&copy; 2026 &mdash; &fjlig;') // '© 2026 — fj'
 ```
 
+## Benchmarks
+
+Measured with [`bench/bench.js`](./bench/bench.js) (`tinybench` + forced-GC `--expose-gc` heap delta) on Node.js `v26.13.1` (Apple Silicon).
+
+### Large CAMT.053 (10,000 entries, 12.37 MiB)
+
+| Implementation                                                    | Time (ms) | Throughput (MiB/s) | Heap Δ (MiB) |
+| :---------------------------------------------------------------- | --------: | -----------------: | -----------: |
+| `iso-xml` `parseObject` (`Uint8Array` + `maxBytes` + UTF-8 + XXE) |  **82.0** |          **150.8** |     **29.2** |
+| `iso-xml` `parseObject` (`string`)                                |  **92.2** |          **134.2** |     **29.2** |
+| `iso-xml` `parse` (DOM)                                           |     123.6 |              100.1 |        149.8 |
+| `iso-xml` `streamElementsSync` (64 KiB chunks)                    |     172.4 |               71.7 |         29.0 |
+| `saxes` (SAX only)                                                |     112.2 |              110.2 |         21.6 |
+| `@rgrove/parse-xml` (DOM only)                                    |     278.1 |               44.5 |        207.6 |
+| `@rgrove/parse-xml` + toObject                                    |     414.4 |               29.8 |        244.8 |
+| `fast-xml-parser`                                                 |     610.5 |               20.3 |        121.5 |
+
+### Medium Payloads (Throughput in MiB/s)
+
+| Implementation                 | CAMT.053 (1k entries, 1.24 MiB) | IBKR Flex (1k rows, 289 KiB) | Entity-heavy (2k items, 309 KiB) |
+| :----------------------------- | ------------------------------: | ---------------------------: | -------------------------------: |
+| `iso-xml` `parse` (DOM)        |                       **177.8** |                    **164.3** |                        **130.6** |
+| `iso-xml` `parseObject`        |                       **146.4** |                    **103.8** |                         **93.5** |
+| `iso-xml` `scanXml` (SAX)      |                           124.9 |                         81.7 |                             86.7 |
+| `saxes` (SAX only)             |                           134.6 |                        110.3 |                             88.6 |
+| `@rgrove/parse-xml` (DOM only) |                            59.1 |                         57.3 |                             44.0 |
+| `@rgrove/parse-xml` + toObject |                            32.0 |                         36.2 |                             35.0 |
+| `xml2js`                       |                            37.3 |                         53.4 |                             54.9 |
+| `fast-xml-parser`              |                            22.0 |                         31.6 |                             31.8 |
+
+### Serialization (1,000 CAMT.053 entries, 1.24 MiB)
+
+| Implementation                 | Mean (ms) | Throughput (MiB/s) |
+| :----------------------------- | --------: | -----------------: |
+| `iso-xml` `stringify` (AST)    | **11.54** |          **107.2** |
+| `fast-xml-parser` `XMLBuilder` |     16.46 |               75.1 |
+| `iso-xml` `stringifyObject`    |     19.79 |               62.5 |
+| `xml2js` `Builder`             |     32.45 |               38.1 |
+
+Run locally:
+
+```sh
+node --expose-gc packages/iso-xml/bench/bench.js
+```
+
 ## License
 
 MIT © [Hugo Dias](http://hugodias.me)
