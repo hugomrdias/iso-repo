@@ -24,7 +24,7 @@ import {
   skipWs,
   validateAndPushNamespaceScope,
 } from './core.js'
-import { computeLocation, xmlErrorAt } from './errors.js'
+import { advanceLocationCursor, xmlErrorAt } from './errors.js'
 import { decodeXmlInput } from './utf8.js'
 
 /**
@@ -71,8 +71,11 @@ const parseConfigCache = new WeakMap()
  */
 function resolveParseConfig(options) {
   if (options === undefined) return DEFAULT_PARSE_CONFIG
-  const cached = parseConfigCache.get(options)
-  if (cached !== undefined) return cached
+  const isFrozen = Object.isFrozen(options)
+  if (isFrozen) {
+    const cached = parseConfigCache.get(options)
+    if (cached !== undefined) return cached
+  }
   const base = resolveInputConfig(options)
   /** @type {ResolvedParseConfig} */
   const cfg = {
@@ -85,7 +88,9 @@ function resolveParseConfig(options) {
     includeLocations: options.includeLocations ?? false,
     nullPrototype: options.nullPrototype ?? false,
   }
-  parseConfigCache.set(options, cfg)
+  if (isFrozen) {
+    parseConfigCache.set(options, cfg)
+  }
   return cfg
 }
 
@@ -120,6 +125,7 @@ export function parse(input, options) {
   let pos = 0
   let seenDoctype = false
   let nodeCount = 0
+  const locCursor = { offset: 0, line: 1, column: 1 }
 
   // Optional XML declaration at offset 0 (after BOM).
   if (
@@ -194,7 +200,7 @@ export function parse(input, options) {
             ? {
                 type: 'text',
                 value: textVal,
-                loc: computeLocation(xml, pos),
+                loc: advanceLocationCursor(xml, pos, locCursor),
               }
             : { type: 'text', value: textVal }
           children.push(node)
@@ -286,7 +292,7 @@ export function parse(input, options) {
             ? {
                 type: 'comment',
                 value: res.value,
-                loc: computeLocation(xml, lt),
+                loc: advanceLocationCursor(xml, lt, locCursor),
               }
             : { type: 'comment', value: res.value }
           if (stack.length > 0) {
@@ -325,7 +331,7 @@ export function parse(input, options) {
               ? {
                   type: 'cdata',
                   value: res.value,
-                  loc: computeLocation(xml, lt),
+                  loc: advanceLocationCursor(xml, lt, locCursor),
                 }
               : { type: 'cdata', value: res.value }
           )
@@ -354,7 +360,7 @@ export function parse(input, options) {
                 ? {
                     type: 'text',
                     value: res.value,
-                    loc: computeLocation(xml, lt),
+                    loc: advanceLocationCursor(xml, lt, locCursor),
                   }
                 : { type: 'text', value: res.value }
             )
@@ -430,7 +436,7 @@ export function parse(input, options) {
               type: 'pi',
               target: res.target,
               value: res.value,
-              loc: computeLocation(xml, lt),
+              loc: advanceLocationCursor(xml, lt, locCursor),
             }
           : { type: 'pi', target: res.target, value: res.value }
         if (stack.length > 0) {
@@ -598,7 +604,7 @@ export function parse(input, options) {
       children: [],
     }
     if (cfg.includeLocations) {
-      elem.loc = computeLocation(xml, lt)
+      elem.loc = advanceLocationCursor(xml, lt, locCursor)
     }
 
     if (cfg.namespaces) {
@@ -617,6 +623,15 @@ export function parse(input, options) {
       if (selfClosing) nsStack.pop()
     }
 
+    if (stack.length + 1 > cfg.maxDepth) {
+      throw xmlErrorAt(
+        'max-depth',
+        'XML nesting exceeds maximum depth',
+        xml,
+        lt
+      )
+    }
+
     if (stack.length === 0) {
       root = elem
       docChildren.push(elem)
@@ -625,14 +640,6 @@ export function parse(input, options) {
     }
 
     if (!selfClosing) {
-      if (stack.length + 1 > cfg.maxDepth) {
-        throw xmlErrorAt(
-          'max-depth',
-          'XML nesting exceeds maximum depth',
-          xml,
-          lt
-        )
-      }
       stack.push(elem)
     }
 

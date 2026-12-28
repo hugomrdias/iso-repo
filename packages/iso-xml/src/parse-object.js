@@ -85,8 +85,11 @@ const objectConfigCache = new WeakMap()
  */
 export function resolveObjectConfig(options) {
   if (options === undefined) return DEFAULT_OBJECT_CONFIG
-  const cached = objectConfigCache.get(options)
-  if (cached !== undefined) return cached
+  const isFrozen = Object.isFrozen(options)
+  if (isFrozen) {
+    const cached = objectConfigCache.get(options)
+    if (cached !== undefined) return cached
+  }
   const base = resolveInputConfig(options)
 
   /** @type {ReadonlySet<string> | undefined} */
@@ -119,8 +122,62 @@ export function resolveObjectConfig(options) {
     nullPrototype: options.nullPrototype ?? false,
     onRoot: options.onRoot,
   }
-  objectConfigCache.set(options, cfg)
+  if (isFrozen) {
+    objectConfigCache.set(options, cfg)
+  }
   return cfg
+}
+
+/**
+ * Assign an attribute onto an object-mode element record without silently
+ * dropping colliding attributes when `stripNamespacePrefix` is enabled.
+ *
+ * Unprefixed attributes keep the bare key (`@_type`), while colliding prefixed
+ * attributes preserve their prefix (`@_xsi:type`).
+ *
+ * @param {Record<string, any>} elemObj
+ * @param {string} attrName
+ * @param {string} outVal
+ * @param {string} attrPrefix
+ * @param {boolean} stripNs
+ * @param {Map<string, string> | undefined} strippedSources
+ * @returns {Map<string, string> | undefined}
+ */
+export function setObjectAttribute(
+  elemObj,
+  attrName,
+  outVal,
+  attrPrefix,
+  stripNs,
+  strippedSources
+) {
+  if (!stripNs) {
+    setSafeProp(elemObj, attrPrefix + attrName, outVal)
+    return strippedSources
+  }
+  const local = stripPrefix(attrName)
+  const targetKey = attrPrefix + local
+  const isPrefixed = local !== attrName
+  if (Object.hasOwn(elemObj, targetKey)) {
+    if (isPrefixed) {
+      setSafeProp(elemObj, attrPrefix + attrName, outVal)
+      return strippedSources
+    }
+    const prevRaw = strippedSources?.get(targetKey)
+    if (prevRaw !== undefined) {
+      setSafeProp(elemObj, attrPrefix + prevRaw, elemObj[targetKey])
+      strippedSources?.delete(targetKey)
+    }
+    setSafeProp(elemObj, targetKey, outVal)
+    return strippedSources
+  }
+  setSafeProp(elemObj, targetKey, outVal)
+  if (isPrefixed) {
+    const map = strippedSources ?? new Map()
+    map.set(targetKey, attrName)
+    return map
+  }
+  return strippedSources
 }
 
 /**
@@ -472,6 +529,8 @@ export function parseObject(input, options) {
     let elemObj
     /** @type {Set<string> | undefined} */
     let seenAttrNames
+    /** @type {Map<string, string> | undefined} */
+    let strippedAttrSources
 
     let attrCount = 0
     let firstAttrName = ''
@@ -651,8 +710,14 @@ export function parseObject(input, options) {
 
         if (!(ignoreNsDecls && isNsDecl)) {
           if (elemObj === undefined) elemObj = createRecord(nullProto)
-          const attrKeyName = stripNs ? stripPrefix(attrName) : attrName
-          setSafeProp(elemObj, attrPrefix + attrKeyName, outVal)
+          strippedAttrSources = setObjectAttribute(
+            elemObj,
+            attrName,
+            outVal,
+            attrPrefix,
+            stripNs,
+            strippedAttrSources
+          )
         }
       }
     }
@@ -678,6 +743,15 @@ export function parseObject(input, options) {
       }
     }
 
+    if (depth + 1 > cfg.maxDepth) {
+      throw xmlErrorAt(
+        'max-depth',
+        'XML nesting exceeds maximum depth',
+        xml,
+        lt
+      )
+    }
+
     if (selfClosing) {
       const elemValue = elemObj === undefined ? '' : elemObj
       if (isRoot) {
@@ -699,14 +773,6 @@ export function parseObject(input, options) {
         attachChildValue(parentObj, outName, elemValue, isRepeating)
       }
     } else {
-      if (depth + 1 > cfg.maxDepth) {
-        throw xmlErrorAt(
-          'max-depth',
-          'XML nesting exceeds maximum depth',
-          xml,
-          lt
-        )
-      }
       rawNameStack.push(rawName)
       outNameStack.push(outName)
       objStack.push(elemObj)

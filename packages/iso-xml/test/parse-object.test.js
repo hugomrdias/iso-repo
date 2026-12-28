@@ -172,4 +172,41 @@ describe('Direct-to-object parser (parseObject)', () => {
       (e) => e instanceof XmlError && e.code === 'duplicate-attribute'
     )
   })
+
+  it('preserves colliding prefixed attributes instead of overwriting when stripNamespacePrefix is true', () => {
+    assert.deepEqual(
+      parseObject(
+        '<a type="x" xmlns:xsi="urn:u" xsi:type="y"/>',
+        objectParseOptions
+      ),
+      { a: { '@_type': 'x', '@_xsi:type': 'y' } }
+    )
+    assert.deepEqual(
+      parseObject(
+        '<a xmlns:xsi="urn:u" xsi:type="y" type="x"/>',
+        objectParseOptions
+      ),
+      { a: { '@_type': 'x', '@_xsi:type': 'y' } }
+    )
+    assert.deepEqual(
+      parseObject(
+        '<a xmlns:p1="urn:1" xmlns:p2="urn:2" p1:type="x" p2:type="y"/>',
+        objectParseOptions
+      ),
+      { a: { '@_type': 'x', '@_p2:type': 'y' } }
+    )
+  })
+
+  it('respects mutated options when reusing a mutable options object', () => {
+    /** @type {{ maxDepth: number }} */
+    const opts = { maxDepth: 10 }
+    assert.deepEqual(parseObject('<a><b><c>1</c></b></a>', opts), {
+      a: { b: { c: '1' } },
+    })
+    opts.maxDepth = 2
+    assert.throws(
+      () => parseObject('<a><b><c>1</c></b></a>', opts),
+      (e) => e instanceof XmlError && e.code === 'max-depth'
+    )
+  })
 })

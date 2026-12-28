@@ -1065,9 +1065,15 @@ export function splitQNameStrict(name, xml, offset) {
   }
 }
 
+/** Shared immutable root namespace scope (used when no `xmlns*` is declared). */
+const ROOT_NS_SCOPE = new Map([['xml', XML_NS_URI]])
+
 /**
  * Push a namespace scope for an element and validate Namespaces in XML 1.0
  * constraints on the element name and all attributes.
+ *
+ * Reuses the parent scope Map (zero allocations) whenever the element declares
+ * no `xmlns` / `xmlns:*` attributes.
  *
  * @param {string} elemName
  * @param {Record<string, string>} attrs
@@ -1084,14 +1090,13 @@ export function validateAndPushNamespaceScope(
   elemOffset
 ) {
   const parentScope =
-    nsStack.length > 0 ? nsStack[nsStack.length - 1] : undefined
+    nsStack.length > 0 ? nsStack[nsStack.length - 1] : ROOT_NS_SCOPE
   /** @type {Map<string, string>} */
-  const scope = parentScope
-    ? new Map(parentScope)
-    : new Map([['xml', XML_NS_URI]])
+  let scope = parentScope
+  let cloned = false
 
   const attrKeys = Object.keys(attrs)
-  // Pass 1: process xmlns / xmlns:* declarations
+  // Pass 1: process xmlns / xmlns:* declarations (copy-on-write scope Map)
   for (let i = 0; i < attrKeys.length; i++) {
     const k = attrKeys[i]
     const v = attrs[k]
@@ -1103,6 +1108,10 @@ export function validateAndPushNamespaceScope(
           xml,
           elemOffset
         )
+      }
+      if (!cloned) {
+        scope = new Map(parentScope)
+        cloned = true
       }
       scope.set('', v)
     } else if (k.startsWith('xmlns:')) {
@@ -1141,6 +1150,10 @@ export function validateAndPushNamespaceScope(
             elemOffset
           )
         }
+      }
+      if (!cloned) {
+        scope = new Map(parentScope)
+        cloned = true
       }
       scope.set(prefix, v)
     }

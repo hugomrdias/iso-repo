@@ -9,34 +9,63 @@
  */
 
 /**
+ * Mutable running cursor for O(n) monotonic location tracking when
+ * `includeLocations: true`.
+ *
+ * @typedef {{ offset: number, line: number, column: number }} LocationCursor
+ */
+
+/**
+ * Advance a running {@link LocationCursor} monotonically to `targetOffset`
+ * inside `source` and return an immutable {@link XmlLocation} snapshot.
+ *
+ * @param {string} source
+ * @param {number} targetOffset
+ * @param {LocationCursor} cursor
+ * @returns {XmlLocation}
+ */
+export function advanceLocationCursor(source, targetOffset, cursor) {
+  const end = Math.min(Math.max(cursor.offset, targetOffset), source.length)
+  let line = cursor.line
+  let col = cursor.column
+  for (let i = cursor.offset; i < end; i++) {
+    const c = source.charCodeAt(i)
+    if (c === 10) {
+      line++
+      col = 1
+    } else if (c === 13) {
+      line++
+      col = 1
+      if (i + 1 < end && source.charCodeAt(i + 1) === 10) {
+        i++
+      }
+    } else {
+      col++
+    }
+  }
+  cursor.offset = end
+  cursor.line = line
+  cursor.column = col
+  return { offset: end, line, column: col }
+}
+
+/**
  * Compute 1-based `{ offset, line, column }` for `offset` inside `source`.
  * Treats `\r\n`, `\r`, and `\n` as single line breaks per XML 1.0 §2.11.
  *
- * Only called on the error path or when `includeLocations: true`, keeping the
- * hot parser loop free of per-character line/column tracking.
+ * Only called on the error path; `includeLocations: true` uses
+ * {@link advanceLocationCursor} for O(n) tracking.
  *
  * @param {string} source
  * @param {number} offset
  * @returns {XmlLocation}
  */
 export function computeLocation(source, offset) {
-  const end = Math.min(Math.max(0, offset), source.length)
-  let line = 1
-  let lineStart = 0
-  for (let i = 0; i < end; i++) {
-    const c = source.charCodeAt(i)
-    if (c === 10) {
-      line++
-      lineStart = i + 1
-    } else if (c === 13) {
-      line++
-      if (i + 1 < end && source.charCodeAt(i + 1) === 10) {
-        i++
-      }
-      lineStart = i + 1
-    }
-  }
-  return { offset: end, line, column: end - lineStart + 1 }
+  return advanceLocationCursor(source, offset, {
+    offset: 0,
+    line: 1,
+    column: 1,
+  })
 }
 
 /**

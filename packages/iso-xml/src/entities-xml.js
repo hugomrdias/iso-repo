@@ -18,8 +18,10 @@ const DEFAULT_MAX_ENTITY_EXPANSIONS = 10_000
 const DEFAULT_MAX_EXPANDED_CHARS = 1_048_576
 
 /**
- * Escape XML text content (`&`, `<`, `>`, and `]]>`).
+ * Escape XML text content (`&`, `<`, `>`, and `\r`).
  *
+ * Escapes `\r` as `&#xD;` so XML 1.0 §2.11 end-of-line normalization does not
+ * convert literal carriage returns into `\n` on round-trip.
  * Fast-paths when no escapable character is present (returns `text` untouched).
  *
  * @param {string} text
@@ -38,6 +40,8 @@ export function escapeXml(text) {
       rep = '&lt;'
     } else if (c === 62) {
       rep = '&gt;'
+    } else if (c === 13) {
+      rep = '&#xD;'
     } else {
       continue
     }

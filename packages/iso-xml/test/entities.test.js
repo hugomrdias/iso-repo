@@ -14,7 +14,7 @@ import { XmlError } from '../src/index.js'
 describe('XML 1.0 and HTML5 entities (iso-xml/entities)', () => {
   it('escapes and unescapes XML text and attributes', () => {
     assert.equal(escapeXml('plain text'), 'plain text')
-    assert.equal(escapeXml('a < b & c > d'), 'a &lt; b &amp; c &gt; d')
+    assert.equal(escapeXml('a < b & c > d\re'), 'a &lt; b &amp; c &gt; d&#xD;e')
 
     assert.equal(
       escapeXmlAttr('a "b" \'c\' &\t\n\r'),

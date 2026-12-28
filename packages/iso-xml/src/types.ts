@@ -272,6 +272,11 @@ export interface ParseObjectOptions extends XmlInputOptions {
   /**
    * Drop namespace prefixes from element and attribute names (`ns:Tag` -> `Tag`).
    *
+   * When stripping prefixes would collide two distinct attributes on the same
+   * element (e.g. `type="x"` and `xsi:type="y"`), the unprefixed attribute keeps
+   * the bare key (`@_type`) and colliding prefixed attributes preserve their
+   * prefix (`@_xsi:type`) so no attribute is silently dropped.
+   *
    * @default false
    */
   stripNamespacePrefix?: boolean
@@ -469,8 +474,12 @@ export interface StringifyObjectOptions extends StringifyOptions {
 
 /**
  * Options for {@link XmlWriter}.
+ *
+ * Use {@link XmlWriter.declaration} for XML declarations and
+ * {@link XmlWriter.empty} / {@link XmlWriter.open} for empty elements.
  */
-export interface XmlWriterOptions extends StringifyOptions {
+export interface XmlWriterOptions
+  extends Omit<StringifyOptions, 'declaration' | 'selfCloseEmpty'> {
   /**
    * Optional streaming sink receiving output chunks as they are written.
    */

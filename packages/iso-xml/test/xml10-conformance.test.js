@@ -335,4 +335,45 @@ describe('XML 1.0 (5th Edition) conformance & AST parser', () => {
     const perm = parse('<!DOCTYPE html><html/>', permissiveParseOptions)
     assert.equal(perm.root.name, 'html')
   })
+
+  it('tracks includeLocations in O(n) and reuses parent namespace scopes without quadratic blowup', () => {
+    const many = `<r>${'<item>val</item>\n'.repeat(3000)}</r>`
+    const t0 = performance.now()
+    const doc = parse(many, { includeLocations: true })
+    const elapsedLoc = performance.now() - t0
+    assert.equal(doc.root.children.length, 6000)
+    const lastElem = doc.root.children[5998]
+    assert.equal(lastElem.type, 'element')
+    if (lastElem.type === 'element') {
+      assert.equal(lastElem.loc?.line, 3000)
+      assert.equal(lastElem.loc?.column, 1)
+    }
+    assert.ok(
+      elapsedLoc < 2000,
+      `includeLocations took too long (${elapsedLoc.toFixed(1)}ms)`
+    )
+
+    // Copy-on-write namespace scopes: many declarations + thousands of empty children
+    const nsDecls = Array.from(
+      { length: 200 },
+      (_, i) => `xmlns:p${i}="urn:ns:${i}"`
+    ).join(' ')
+    const nsDoc = `<r ${nsDecls}>${'<b/>'.repeat(2000)}</r>`
+    const t1 = performance.now()
+    const parsedNs = parse(nsDoc, strictParseOptions)
+    const elapsedNs = performance.now() - t1
+    assert.equal(parsedNs.root.children.length, 2000)
+    assert.ok(
+      elapsedNs < 2000,
+      `namespace parsing took too long (${elapsedNs.toFixed(1)}ms)`
+    )
+  })
+
+  it('respects mutated options when reusing a mutable options object', () => {
+    /** @type {{ maxDepth: number }} */
+    const opts = { maxDepth: 10 }
+    assert.equal(parse('<a><b><c/></b></a>', opts).root.name, 'a')
+    opts.maxDepth = 2
+    assertXmlError(() => parse('<a><b><c/></b></a>', opts), 'max-depth')
+  })
 })

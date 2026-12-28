@@ -31,7 +31,11 @@ import {
   validateXmlChars,
 } from './core.js'
 import { XmlError } from './errors.js'
-import { attachChildValue, resolveObjectConfig } from './parse-object.js'
+import {
+  attachChildValue,
+  resolveObjectConfig,
+  setObjectAttribute,
+} from './parse-object.js'
 import { utf8Length } from './utf8.js'
 
 /**
@@ -98,30 +102,35 @@ function locAt(buf, relOffset, base) {
 }
 
 /**
- * Find the closing `>` of a start/end tag beginning at `lt` while respecting
- * quoted attribute values. Returns index of `>`, or `-1` if incomplete.
+ * Resumable scan for the closing `>` of a start tag while respecting quoted
+ * attribute values. Updates `scanState` so incomplete tags spanning many chunks
+ * are scanned in O(n) total time rather than O(n^2).
  *
  * @param {string} buf
- * @param {number} lt
- * @returns {number}
+ * @param {number} startPos
+ * @param {{ quote: number }} scanState
+ * @returns {number} Index of `>`, or `-1` if incomplete.
  */
-function findTagEnd(buf, lt) {
+function findTagEndResumable(buf, startPos, scanState) {
   const len = buf.length
-  let quote = 0
-  for (let i = lt + 1; i < len; i++) {
+  let quote = scanState.quote
+  for (let i = startPos; i < len; i++) {
     const c = buf.charCodeAt(i)
     if (quote !== 0) {
       if (c === quote) quote = 0
       else if (c === 60) {
         // '<' inside attribute value — let the tag parser report the error immediately.
+        scanState.quote = 0
         return len - 1
       }
     } else if (c === 34 || c === 39) {
       quote = c
     } else if (c === 62) {
+      scanState.quote = 0
       return i
     }
   }
+  scanState.quote = quote
   return -1
 }
 
@@ -194,8 +203,14 @@ export class XmlScanner {
   #doctypeInSubset = false
   /** @type {number} */
   #doctypeQuote = 0
-  /** @type {boolean} */
-  #doctypeHeaderDone = false
+  /** @type {number} */
+  #doctypeStage = 0 // 0=need WS, 1=need name, 2=body/subset
+  /** @type {number} */
+  #doctypeSubMode = 0 // 0=normal, 1=comment, 2=pi
+  /** @type {number} */
+  #tagScanPos = 0
+  /** @type {{ quote: number }} */
+  #tagScanState = { quote: 0 }
   /** @type {boolean} */
   #cdataEmitted = false
   /** @type {string} */
@@ -254,7 +269,10 @@ export class XmlScanner {
     this.#mode = MODE_DATA
     this.#doctypeInSubset = false
     this.#doctypeQuote = 0
-    this.#doctypeHeaderDone = false
+    this.#doctypeStage = 0
+    this.#doctypeSubMode = 0
+    this.#tagScanPos = 0
+    this.#tagScanState = { quote: 0 }
     this.#cdataEmitted = false
     this.#commentBuf = ''
     this.#atDocStart = true
@@ -519,7 +537,7 @@ export class XmlScanner {
         buf.charCodeAt(4) === 108 &&
         (isXmlWhitespace(buf.charCodeAt(5)) || buf.charCodeAt(5) === 63)
       ) {
-        const endDecl = buf.indexOf('?>', 5)
+        const endDecl = buf.indexOf('?>', Math.max(5, this.#tagScanPos))
         if (endDecl === -1) {
           if (eof) {
             throw this.#error(
@@ -529,11 +547,13 @@ export class XmlScanner {
               0
             )
           }
-          // Re-check once more data arrives.
+          // Resume search from the tail of the current buffer next chunk.
+          this.#tagScanPos = Math.max(5, len - 1)
           this.#atDocStart = true
           this.#pending = buf
           return
         }
+        this.#tagScanPos = 0
         try {
           const res = scanXmlDecl(buf, len)
           handlers.onXmlDecl?.(res.decl)
@@ -687,10 +707,19 @@ export class XmlScanner {
       // --- Streaming DOCTYPE skip (only when allowDoctype: true) ---
       if (this.#mode === MODE_DOCTYPE) {
         let i = pos
-        if (!this.#doctypeHeaderDone) {
-          // Need whitespace + root name right after '<!DOCTYPE'.
-          if (!eof && i >= len) break
-          if (i >= len || !isXmlWhitespace(buf.charCodeAt(i))) {
+        if (this.#doctypeStage === 0) {
+          if (i >= len) {
+            if (eof) {
+              throw this.#error(
+                'unexpected-eof',
+                'Unterminated DOCTYPE declaration',
+                buf,
+                i
+              )
+            }
+            break
+          }
+          if (!isXmlWhitespace(buf.charCodeAt(i))) {
             throw this.#error(
               'unexpected-content',
               'Expected whitespace after DOCTYPE',
@@ -698,8 +727,21 @@ export class XmlScanner {
               i
             )
           }
+          this.#doctypeStage = 1
+          i++
+        }
+
+        if (this.#doctypeStage === 1) {
           i = skipWs(buf, i, len)
-          if (!eof && i >= len) {
+          if (i >= len) {
+            if (eof) {
+              throw this.#error(
+                'invalid-name',
+                'Missing root name in DOCTYPE declaration',
+                buf,
+                i
+              )
+            }
             pos = i
             break
           }
@@ -713,15 +755,60 @@ export class XmlScanner {
             )
           }
           if (!eof && nameEnd === len) {
-            // Name might continue in next chunk; wait unless whitespace follows.
+            // Root name may continue in next chunk; keep starting at `i`.
+            pos = i
             break
           }
           i = nameEnd
-          this.#doctypeHeaderDone = true
+          this.#doctypeStage = 2
         }
 
         let closed = false
+        let holdFrom = -1
         while (i < len) {
+          if (this.#doctypeSubMode === 1) {
+            // Inside <!-- ... --> comment within internal DTD subset.
+            const end = buf.indexOf('-->', i)
+            if (end !== -1) {
+              i = end + 3
+              this.#doctypeSubMode = 0
+              continue
+            }
+            if (eof) {
+              throw this.#error(
+                'invalid-comment',
+                'Unterminated comment in DOCTYPE',
+                buf,
+                i
+              )
+            }
+            let keep = 0
+            if (buf.charCodeAt(len - 1) === 45) {
+              keep = len - i >= 2 && buf.charCodeAt(len - 2) === 45 ? 2 : 1
+            }
+            holdFrom = len - keep
+            break
+          }
+          if (this.#doctypeSubMode === 2) {
+            // Inside <? ... ?> processing instruction within internal DTD subset.
+            const end = buf.indexOf('?>', i)
+            if (end !== -1) {
+              i = end + 2
+              this.#doctypeSubMode = 0
+              continue
+            }
+            if (eof) {
+              throw this.#error(
+                'invalid-pi',
+                'Unterminated processing instruction in DOCTYPE',
+                buf,
+                i
+              )
+            }
+            holdFrom = buf.charCodeAt(len - 1) === 63 ? len - 1 : len
+            break
+          }
+
           const c = buf.charCodeAt(i)
           if (this.#doctypeQuote !== 0) {
             if (c === this.#doctypeQuote) this.#doctypeQuote = 0
@@ -739,6 +826,27 @@ export class XmlScanner {
               i++
               continue
             }
+            if (c === 60) {
+              const rem = len - i
+              if (rem >= 4 && buf.startsWith('<!--', i)) {
+                this.#doctypeSubMode = 1
+                i += 4
+                continue
+              }
+              if (!eof && rem < 4 && '<!--'.startsWith(buf.slice(i))) {
+                holdFrom = i
+                break
+              }
+              if (rem >= 2 && buf.startsWith('<?', i)) {
+                this.#doctypeSubMode = 2
+                i += 2
+                continue
+              }
+              if (!eof && rem < 2) {
+                holdFrom = i
+                break
+              }
+            }
           } else {
             if (c === 91) {
               this.#doctypeInSubset = true
@@ -755,6 +863,8 @@ export class XmlScanner {
               }
               this.#mode = MODE_DATA
               this.#seenDoctype = true
+              this.#doctypeStage = 0
+              this.#doctypeSubMode = 0
               pos = i + 1
               closed = true
               break
@@ -763,14 +873,15 @@ export class XmlScanner {
           i++
         }
         if (closed) continue
-        if (cfg.strictChars) {
+        const endPos = holdFrom === -1 ? len : holdFrom
+        if (cfg.strictChars && endPos > pos) {
           try {
-            validateXmlChars(buf, pos, len)
+            validateXmlChars(buf, pos, endPos)
           } catch (err) {
             this.#rethrowWithLoc(err, buf)
           }
         }
-        pos = len
+        pos = endPos
         break
       }
 
@@ -856,7 +967,7 @@ export class XmlScanner {
 
       // 1. Closing tag: </name>
       if (c1 === 47) {
-        const gt = buf.indexOf('>', pos + 2)
+        const gt = buf.indexOf('>', pos + Math.max(2, this.#tagScanPos))
         if (gt === -1) {
           if (eof) {
             throw this.#error(
@@ -866,8 +977,10 @@ export class XmlScanner {
               pos
             )
           }
+          this.#tagScanPos = len - pos
           break
         }
+        this.#tagScanPos = 0
         if (this.#stack.length === 0) {
           throw this.#error(
             'unexpected-close-tag',
@@ -990,7 +1103,8 @@ export class XmlScanner {
           this.#mode = MODE_DOCTYPE
           this.#doctypeInSubset = false
           this.#doctypeQuote = 0
-          this.#doctypeHeaderDone = false
+          this.#doctypeStage = 0
+          this.#doctypeSubMode = 0
           this.#cdataEmitted = false
           this.#commentBuf = ''
           pos += 9
@@ -1023,7 +1137,7 @@ export class XmlScanner {
 
       // 3. Processing instruction: <?target ...?>
       if (c1 === 63) {
-        const piEnd = buf.indexOf('?>', pos + 2)
+        const piEnd = buf.indexOf('?>', pos + Math.max(2, this.#tagScanPos))
         if (piEnd === -1) {
           if (eof) {
             throw this.#error(
@@ -1033,8 +1147,10 @@ export class XmlScanner {
               pos
             )
           }
+          this.#tagScanPos = Math.max(2, len - pos - 1)
           break
         }
+        this.#tagScanPos = 0
         const nameStart = pos + 2
         const nameEnd = scanName(buf, nameStart, piEnd)
         if (nameEnd === nameStart) {
@@ -1091,25 +1207,29 @@ export class XmlScanner {
       // 4. Opening or self-closing element tag: <name ...>
       // Fast path for simple attribute-free tags (`<Tag>` or `<Tag/>`) without findTagEnd pre-scan.
       const nameStart = pos + 1
-      let nameEnd = scanName(buf, nameStart, len)
+      let nameEnd = nameStart
       let gt = -1
       let fastSimple = false
-      if (nameEnd > nameStart && nameEnd < len) {
-        const afterNameChar = buf.charCodeAt(nameEnd)
-        if (afterNameChar === 62) {
-          gt = nameEnd
-          fastSimple = true
-        } else if (
-          afterNameChar === 47 &&
-          nameEnd + 1 < len &&
-          buf.charCodeAt(nameEnd + 1) === 62
-        ) {
-          gt = nameEnd + 1
-          fastSimple = true
+      if (this.#tagScanPos === 0) {
+        nameEnd = scanName(buf, nameStart, len)
+        if (nameEnd > nameStart && nameEnd < len) {
+          const afterNameChar = buf.charCodeAt(nameEnd)
+          if (afterNameChar === 62) {
+            gt = nameEnd
+            fastSimple = true
+          } else if (
+            afterNameChar === 47 &&
+            nameEnd + 1 < len &&
+            buf.charCodeAt(nameEnd + 1) === 62
+          ) {
+            gt = nameEnd + 1
+            fastSimple = true
+          }
         }
       }
       if (!fastSimple) {
-        gt = findTagEnd(buf, pos)
+        const resumeFrom = pos + Math.max(1, this.#tagScanPos)
+        gt = findTagEndResumable(buf, resumeFrom, this.#tagScanState)
         if (gt === -1) {
           if (eof) {
             throw this.#error(
@@ -1119,8 +1239,11 @@ export class XmlScanner {
               pos
             )
           }
+          this.#tagScanPos = len - pos
           break
         }
+        this.#tagScanPos = 0
+        this.#tagScanState.quote = 0
         nameEnd = scanName(buf, nameStart, gt + 1)
       }
 
@@ -1315,19 +1438,20 @@ export class XmlScanner {
         if (selfClosing) this.#nsStack.pop()
       }
 
+      if (this.#stack.length + 1 > cfg.maxDepth) {
+        throw this.#error(
+          'max-depth',
+          'XML nesting exceeds maximum depth',
+          buf,
+          pos
+        )
+      }
+
       if (this.#stack.length === 0) {
         this.#seenRoot = true
       }
 
       if (!selfClosing) {
-        if (this.#stack.length + 1 > cfg.maxDepth) {
-          throw this.#error(
-            'max-depth',
-            'XML nesting exceeds maximum depth',
-            buf,
-            pos
-          )
-        }
         this.#stack.push(name)
       }
 
@@ -1522,18 +1646,23 @@ function createElementStreamScanner(options, ready) {
         if (captureStartDepth > 0) {
           /** @type {Record<string, any> | undefined} */
           let elemObj
+          /** @type {Map<string, string> | undefined} */
+          let strippedAttrSources
           const keys = Object.keys(attributes)
           for (let i = 0; i < keys.length; i++) {
             const k = keys[i]
             const isNs = k === 'xmlns' || k.startsWith('xmlns:')
             if (ignoreNsDecls && isNs) continue
             if (elemObj === undefined) elemObj = createRecord(nullProto)
-            const outKey = attrPrefix + (stripNs ? stripPrefix(k) : k)
             const rawVal = attributes[k]
-            setSafeProp(
+            const outVal = trimAttrs ? trimXmlWhitespace(rawVal) : rawVal
+            strippedAttrSources = setObjectAttribute(
               elemObj,
-              outKey,
-              trimAttrs ? trimXmlWhitespace(rawVal) : rawVal
+              k,
+              outVal,
+              attrPrefix,
+              stripNs,
+              strippedAttrSources
             )
           }
           capNameStack.push(outName)
@@ -1674,10 +1803,14 @@ export async function* streamElements(source, options) {
     const reader = /** @type {ReadableStream<Uint8Array | string>} */ (
       source
     ).getReader()
+    let completed = false
     try {
       while (true) {
         const { done, value } = await reader.read()
-        if (done) break
+        if (done) {
+          completed = true
+          break
+        }
         scanner.write(value)
         if (ready.length > 0) {
           for (let i = 0; i < ready.length; i++) {
@@ -1687,6 +1820,13 @@ export async function* streamElements(source, options) {
         }
       }
     } finally {
+      if (!completed) {
+        try {
+          await reader.cancel()
+        } catch {
+          // Ignore cancellation errors on already-errored streams.
+        }
+      }
       reader.releaseLock()
     }
   } else if (

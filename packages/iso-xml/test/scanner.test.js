@@ -220,4 +220,101 @@ describe('Streaming scanner, pull iterator, and streamElements', () => {
     }
     assert.deepEqual(asyncItems, syncItems)
   })
+
+  it('handles chunk-split DOCTYPE with subset comments and PIs when allowDoctype: true', () => {
+    const withDoctype =
+      "<!DOCTYPE a [<!-- don't ] > --> <?pi ] > ?> <!ELEMENT a EMPTY>]><a/>"
+    const baseline = coalesceEvents([
+      ...pullXml(withDoctype, { allowDoctype: true }),
+    ])
+    assert.deepEqual(baseline, [
+      { type: 'open', name: 'a', attributes: {}, selfClosing: true },
+      { type: 'close', name: 'a' },
+    ])
+
+    // Explicit split right after '<!DOCTYPE '
+    const explicitSplit = [
+      ...pullXml(['<!DOCTYPE ', "a [<!-- don't ] > --> <?pi ] > ?>]><a/>"], {
+        allowDoctype: true,
+      }),
+    ]
+    assert.deepEqual(explicitSplit, baseline)
+
+    for (const size of [1, 2, 3, 5, 7]) {
+      const chunked = coalesceEvents([
+        ...pullXml(chunkBy(withDoctype, size), { allowDoctype: true }),
+      ])
+      assert.deepEqual(chunked, baseline, `DOCTYPE chunk size ${size} failed`)
+    }
+  })
+
+  it('scans very long split tags in O(n) linear time without quadratic slowdown', () => {
+    const bigAttr = 'x'.repeat(512 * 1024)
+    const xml = `<root data="${bigAttr}"/>`
+    const chunks = chunkBy(xml, 4096)
+    let capturedLen = 0
+    const t0 = performance.now()
+    const scanner = new XmlScanner({
+      onOpenTag(_name, attrs) {
+        capturedLen = attrs.data.length
+      },
+    })
+    for (const c of chunks) scanner.write(c)
+    scanner.end()
+    const elapsed = performance.now() - t0
+    assert.equal(capturedLen, bigAttr.length)
+    assert.ok(
+      elapsed < 2000,
+      `Long split tag took too long (${elapsed.toFixed(1)}ms)`
+    )
+  })
+
+  it('preserves colliding prefixed attributes in streamElements', () => {
+    const items = [
+      ...streamElementsSync(
+        '<r><a type="x" xmlns:xsi="urn:u" xsi:type="y"/></r>',
+        {
+          match: 'a',
+          stripNamespacePrefix: true,
+          ignoreNamespaceDeclarations: true,
+        }
+      ),
+    ]
+    assert.deepEqual(items[0].value, { '@_type': 'x', '@_xsi:type': 'y' })
+  })
+
+  it('cancels a non-async-iterable ReadableStream fallback when stopping early', async () => {
+    let cancelled = false
+    const chunks = ['<r><item>1</item>', '<item>2</item>', '<item>3</item></r>']
+    let idx = 0
+    const fakeStream = {
+      getReader() {
+        return {
+          read() {
+            if (idx < chunks.length) {
+              return Promise.resolve({ done: false, value: chunks[idx++] })
+            }
+            return Promise.resolve({ done: true, value: undefined })
+          },
+          cancel() {
+            cancelled = true
+            return Promise.resolve()
+          },
+          releaseLock() {
+            // noop
+          },
+        }
+      },
+    }
+
+    const got = []
+    for await (const el of streamElements(/** @type {any} */ (fakeStream), {
+      match: 'item',
+    })) {
+      got.push(el.value)
+      break
+    }
+    assert.deepEqual(got, ['1'])
+    assert.equal(cancelled, true)
+  })
 })

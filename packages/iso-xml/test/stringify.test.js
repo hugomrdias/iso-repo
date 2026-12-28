@@ -20,6 +20,12 @@ describe('XML 1.0 serializer & XmlWriter', () => {
     const serialized = stringify(ast1)
     const ast2 = parse(serialized)
     assert.deepEqual(ast2, ast1)
+
+    // Carriage returns from &#13; round-trip losslessly via &#xD;
+    const crAst1 = parse('<a>x&#13;y</a>')
+    const crXml = stringify(crAst1)
+    assert.equal(crXml, '<a>x&#xD;y</a>')
+    assert.deepEqual(parse(crXml), crAst1)
   })
 
   it('splits embedded "]]>" inside CDATA safely', () => {
