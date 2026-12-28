@@ -13,19 +13,12 @@ const textEncoder = new TextEncoder()
 /** Reusable scratch buffer size in bytes (2 KiB). */
 export const SCRATCH_SIZE = 2048
 
-/** Max UTF-16 code units guaranteed to fit in `SCRATCH` (3 bytes/unit worst case). */
-export const SCRATCH_MAX_UTF16_CHUNK = 680
-
 /** Module-level reusable scratch buffer for zero-alloc string hashing. */
 export const SCRATCH = new Uint8Array(SCRATCH_SIZE)
 
 /**
  * Encode `str[start..end)` as UTF-8 into `target` starting at `offset`.
- * Caller must ensure `target.length - offset >= (end - start) * 3` (or that
- * the substring is pure ASCII and fits).
- *
- * Matches `TextEncoder` byte-for-byte, including replacing lone surrogates
- * (`0xD800..0xDFFF`) with `U+FFFD` (`0xEF 0xBF 0xBD`).
+ * Caller must ensure `target.length - offset >= (end - start) * 3`.
  *
  * @param {string} str
  * @param {number} start
@@ -34,7 +27,7 @@ export const SCRATCH = new Uint8Array(SCRATCH_SIZE)
  * @param {number} offset
  * @returns {number} New write offset in `target`.
  */
-export function encodeUtf8Range(str, start, end, target, offset) {
+function encodeUtf8Range(str, start, end, target, offset) {
   let pos = offset
   for (let i = start; i < end; i++) {
     const c = str.charCodeAt(i)
@@ -56,12 +49,10 @@ export function encodeUtf8Range(str, start, end, target, offset) {
           continue
         }
       }
-      // Unpaired high surrogate -> U+FFFD
       target[pos++] = 0xef
       target[pos++] = 0xbf
       target[pos++] = 0xbd
     } else if (c >= 0xdc00 && c <= 0xdfff) {
-      // Unpaired low surrogate -> U+FFFD
       target[pos++] = 0xef
       target[pos++] = 0xbf
       target[pos++] = 0xbd
@@ -78,8 +69,7 @@ export function encodeUtf8Range(str, start, end, target, offset) {
  * Fast-path encode `str` into `SCRATCH`.
  *
  * Returns the exact UTF-8 byte length written into `SCRATCH`, or `-1` if
- * `str` does not fit in `SCRATCH` (caller should fall back to `encodeUtf8`
- * or chunked streaming).
+ * `str` does not fit in `SCRATCH`.
  *
  * @param {string} str
  * @returns {number}
@@ -89,7 +79,6 @@ export function encodeStringToScratch(str) {
   if (len === 0) return 0
   if (len > SCRATCH_SIZE) return -1
 
-  // Optimistic ASCII scan + copy into SCRATCH
   let i = 0
   const end4 = len - 3
   while (i < end4) {
@@ -107,7 +96,6 @@ export function encodeStringToScratch(str) {
   while (i < len) {
     const c = str.charCodeAt(i)
     if (c > 0x7f) {
-      // Remaining chars could take up to 3 bytes each
       if (i + (len - i) * 3 > SCRATCH_SIZE) return -1
       return encodeUtf8Range(str, i, len, SCRATCH, i)
     }
@@ -125,24 +113,4 @@ export function encodeStringToScratch(str) {
  */
 export function encodeUtf8(str) {
   return textEncoder.encode(str)
-}
-
-/**
- * Compute a safe chunk end index `<= start + maxUnits` that does not split a
- * UTF-16 surrogate pair.
- *
- * @param {string} str
- * @param {number} start
- * @param {number} maxUnits
- * @returns {number}
- */
-export function safeUtf16ChunkEnd(str, start, maxUnits) {
-  const len = str.length
-  let end = start + maxUnits
-  if (end >= len) return len
-  const last = str.charCodeAt(end - 1)
-  if (last >= 0xd800 && last <= 0xdbff) {
-    end--
-  }
-  return end
 }

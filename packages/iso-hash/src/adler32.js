@@ -6,24 +6,14 @@
  */
 
 import { hex32 } from './internal/hex.js'
-import {
-  encodeStringToScratch,
-  encodeUtf8,
-  encodeUtf8Range,
-  SCRATCH,
-  SCRATCH_MAX_UTF16_CHUNK,
-  safeUtf16ChunkEnd,
-} from './internal/utf8.js'
+import { encodeStringToScratch, encodeUtf8, SCRATCH } from './internal/utf8.js'
 
 /**
  * @import { Hash32, HashInput } from './types.js'
  */
 
 const MOD_ADLER = 65521
-
-// Largest chunk size that keeps s2 strictly inside 31-bit signed SMI (< 2^31 - 1)
-// when every byte is 0xFF and s1/s2 start at 65520:
-// 255 * 3850 * 3851 / 2 + 3850 * 65520 + 65520 = 2,142,666,395 < 2,147,483,647.
+// Keeps s2 strictly inside 31-bit signed SMI (< 2^31 - 1) for all-0xFF chunks.
 const NMAX_SMI = 3850
 
 /**
@@ -90,32 +80,8 @@ function updateBytes(bytes, len, adler) {
 }
 
 /**
- * Stream UTF-8 tail `str[offset..]` into Adler-32 state using `SCRATCH`.
- *
- * @param {string} str
- * @param {number} offset
- * @param {number} adler
- * @returns {number}
- */
-function updateUtf8Tail(str, offset, adler) {
-  if (offset === 0) {
-    const scratchLen = encodeStringToScratch(str)
-    if (scratchLen >= 0) return updateBytes(SCRATCH, scratchLen, adler)
-  }
-  const len = str.length
-  let cur = adler
-  let pos = offset
-  while (pos < len) {
-    const end = safeUtf16ChunkEnd(str, pos, SCRATCH_MAX_UTF16_CHUNK)
-    const written = encodeUtf8Range(str, pos, end, SCRATCH, 0)
-    cur = updateBytes(SCRATCH, written, cur)
-    pos = end
-  }
-  return cur
-}
-
-/**
- * Direct inline ASCII fast-path for `adler32`.
+ * Direct inline ASCII fast-path for short strings (`<= 512`), delegating
+ * non-ASCII or long strings to `SCRATCH` / `TextEncoder`.
  *
  * @param {string} str
  * @param {number} adler
@@ -127,75 +93,57 @@ function updateString(str, adler) {
     const bytes = encodeUtf8(str)
     return updateBytes(bytes, bytes.length, adler)
   }
+
   let s1 = adler & 0xffff
   let s2 = (adler >>> 16) & 0xffff
   let i = 0
+  const unrollEnd = len - 7
 
-  while (i < len) {
-    const chunkEnd = Math.min(i + NMAX_SMI, len)
-    const unrollEnd = chunkEnd - 7
-
-    while (i < unrollEnd) {
-      const c0 = str.charCodeAt(i)
-      const c1 = str.charCodeAt(i + 1)
-      const c2 = str.charCodeAt(i + 2)
-      const c3 = str.charCodeAt(i + 3)
-      const c4 = str.charCodeAt(i + 4)
-      const c5 = str.charCodeAt(i + 5)
-      const c6 = str.charCodeAt(i + 6)
-      const c7 = str.charCodeAt(i + 7)
-      if ((c0 | c1 | c2 | c3 | c4 | c5 | c6 | c7) > 0x7f) {
-        return updateUtf8Tail(
-          str,
-          i,
-          (((s2 % MOD_ADLER) << 16) | (s1 % MOD_ADLER)) >>> 0
-        )
-      }
-      s1 += c0
-      s2 += s1
-      s1 += c1
-      s2 += s1
-      s1 += c2
-      s2 += s1
-      s1 += c3
-      s2 += s1
-      s1 += c4
-      s2 += s1
-      s1 += c5
-      s2 += s1
-      s1 += c6
-      s2 += s1
-      s1 += c7
-      s2 += s1
-      i += 8
+  while (i < unrollEnd) {
+    const c0 = str.charCodeAt(i)
+    const c1 = str.charCodeAt(i + 1)
+    const c2 = str.charCodeAt(i + 2)
+    const c3 = str.charCodeAt(i + 3)
+    const c4 = str.charCodeAt(i + 4)
+    const c5 = str.charCodeAt(i + 5)
+    const c6 = str.charCodeAt(i + 6)
+    const c7 = str.charCodeAt(i + 7)
+    if ((c0 | c1 | c2 | c3 | c4 | c5 | c6 | c7) > 0x7f) {
+      return updateBytes(SCRATCH, encodeStringToScratch(str), adler)
     }
-
-    while (i < chunkEnd) {
-      const c = str.charCodeAt(i)
-      if (c > 0x7f) {
-        return updateUtf8Tail(
-          str,
-          i,
-          (((s2 % MOD_ADLER) << 16) | (s1 % MOD_ADLER)) >>> 0
-        )
-      }
-      s1 += c
-      s2 += s1
-      i++
-    }
-
-    s1 %= MOD_ADLER
-    s2 %= MOD_ADLER
+    s1 += c0
+    s2 += s1
+    s1 += c1
+    s2 += s1
+    s1 += c2
+    s2 += s1
+    s1 += c3
+    s2 += s1
+    s1 += c4
+    s2 += s1
+    s1 += c5
+    s2 += s1
+    s1 += c6
+    s2 += s1
+    s1 += c7
+    s2 += s1
+    i += 8
   }
 
-  return ((s2 << 16) | s1) >>> 0
+  while (i < len) {
+    const c = str.charCodeAt(i++)
+    if (c > 0x7f) {
+      return updateBytes(SCRATCH, encodeStringToScratch(str), adler)
+    }
+    s1 += c
+    s2 += s1
+  }
+
+  return (((s2 % MOD_ADLER) << 16) | (s1 % MOD_ADLER)) >>> 0
 }
 
 /**
  * Compute the Adler-32 checksum of `data` (RFC 1950 / zlib).
- *
- * Pass a previous checksum as `init` to chain chunks without allocating a
- * streaming instance: `sum = adler32(chunk2, sum)`.
  *
  * @param {HashInput} data
  * @param {number} [init=1]
@@ -239,9 +187,7 @@ export class Adler32 {
   #adler = 1
   #init = 1
 
-  /**
-   * @param {number} [init=1]
-   */
+  /** @param {number} [init=1] */
   constructor(init = 1) {
     this.#init = init >>> 0
     this.#adler = this.#init
@@ -259,16 +205,12 @@ export class Adler32 {
     return this
   }
 
-  /**
-   * @returns {number}
-   */
+  /** @returns {number} */
   digest() {
     return this.#adler >>> 0
   }
 
-  /**
-   * @returns {string}
-   */
+  /** @returns {string} */
   digestHex() {
     return hex32(this.#adler)
   }

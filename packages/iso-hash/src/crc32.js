@@ -1,8 +1,8 @@
 /**
- * Slicing-by-8 IEEE 802.3 CRC-32 and Castagnoli CRC-32C checksums with
+ * Slicing-by-16 IEEE 802.3 CRC-32 and Castagnoli CRC-32C checksums with
  * incremental streaming and GF(2) `combine`.
  *
- * Lookup tables (8 KiB each) are lazily initialized on first use so unused
+ * Lookup tables (16 KiB each) are lazily initialized on first use so unused
  * polynomials incur zero startup or memory overhead.
  *
  * @module
@@ -21,7 +21,6 @@ const IS_LE = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1
 
 /** @type {Int32Array | null} */
 let ieeeTable = null
-
 /** @type {Int32Array | null} */
 let castagnoliTable = null
 
@@ -35,9 +34,7 @@ function buildSlicing16Table(poly) {
   const t = new Int32Array(4096)
   for (let i = 0; i < 256; i++) {
     let c = i
-    for (let k = 0; k < 8; k++) {
-      c = c & 1 ? poly ^ (c >>> 1) : c >>> 1
-    }
+    for (let k = 0; k < 8; k++) c = c & 1 ? poly ^ (c >>> 1) : c >>> 1
     t[i] = c
   }
   for (let i = 0; i < 256; i++) {
@@ -67,9 +64,6 @@ function getCastagnoliTable() {
 /**
  * Slicing-by-16 / slicing-by-8 CRC update over `bytes[0..len)`.
  *
- * Uses an aligned `Int32Array` view on little-endian hosts for buffers
- * `>= 128 B` and zero-allocation byte loads for short inputs.
- *
  * @param {Int32Array} t
  * @param {Uint8Array} bytes
  * @param {number} len
@@ -82,9 +76,7 @@ function updateBytes(t, bytes, len, crc) {
 
   if (IS_LE && len >= 128) {
     const align = (4 - (bytes.byteOffset & 3)) & 3
-    while (i < align) {
-      c = (c >>> 8) ^ t[(c ^ bytes[i++]) & 0xff]
-    }
+    while (i < align) c = (c >>> 8) ^ t[(c ^ bytes[i++]) & 0xff]
     const n32 = (len - i) >>> 2
     const w = new Int32Array(bytes.buffer, bytes.byteOffset + i, n32)
     let j = 0
@@ -141,16 +133,13 @@ function updateBytes(t, bytes, len, crc) {
     }
   }
 
-  while (i < len) {
-    c = (c >>> 8) ^ t[(c ^ bytes[i++]) & 0xff]
-  }
-
+  while (i < len) c = (c >>> 8) ^ t[(c ^ bytes[i++]) & 0xff]
   return ~c >>> 0
 }
 
 /**
  * Direct inline ASCII slicing-by-8 fast-path for short strings (`<= 512`),
- * delegating long strings to native `TextEncoder` + slicing-by-16 `updateBytes`.
+ * delegating long or non-ASCII strings to `SCRATCH` / `TextEncoder`.
  *
  * @param {Int32Array} t
  * @param {string} str
@@ -178,10 +167,7 @@ function updateString(t, str, crc) {
     const c6 = str.charCodeAt(i + 6)
     const c7 = str.charCodeAt(i + 7)
     if ((c0 | c1 | c2 | c3 | c4 | c5 | c6 | c7) > 0x7f) {
-      const scratchLen = encodeStringToScratch(str)
-      if (scratchLen >= 0) return updateBytes(t, SCRATCH, scratchLen, crc)
-      const bytes = encodeUtf8(str)
-      return updateBytes(t, bytes, bytes.length, crc)
+      return updateBytes(t, SCRATCH, encodeStringToScratch(str), crc)
     }
     const lo = (c0 | (c1 << 8) | (c2 << 16) | (c3 << 24)) ^ c
     const hi = c4 | (c5 << 8) | (c6 << 16) | (c7 << 24)
@@ -198,27 +184,17 @@ function updateString(t, str, crc) {
   }
 
   while (i < len) {
-    const ch = str.charCodeAt(i)
+    const ch = str.charCodeAt(i++)
     if (ch > 0x7f) {
-      const scratchLen = encodeStringToScratch(str)
-      if (scratchLen >= 0) return updateBytes(t, SCRATCH, scratchLen, crc)
-      const bytes = encodeUtf8(str)
-      return updateBytes(t, bytes, bytes.length, crc)
+      return updateBytes(t, SCRATCH, encodeStringToScratch(str), crc)
     }
     c = (c >>> 8) ^ t[(c ^ ch) & 0xff]
-    i++
   }
 
   return ~c >>> 0
 }
 
-// ---------------------------------------------------------------------------
-// GF(2) CRC combination (zlib crc32_combine algorithm)
-// ---------------------------------------------------------------------------
-
 /**
- * Multiply a 32x32 GF(2) matrix by a 32-bit vector.
- *
  * @param {Uint32Array} mat
  * @param {number} vec
  * @returns {number}
@@ -236,20 +212,16 @@ function gf2MatrixTimes(mat, vec) {
 }
 
 /**
- * Square a 32x32 GF(2) matrix into `square`.
- *
  * @param {Uint32Array} square
  * @param {Uint32Array} mat
  */
 function gf2MatrixSquare(square, mat) {
-  for (let n = 0; n < 32; n++) {
-    square[n] = gf2MatrixTimes(mat, mat[n])
-  }
+  for (let n = 0; n < 32; n++) square[n] = gf2MatrixTimes(mat, mat[n])
 }
 
 /**
- * Combine two CRCs for a given reflected polynomial (`crc(a || b)` from
- * `crc(a)`, `crc(b)`, and `b.length`).
+ * Combine two CRCs for a reflected polynomial (`crc(a || b)` from `crc(a)`,
+ * `crc(b)`, and `b.length`).
  *
  * @param {number} crc1
  * @param {number} crc2
@@ -263,15 +235,9 @@ function combineCrc(crc1, crc2, len2, poly) {
   const odd = new Uint32Array(32)
   const even = new Uint32Array(32)
 
-  // Operator for 1 zero bit
   odd[0] = poly
-  let row = 1
-  for (let n = 1; n < 32; n++) {
-    odd[n] = row
-    row <<= 1
-  }
+  for (let n = 1, row = 1; n < 32; n++, row <<= 1) odd[n] = row
 
-  // Operator for 2, 4, 8 zero bits (1 byte)
   gf2MatrixSquare(even, odd)
   gf2MatrixSquare(odd, even)
 
@@ -279,31 +245,75 @@ function combineCrc(crc1, crc2, len2, poly) {
   let rem = Math.floor(len2)
   while (rem > 0) {
     gf2MatrixSquare(even, odd)
-    if (rem % 2 !== 0) {
-      c1 = gf2MatrixTimes(even, c1)
-    }
+    if (rem % 2 !== 0) c1 = gf2MatrixTimes(even, c1)
     rem = Math.floor(rem / 2)
     if (rem === 0) break
 
     gf2MatrixSquare(odd, even)
-    if (rem % 2 !== 0) {
-      c1 = gf2MatrixTimes(odd, c1)
-    }
+    if (rem % 2 !== 0) c1 = gf2MatrixTimes(odd, c1)
     rem = Math.floor(rem / 2)
   }
 
   return (c1 ^ crc2) >>> 0
 }
 
-// ---------------------------------------------------------------------------
-// Public API: IEEE CRC-32
-// ---------------------------------------------------------------------------
+/**
+ * Shared streaming base for CRC-32 and CRC-32C.
+ *
+ * @implements {Hash32}
+ */
+class Crc32Base {
+  #crc = 0
+  #init = 0
+  /** @type {() => Int32Array} */
+  #getTable
+
+  /**
+   * @param {() => Int32Array} getTable
+   * @param {number} [init=0]
+   */
+  constructor(getTable, init = 0) {
+    this.#getTable = getTable
+    this.#init = init >>> 0
+    this.#crc = this.#init
+  }
+
+  /**
+   * @param {HashInput} data
+   * @returns {this}
+   */
+  update(data) {
+    const t = this.#getTable()
+    this.#crc =
+      typeof data === 'string'
+        ? updateString(t, data, this.#crc)
+        : updateBytes(t, data, data.length, this.#crc)
+    return this
+  }
+
+  /** @returns {number} */
+  digest() {
+    return this.#crc >>> 0
+  }
+
+  /** @returns {string} */
+  digestHex() {
+    return hex32(this.#crc)
+  }
+
+  /**
+   * @param {number} [init]
+   * @returns {this}
+   */
+  reset(init) {
+    if (init !== undefined) this.#init = init >>> 0
+    this.#crc = this.#init
+    return this
+  }
+}
 
 /**
  * Compute the IEEE 802.3 CRC-32 checksum of `data` (zlib / gzip / PNG / ZIP).
- *
- * Pass a previous checksum as `init` to chain chunks without allocating a
- * streaming instance: `crc = crc32(chunk2, crc)`.
  *
  * @param {HashInput} data
  * @param {number} [init=0]
@@ -316,13 +326,12 @@ export function crc32(data, init = 0) {
 }
 
 /**
- * Combine two IEEE CRC-32 checksums in O(log len2) time:
- * `crc32Combine(crc32(a), crc32(b), b.length) === crc32(concat(a, b))`.
+ * Combine two IEEE CRC-32 checksums in O(log len2) time.
  *
  * @param {number} crc1
  * @param {number} crc2
- * @param {number} len2 - Byte length of the second buffer.
- * @returns {number} Unsigned 32-bit combined checksum.
+ * @param {number} len2
+ * @returns {number}
  */
 export function crc32Combine(crc1, crc2, len2) {
   return combineCrc(crc1, crc2, len2, POLY_IEEE)
@@ -330,69 +339,17 @@ export function crc32Combine(crc1, crc2, len2) {
 
 /**
  * Incremental streaming IEEE 802.3 CRC-32 hasher.
- *
- * @implements {Hash32}
  */
-export class Crc32 {
-  #crc = 0
-  #init = 0
-
-  /**
-   * @param {number} [init=0]
-   */
+export class Crc32 extends Crc32Base {
+  /** @param {number} [init=0] */
   constructor(init = 0) {
-    this.#init = init >>> 0
-    this.#crc = this.#init
-  }
-
-  /**
-   * @param {HashInput} data
-   * @returns {this}
-   */
-  update(data) {
-    const t = getIeeeTable()
-    this.#crc =
-      typeof data === 'string'
-        ? updateString(t, data, this.#crc)
-        : updateBytes(t, data, data.length, this.#crc)
-    return this
-  }
-
-  /**
-   * @returns {number}
-   */
-  digest() {
-    return this.#crc >>> 0
-  }
-
-  /**
-   * @returns {string}
-   */
-  digestHex() {
-    return hex32(this.#crc)
-  }
-
-  /**
-   * @param {number} [init]
-   * @returns {this}
-   */
-  reset(init) {
-    if (init !== undefined) this.#init = init >>> 0
-    this.#crc = this.#init
-    return this
+    super(getIeeeTable, init)
   }
 }
-
-// ---------------------------------------------------------------------------
-// Public API: Castagnoli CRC-32C
-// ---------------------------------------------------------------------------
 
 /**
  * Compute the Castagnoli CRC-32C checksum of `data` (iSCSI / RFC 3720 /
  * LevelDB / RocksDB / GCS / NVMe).
- *
- * Pass a previous checksum as `init` to chain chunks without allocating a
- * streaming instance: `crc = crc32c(chunk2, crc)`.
  *
  * @param {HashInput} data
  * @param {number} [init=0]
@@ -405,13 +362,12 @@ export function crc32c(data, init = 0) {
 }
 
 /**
- * Combine two Castagnoli CRC-32C checksums in O(log len2) time:
- * `crc32cCombine(crc32c(a), crc32c(b), b.length) === crc32c(concat(a, b))`.
+ * Combine two Castagnoli CRC-32C checksums in O(log len2) time.
  *
  * @param {number} crc1
  * @param {number} crc2
- * @param {number} len2 - Byte length of the second buffer.
- * @returns {number} Unsigned 32-bit combined checksum.
+ * @param {number} len2
+ * @returns {number}
  */
 export function crc32cCombine(crc1, crc2, len2) {
   return combineCrc(crc1, crc2, len2, POLY_CASTAGNOLI)
@@ -419,55 +375,10 @@ export function crc32cCombine(crc1, crc2, len2) {
 
 /**
  * Incremental streaming Castagnoli CRC-32C hasher.
- *
- * @implements {Hash32}
  */
-export class Crc32c {
-  #crc = 0
-  #init = 0
-
-  /**
-   * @param {number} [init=0]
-   */
+export class Crc32c extends Crc32Base {
+  /** @param {number} [init=0] */
   constructor(init = 0) {
-    this.#init = init >>> 0
-    this.#crc = this.#init
-  }
-
-  /**
-   * @param {HashInput} data
-   * @returns {this}
-   */
-  update(data) {
-    const t = getCastagnoliTable()
-    this.#crc =
-      typeof data === 'string'
-        ? updateString(t, data, this.#crc)
-        : updateBytes(t, data, data.length, this.#crc)
-    return this
-  }
-
-  /**
-   * @returns {number}
-   */
-  digest() {
-    return this.#crc >>> 0
-  }
-
-  /**
-   * @returns {string}
-   */
-  digestHex() {
-    return hex32(this.#crc)
-  }
-
-  /**
-   * @param {number} [init]
-   * @returns {this}
-   */
-  reset(init) {
-    if (init !== undefined) this.#init = init >>> 0
-    this.#crc = this.#init
-    return this
+    super(getCastagnoliTable, init)
   }
 }

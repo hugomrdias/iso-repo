@@ -18,24 +18,21 @@ import {
   writeU64BE,
   writeU64LE,
 } from './internal/u64.js'
-import {
-  encodeStringToScratch,
-  encodeUtf8Range,
-  SCRATCH,
-  SCRATCH_MAX_UTF16_CHUNK,
-  safeUtf16ChunkEnd,
-} from './internal/utf8.js'
+import { encodeStringToScratch, encodeUtf8, SCRATCH } from './internal/utf8.js'
 
 /**
  * @import { ByteOrder, Hash32, Hash64, HashInput } from './types.js'
  */
 
-// ---------------------------------------------------------------------------
-// FNV-1a 32-bit
-// ---------------------------------------------------------------------------
-
 const FNV32_OFFSET = 0x811c9dc5 | 0
 const FNV32_PRIME = 0x01000193
+
+const FNV64_OFFSET_HI = 0xcbf29ce4 | 0
+const FNV64_OFFSET_LO = 0x84222325 | 0
+const FNV64_PRIME_LO = 0x1b3
+
+let rHi = 0
+let rLo = 0
 
 /**
  * @param {Uint8Array} bytes
@@ -54,39 +51,20 @@ function fnv32Bytes(bytes, len, h) {
 
 /**
  * @param {string} str
- * @param {number} offset
- * @param {number} hash
- * @returns {number}
- */
-function fnv32Utf8Tail(str, offset, hash) {
-  if (offset === 0) {
-    const scratchLen = encodeStringToScratch(str)
-    if (scratchLen >= 0) return fnv32Bytes(SCRATCH, scratchLen, hash)
-  }
-  const len = str.length
-  let cur = hash
-  let pos = offset
-  while (pos < len) {
-    const end = safeUtf16ChunkEnd(str, pos, SCRATCH_MAX_UTF16_CHUNK)
-    const written = encodeUtf8Range(str, pos, end, SCRATCH, 0)
-    cur = fnv32Bytes(SCRATCH, written, cur)
-    pos = end
-  }
-  return cur
-}
-
-/**
- * @param {string} str
  * @param {number} h
  * @returns {number}
  */
 function fnv32String(str, h) {
-  let hash = h | 0
   const len = str.length
+  if (len > 512) {
+    const bytes = encodeUtf8(str)
+    return fnv32Bytes(bytes, bytes.length, h)
+  }
+  let hash = h | 0
   for (let i = 0; i < len; i++) {
     const c = str.charCodeAt(i)
     if (c > 0x7f) {
-      return fnv32Utf8Tail(str, i, hash >>> 0)
+      return fnv32Bytes(SCRATCH, encodeStringToScratch(str), h)
     }
     hash ^= c
     hash = Math.imul(hash, FNV32_PRIME)
@@ -115,9 +93,7 @@ export class Fnv1a32 {
   #hash = FNV32_OFFSET
   #init = FNV32_OFFSET
 
-  /**
-   * @param {number} [init=0x811c9dc5]
-   */
+  /** @param {number} [init=0x811c9dc5] */
   constructor(init = FNV32_OFFSET) {
     this.#init = init | 0
     this.#hash = this.#init
@@ -135,16 +111,12 @@ export class Fnv1a32 {
     return this
   }
 
-  /**
-   * @returns {number}
-   */
+  /** @returns {number} */
   digest() {
     return this.#hash >>> 0
   }
 
-  /**
-   * @returns {string}
-   */
+  /** @returns {string} */
   digestHex() {
     return hex32(this.#hash)
   }
@@ -160,24 +132,7 @@ export class Fnv1a32 {
   }
 }
 
-// ---------------------------------------------------------------------------
-// FNV-1a 64-bit (split-32 Math.imul, zero BigInt in hot loop)
-// ---------------------------------------------------------------------------
-
-// Offset basis = 0xcbf29ce4_84222325
-const FNV64_OFFSET_HI = 0xcbf29ce4 | 0
-const FNV64_OFFSET_LO = 0x84222325 | 0
-const FNV64_PRIME_LO = 0x1b3
-
-// Module-level output registers for zero-alloc internal 64-bit returns
-let rHi = 0
-let rLo = 0
-
 /**
- * Update `(hHi, hLo)` over `bytes[0..len)` and store result in `(rHi, rLo)`.
- *
- * Uses `h * (2^40 + 0x1b3) = h * 0x1b3 + (hLo << 8) * 2^32 (mod 2^64)`.
- *
  * @param {Uint8Array} bytes
  * @param {number} len
  * @param {number} hHi
@@ -199,52 +154,23 @@ function fnv64Bytes(bytes, len, hHi, hLo) {
 }
 
 /**
- * Stream UTF-8 tail `str[offset..]` into `(rHi, rLo)`.
- *
- * @param {string} str
- * @param {number} offset
- * @param {number} hHi
- * @param {number} hLo
- */
-function fnv64Utf8Tail(str, offset, hHi, hLo) {
-  if (offset === 0) {
-    const scratchLen = encodeStringToScratch(str)
-    if (scratchLen >= 0) {
-      fnv64Bytes(SCRATCH, scratchLen, hHi, hLo)
-      return
-    }
-  }
-  const len = str.length
-  let hi = hHi
-  let lo = hLo
-  let pos = offset
-  while (pos < len) {
-    const end = safeUtf16ChunkEnd(str, pos, SCRATCH_MAX_UTF16_CHUNK)
-    const written = encodeUtf8Range(str, pos, end, SCRATCH, 0)
-    fnv64Bytes(SCRATCH, written, hi, lo)
-    hi = rHi
-    lo = rLo
-    pos = end
-  }
-  rHi = hi
-  rLo = lo
-}
-
-/**
- * Direct inline ASCII fast-path for `fnv1a64`, storing result in `(rHi, rLo)`.
- *
  * @param {string} str
  * @param {number} hHi
  * @param {number} hLo
  */
 function fnv64String(str, hHi, hLo) {
+  const len = str.length
+  if (len > 512) {
+    const bytes = encodeUtf8(str)
+    fnv64Bytes(bytes, bytes.length, hHi, hLo)
+    return
+  }
   let hi = hHi | 0
   let lo = hLo | 0
-  const len = str.length
   for (let i = 0; i < len; i++) {
     const c = str.charCodeAt(i)
     if (c > 0x7f) {
-      fnv64Utf8Tail(str, i, hi, lo)
+      fnv64Bytes(SCRATCH, encodeStringToScratch(str), hHi, hLo)
       return
     }
     lo ^= c
@@ -287,9 +213,7 @@ export class Fnv1a64 {
   #initHi = FNV64_OFFSET_HI
   #initLo = FNV64_OFFSET_LO
 
-  /**
-   * @param {bigint} [init]
-   */
+  /** @param {bigint} [init] */
   constructor(init) {
     if (init !== undefined) {
       this.#initHi = seedHi64(init)
@@ -314,9 +238,7 @@ export class Fnv1a64 {
     return this
   }
 
-  /**
-   * @returns {bigint}
-   */
+  /** @returns {bigint} */
   digest() {
     return u64ToBigInt(this.#hi, this.#lo)
   }
@@ -328,11 +250,8 @@ export class Fnv1a64 {
    */
   digestBytes(out, byteOrder = 'be') {
     const target = prepareOut(out, 8)
-    if (byteOrder === 'le') {
-      writeU64LE(target, 0, this.#hi, this.#lo)
-    } else {
-      writeU64BE(target, 0, this.#hi, this.#lo)
-    }
+    if (byteOrder === 'le') writeU64LE(target, 0, this.#hi, this.#lo)
+    else writeU64BE(target, 0, this.#hi, this.#lo)
     return target
   }
 

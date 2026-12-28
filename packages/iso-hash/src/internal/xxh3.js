@@ -1,7 +1,6 @@
 /**
  * Synchronous pure-JS `XXH3-64` one-shot and incremental streaming
- * implementation using split 32-bit `Math.imul` arithmetic (zero `BigInt` in
- * hot loops).
+ * implementation using branchless split 32-bit `Math.imul` arithmetic.
  *
  * Isolated in an internal module so bundlers tree-shake it completely when
  * callers only import `xxh32` or `xxh64` from `iso-hash/xxhash`.
@@ -12,27 +11,23 @@
 
 import { hex64 } from './hex.js'
 import {
+  m64Hi,
+  m64Lo,
+  mul64Const,
   prepareOut,
   seedHi64,
   seedLo64,
+  u32LE,
   u64ToBigInt,
   writeU64BE,
   writeU64LE,
 } from './u64.js'
-import {
-  encodeStringToScratch,
-  encodeUtf8,
-  encodeUtf8Range,
-  SCRATCH,
-  SCRATCH_MAX_UTF16_CHUNK,
-  safeUtf16ChunkEnd,
-} from './utf8.js'
+import { encodeStringToScratch, encodeUtf8, SCRATCH } from './utf8.js'
 
 /**
  * @import { ByteOrder, Hash64, HashInput } from '../types.js'
  */
 
-// Official XXH3 default secret (192 bytes)
 const DEFAULT_SECRET = new Uint8Array([
   0xb8, 0xfe, 0x6c, 0x39, 0x23, 0xa4, 0x4b, 0xbe, 0x7c, 0x01, 0x81, 0x2c, 0xf7,
   0x21, 0xad, 0x1c, 0xde, 0xd4, 0x6d, 0xe9, 0x83, 0x90, 0x97, 0xdb, 0x72, 0x40,
@@ -51,7 +46,6 @@ const DEFAULT_SECRET = new Uint8Array([
   0x04, 0x28, 0xaf, 0xd7, 0xfb, 0xca, 0xbb, 0x4b, 0x40, 0x7e,
 ])
 
-// Primes
 const P32_1 = 0x9e3779b1 | 0
 const P32_1_H = 0x9e37
 const P32_1_L = 0x79b1
@@ -75,23 +69,19 @@ const P64_3_LO_L = 0x79f9
 
 const P64_4_HI = 0x85ebca77 | 0
 const P64_4_LO = 0xc2b2ae63 | 0
-
 const P64_5_HI = 0x27d4eb2f | 0
 const P64_5_LO = 0x165667c5 | 0
 
-// PRIME_MX1 = 0x16566791_9E3779F9
 const MX1_HI = 0x16566791 | 0
 const MX1_LO = 0x9e3779f9 | 0
 const MX1_LO_H = 0x9e37
 const MX1_LO_L = 0x79f9
 
-// PRIME_MX2 = 0x9FB21C65_1E98DF25
 const MX2_HI = 0x9fb21c65 | 0
 const MX2_LO = 0x1e98df25 | 0
 const MX2_LO_H = 0x1e98
 const MX2_LO_L = 0xdf25
 
-// Initial 8 accumulator lanes (hi, lo)
 const INIT_ACC_HI = new Int32Array([
   0,
   P64_1_HI,
@@ -113,30 +103,17 @@ const INIT_ACC_LO = new Int32Array([
   P32_1,
 ])
 
-// Module-level output registers for zero-allocation internal 64-bit returns
 let rHi = 0
 let rLo = 0
+let t32Hi = 0
+let t32Lo = 0
 
-// Reusable buffers for one-shot long inputs
 const WORK_ACC_HI = new Int32Array(8)
 const WORK_ACC_LO = new Int32Array(8)
 const CUSTOM_SECRET = new Uint8Array(192)
 const FINAL_STRIPE = new Uint8Array(64)
 
 /**
- * Read little-endian 32-bit integer at `offset`.
- *
- * @param {Uint8Array} b
- * @param {number} o
- * @returns {number}
- */
-function u32(b, o) {
-  return b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24)
-}
-
-/**
- * Byte-swap a 32-bit integer.
- *
  * @param {number} x
  * @returns {number}
  */
@@ -150,37 +127,28 @@ function bswap32(x) {
 }
 
 /**
- * Unsigned 64x64 -> low 64 multiplication by a split constant, writing into `(rHi, rLo)`.
+ * Unsigned 32x32 -> 64 multiplication into `(t32Hi, t32Lo)`.
  *
- * @param {number} aHi
- * @param {number} aLo
- * @param {number} cHi
- * @param {number} cLo
- * @param {number} cLoH
- * @param {number} cLoL
+ * @param {number} a
+ * @param {number} b
  */
-function mul64Const(aHi, aLo, cHi, cLo, cLoH, cLoL) {
-  const a0 = aLo & 0xffff
-  const a1 = aLo >>> 16
-  const p00 = Math.imul(a0, cLoL)
-  const p01 = Math.imul(a0, cLoH)
-  const p10 = Math.imul(a1, cLoL)
-  const p11 = Math.imul(a1, cLoH)
+function mul32x32(a, b) {
+  const a0 = a & 0xffff
+  const a1 = a >>> 16
+  const b0 = b & 0xffff
+  const b1 = b >>> 16
+  const p00 = Math.imul(a0, b0)
+  const p01 = Math.imul(a0, b1)
+  const p10 = Math.imul(a1, b0)
+  const p11 = Math.imul(a1, b1)
   const mid = (p00 >>> 16) + (p01 & 0xffff) + (p10 & 0xffff)
-  rLo = (mid << 16) | (p00 & 0xffff) | 0
-  rHi =
-    (p11 +
-      (p01 >>> 16) +
-      (p10 >>> 16) +
-      (mid >>> 16) +
-      Math.imul(aHi, cLo) +
-      Math.imul(aLo, cHi)) |
-    0
+  t32Lo = (mid << 16) | (p00 & 0xffff) | 0
+  t32Hi = (p11 + (p01 >>> 16) + (p10 >>> 16) + (mid >>> 16)) | 0
 }
 
 /**
- * Full 64x64 -> 128-bit unsigned multiplication folded via `lo64 ^ hi64`,
- * writing the 64-bit result into `(rHi, rLo)`.
+ * Full 64x64 -> 128-bit unsigned multiplication folded via `lo64 ^ hi64`
+ * into `(rHi, rLo)`.
  *
  * @param {number} aHi
  * @param {number} aLo
@@ -188,137 +156,80 @@ function mul64Const(aHi, aLo, cHi, cLo, cLoH, cLoL) {
  * @param {number} bLo
  */
 function mul128Fold64(aHi, aLo, bHi, bLo) {
-  const a0 = aLo & 0xffff
-  const a1 = aLo >>> 16
-  const a2 = aHi & 0xffff
-  const a3 = aHi >>> 16
-  const b0 = bLo & 0xffff
-  const b1 = bLo >>> 16
-  const b2 = bHi & 0xffff
-  const b3 = bHi >>> 16
-
-  // ll = aLo * bLo
-  let p00 = Math.imul(a0, b0)
-  let p01 = Math.imul(a0, b1)
-  let p10 = Math.imul(a1, b0)
-  let p11 = Math.imul(a1, b1)
-  let mid = (p00 >>> 16) + (p01 & 0xffff) + (p10 & 0xffff)
-  const llLo = (mid << 16) | (p00 & 0xffff) | 0
-  const llHi = (p11 + (p01 >>> 16) + (p10 >>> 16) + (mid >>> 16)) | 0
-
-  // lh = aLo * bHi
-  p00 = Math.imul(a0, b2)
-  p01 = Math.imul(a0, b3)
-  p10 = Math.imul(a1, b2)
-  p11 = Math.imul(a1, b3)
-  mid = (p00 >>> 16) + (p01 & 0xffff) + (p10 & 0xffff)
-  const lhLo = (mid << 16) | (p00 & 0xffff) | 0
-  const lhHi = (p11 + (p01 >>> 16) + (p10 >>> 16) + (mid >>> 16)) | 0
-
-  // hl = aHi * bLo
-  p00 = Math.imul(a2, b0)
-  p01 = Math.imul(a2, b1)
-  p10 = Math.imul(a3, b0)
-  p11 = Math.imul(a3, b1)
-  mid = (p00 >>> 16) + (p01 & 0xffff) + (p10 & 0xffff)
-  const hlLo = (mid << 16) | (p00 & 0xffff) | 0
-  const hlHi = (p11 + (p01 >>> 16) + (p10 >>> 16) + (mid >>> 16)) | 0
-
-  // hh = aHi * bHi
-  p00 = Math.imul(a2, b2)
-  p01 = Math.imul(a2, b3)
-  p10 = Math.imul(a3, b2)
-  p11 = Math.imul(a3, b3)
-  mid = (p00 >>> 16) + (p01 & 0xffff) + (p10 & 0xffff)
-  const hhLo = (mid << 16) | (p00 & 0xffff) | 0
-  const hhHi = (p11 + (p01 >>> 16) + (p10 >>> 16) + (mid >>> 16)) | 0
+  mul32x32(aLo, bLo)
+  const llLo = t32Lo
+  const llHi = t32Hi
+  mul32x32(aLo, bHi)
+  const lhLo = t32Lo
+  const lhHi = t32Hi
+  mul32x32(aHi, bLo)
+  const hlLo = t32Lo
+  const hlHi = t32Hi
+  mul32x32(aHi, bHi)
+  const hhLo = t32Lo
+  const hhHi = t32Hi
 
   const sum1 = (llHi >>> 0) + (lhLo >>> 0) + (hlLo >>> 0)
-  const w1 = sum1 | 0
-  const carry1 = Math.floor(sum1 / 0x1_0000_0000)
+  const sum2 =
+    (hhLo >>> 0) +
+    (lhHi >>> 0) +
+    (hlHi >>> 0) +
+    Math.floor(sum1 / 0x1_0000_0000)
 
-  const sum2 = (hhLo >>> 0) + (lhHi >>> 0) + (hlHi >>> 0) + carry1
-  const w2 = sum2 | 0
-  const carry2 = Math.floor(sum2 / 0x1_0000_0000)
-
-  const w3 = (hhHi + carry2) | 0
-
-  rLo = llLo ^ w2
-  rHi = w1 ^ w3
+  rLo = llLo ^ (sum2 | 0)
+  rHi = (sum1 | 0) ^ ((hhHi + Math.floor(sum2 / 0x1_0000_0000)) | 0)
 }
 
 /**
- * XXH3 avalanche, writing into `(rHi, rLo)`.
- *
  * @param {number} hi
  * @param {number} lo
  */
 function xxh3Avalanche(hi, lo) {
-  // h ^= h >>> 37
-  lo ^= hi >>> 5
-  // h *= PRIME_MX1
-  mul64Const(hi, lo, MX1_HI, MX1_LO, MX1_LO_H, MX1_LO_L)
-  // h ^= h >>> 32
-  rLo ^= rHi
+  mul64Const(hi, lo ^ (hi >>> 5), MX1_HI, MX1_LO, MX1_LO_H, MX1_LO_L)
+  rHi = m64Hi
+  rLo = m64Lo ^ m64Hi
 }
 
 /**
- * XXH64 avalanche (used by XXH3 for lengths 0..3), writing into `(rHi, rLo)`.
- *
  * @param {number} hi
  * @param {number} lo
  */
 function xxh64Avalanche(hi, lo) {
-  lo ^= hi >>> 1
-  mul64Const(hi, lo, P64_2_HI, P64_2_LO, P64_2_LO_H, P64_2_LO_L)
-  let h = rHi
-  let l = rLo
-  l ^= (l >>> 29) | (h << 3)
-  h ^= h >>> 29
+  mul64Const(hi, lo ^ (hi >>> 1), P64_2_HI, P64_2_LO, P64_2_LO_H, P64_2_LO_L)
+  const h = m64Hi ^ (m64Hi >>> 29)
+  const l = m64Lo ^ ((m64Lo >>> 29) | (m64Hi << 3))
   mul64Const(h, l, P64_3_HI, P64_3_LO, P64_3_LO_H, P64_3_LO_L)
-  rLo ^= rHi
+  rHi = m64Hi
+  rLo = m64Lo ^ m64Hi
 }
 
 /**
- * XXH3 `rrmxmx` finalizer (used for lengths 4..8), writing into `(rHi, rLo)`.
- *
  * @param {number} hi
  * @param {number} lo
  * @param {number} len
  */
 function rrmxmx(hi, lo, len) {
-  // h ^= rotl64(h, 49) ^ rotl64(h, 24)
-  // rotl64(h, 49) = rotl64(h, 32 + 17)
-  const r49Hi = (lo << 17) | (hi >>> 15)
-  const r49Lo = (hi << 17) | (lo >>> 15)
-  const r24Hi = (hi << 24) | (lo >>> 8)
-  const r24Lo = (lo << 24) | (hi >>> 8)
-  hi ^= r49Hi ^ r24Hi
-  lo ^= r49Lo ^ r24Lo
+  const nHi = hi ^ ((lo << 17) | (hi >>> 15)) ^ ((hi << 24) | (lo >>> 8))
+  const nLo = lo ^ ((hi << 17) | (lo >>> 15)) ^ ((lo << 24) | (hi >>> 8))
+  mul64Const(nHi, nLo, MX2_HI, MX2_LO, MX2_LO_H, MX2_LO_L)
 
-  mul64Const(hi, lo, MX2_HI, MX2_LO, MX2_LO_H, MX2_LO_L)
-  hi = rHi
-  lo = rLo
-
-  // h ^= (h >>> 35) + len
-  const shLo = hi >>> 3
+  const shLo = m64Hi >>> 3
   const addLo = (shLo + (len | 0)) | 0
-  const addHi = addLo >>> 0 < shLo >>> 0 ? 1 : 0
-  hi ^= addHi
-  lo ^= addLo
+  mul64Const(
+    m64Hi ^ (addLo >>> 0 < shLo >>> 0 ? 1 : 0),
+    m64Lo ^ addLo,
+    MX2_HI,
+    MX2_LO,
+    MX2_LO_H,
+    MX2_LO_L
+  )
 
-  mul64Const(hi, lo, MX2_HI, MX2_LO, MX2_LO_H, MX2_LO_L)
-  hi = rHi
-  lo = rLo
-
-  // h ^= h >>> 28
-  rLo = lo ^ ((lo >>> 28) | (hi << 4))
-  rHi = hi ^ (hi >>> 28)
+  rLo = m64Lo ^ ((m64Lo >>> 28) | (m64Hi << 4))
+  rHi = m64Hi ^ (m64Hi >>> 28)
 }
 
 /**
- * `XXH3_mix16B`: XOR two 64-bit input words with seeded secret words and
- * `mul128Fold64`, writing into `(rHi, rLo)`.
+ * `XXH3_mix16B` writing into `(rHi, rLo)`.
  *
  * @param {Uint8Array} input
  * @param {number} inOff
@@ -328,31 +239,25 @@ function rrmxmx(hi, lo, len) {
  * @param {number} seedLo
  */
 function mix16B(input, inOff, secret, secOff, seedHi, seedLo) {
-  const in0Lo = u32(input, inOff)
-  const in0Hi = u32(input, inOff + 4)
-  const in1Lo = u32(input, inOff + 8)
-  const in1Hi = u32(input, inOff + 12)
+  const s0Lo = u32LE(secret, secOff)
+  const s0Hi = u32LE(secret, secOff + 4)
+  const s1Lo = u32LE(secret, secOff + 8)
+  const s1Hi = u32LE(secret, secOff + 12)
 
-  const s0Lo = u32(secret, secOff)
-  const s0Hi = u32(secret, secOff + 4)
-  const s1Lo = u32(secret, secOff + 8)
-  const s1Hi = u32(secret, secOff + 12)
-
-  // key0 = s0 + seed
   const k0Lo = (s0Lo + seedLo) | 0
   const k0Hi = (s0Hi + seedHi + (k0Lo >>> 0 < s0Lo >>> 0 ? 1 : 0)) | 0
-
-  // key1 = s1 - seed
   const k1Lo = (s1Lo - seedLo) | 0
   const k1Hi = (s1Hi - seedHi - (s1Lo >>> 0 < seedLo >>> 0 ? 1 : 0)) | 0
 
-  mul128Fold64(in0Hi ^ k0Hi, in0Lo ^ k0Lo, in1Hi ^ k1Hi, in1Lo ^ k1Lo)
+  mul128Fold64(
+    u32LE(input, inOff + 4) ^ k0Hi,
+    u32LE(input, inOff) ^ k0Lo,
+    u32LE(input, inOff + 12) ^ k1Hi,
+    u32LE(input, inOff + 8) ^ k1Lo
+  )
 }
 
 /**
- * Derive a 192-byte custom secret from `DEFAULT_SECRET` and `(seedHi, seedLo)`
- * into `target`.
- *
  * @param {Uint8Array} target
  * @param {number} seedHi
  * @param {number} seedLo
@@ -360,22 +265,34 @@ function mix16B(input, inOff, secret, secOff, seedHi, seedLo) {
 function initCustomSecret(target, seedHi, seedLo) {
   for (let i = 0; i < 12; i++) {
     const off = i << 4
-    const s0Lo = u32(DEFAULT_SECRET, off)
-    const s0Hi = u32(DEFAULT_SECRET, off + 4)
+    const s0Lo = u32LE(DEFAULT_SECRET, off)
     const k0Lo = (s0Lo + seedLo) | 0
-    const k0Hi = (s0Hi + seedHi + (k0Lo >>> 0 < s0Lo >>> 0 ? 1 : 0)) | 0
-    writeU64LE(target, off, k0Hi, k0Lo)
-
-    const s1Lo = u32(DEFAULT_SECRET, off + 8)
-    const s1Hi = u32(DEFAULT_SECRET, off + 12)
+    writeU64LE(
+      target,
+      off,
+      (u32LE(DEFAULT_SECRET, off + 4) +
+        seedHi +
+        (k0Lo >>> 0 < s0Lo >>> 0 ? 1 : 0)) |
+        0,
+      k0Lo
+    )
+    const s1Lo = u32LE(DEFAULT_SECRET, off + 8)
     const k1Lo = (s1Lo - seedLo) | 0
-    const k1Hi = (s1Hi - seedHi - (s1Lo >>> 0 < seedLo >>> 0 ? 1 : 0)) | 0
-    writeU64LE(target, off + 8, k1Hi, k1Lo)
+    writeU64LE(
+      target,
+      off + 8,
+      (u32LE(DEFAULT_SECRET, off + 12) -
+        seedHi -
+        (s1Lo >>> 0 < seedLo >>> 0 ? 1 : 0)) |
+        0,
+      k1Lo
+    )
   }
 }
 
 /**
  * Accumulate one 64-byte stripe into the 8 64-bit accumulators.
+ * Inner 32x32 multiply and branchless carries stay fully inline in registers.
  *
  * @param {Int32Array} accHi
  * @param {Int32Array} accLo
@@ -386,14 +303,32 @@ function initCustomSecret(target, seedHi, seedLo) {
  */
 function accumulate512(accHi, accLo, input, inOff, secret, secOff) {
   for (let i = 0; i < 8; i++) {
-    const laneOff = i << 3
-    const dLo = u32(input, inOff + laneOff)
-    const dHi = u32(input, inOff + laneOff + 4)
+    const off = inOff + (i << 3)
+    const dLo =
+      input[off] |
+      (input[off + 1] << 8) |
+      (input[off + 2] << 16) |
+      (input[off + 3] << 24)
+    const dHi =
+      input[off + 4] |
+      (input[off + 5] << 8) |
+      (input[off + 6] << 16) |
+      (input[off + 7] << 24)
 
-    const kLo = dLo ^ u32(secret, secOff + laneOff)
-    const kHi = dHi ^ u32(secret, secOff + laneOff + 4)
+    const sOff = secOff + (i << 3)
+    const kLo =
+      dLo ^
+      (secret[sOff] |
+        (secret[sOff + 1] << 8) |
+        (secret[sOff + 2] << 16) |
+        (secret[sOff + 3] << 24))
+    const kHi =
+      dHi ^
+      (secret[sOff + 4] |
+        (secret[sOff + 5] << 8) |
+        (secret[sOff + 6] << 16) |
+        (secret[sOff + 7] << 24))
 
-    // acc[i ^ 1] += dataVal (branchless carry)
     const swap = i ^ 1
     const swLo = accLo[swap]
     const nSwLo = (swLo + dLo) | 0
@@ -402,7 +337,6 @@ function accumulate512(accHi, accLo, input, inOff, secret, secOff) {
       (accHi[swap] + dHi + (((swLo & dLo) | ((swLo | dLo) & ~nSwLo)) >>> 31)) |
       0
 
-    // acc[i] += u32(kLo) * u32(kHi)
     const a0 = kLo & 0xffff
     const a1 = kLo >>> 16
     const b0 = kHi & 0xffff
@@ -427,8 +361,6 @@ function accumulate512(accHi, accLo, input, inOff, secret, secOff) {
 }
 
 /**
- * Scramble all 8 accumulators at the end of a 1024-byte block.
- *
  * @param {Int32Array} accHi
  * @param {Int32Array} accLo
  * @param {Uint8Array} secret
@@ -436,55 +368,41 @@ function accumulate512(accHi, accLo, input, inOff, secret, secOff) {
 function scrambleAcc(accHi, accLo, secret) {
   for (let i = 0; i < 8; i++) {
     const off = 128 + (i << 3)
-    let hi = accHi[i]
-    let lo = accLo[i]
-    // acc ^= acc >>> 47
-    lo ^= hi >>> 15
-    lo ^= u32(secret, off)
-    hi ^= u32(secret, off + 4)
-
-    // acc *= PRIME32_1 (zero-extended 32-bit multiply)
-    const a0 = lo & 0xffff
-    const a1 = lo >>> 16
-    const p00 = Math.imul(a0, P32_1_L)
-    const p01 = Math.imul(a0, P32_1_H)
-    const p10 = Math.imul(a1, P32_1_L)
-    const p11 = Math.imul(a1, P32_1_H)
-    const mid = (p00 >>> 16) + (p01 & 0xffff) + (p10 & 0xffff)
-    accLo[i] = (mid << 16) | (p00 & 0xffff) | 0
-    accHi[i] =
-      (p11 +
-        (p01 >>> 16) +
-        (p10 >>> 16) +
-        (mid >>> 16) +
-        Math.imul(hi, P32_1)) |
-      0
+    const hi = accHi[i] ^ u32LE(secret, off + 4)
+    const lo = accLo[i] ^ (accHi[i] >>> 15) ^ u32LE(secret, off)
+    mul64Const(hi, lo, 0, P32_1, P32_1_H, P32_1_L)
+    accHi[i] = m64Hi
+    accLo[i] = m64Lo
   }
 }
 
 /**
- * Merge all 8 accumulators into a final 64-bit digest in `(rHi, rLo)`.
- *
  * @param {Int32Array} accHi
  * @param {Int32Array} accLo
  * @param {Uint8Array} secret
  * @param {number} totalLen
  */
 function mergeAccs(accHi, accLo, secret, totalLen) {
-  const lenLo = totalLen | 0
-  const lenHi = Math.floor(totalLen / 0x1_0000_0000) | 0
-  mul64Const(lenHi, lenLo, P64_1_HI, P64_1_LO, P64_1_LO_H, P64_1_LO_L)
-  let resHi = rHi
-  let resLo = rLo
+  mul64Const(
+    Math.floor(totalLen / 0x1_0000_0000) | 0,
+    totalLen | 0,
+    P64_1_HI,
+    P64_1_LO,
+    P64_1_LO_H,
+    P64_1_LO_L
+  )
+  let resHi = m64Hi
+  let resLo = m64Lo
 
   for (let i = 0; i < 4; i++) {
     const lane = i << 1
     const secOff = 11 + (i << 4)
-    const a0Lo = accLo[lane] ^ u32(secret, secOff)
-    const a0Hi = accHi[lane] ^ u32(secret, secOff + 4)
-    const a1Lo = accLo[lane + 1] ^ u32(secret, secOff + 8)
-    const a1Hi = accHi[lane + 1] ^ u32(secret, secOff + 12)
-    mul128Fold64(a0Hi, a0Lo, a1Hi, a1Lo)
+    mul128Fold64(
+      accHi[lane] ^ u32LE(secret, secOff + 4),
+      accLo[lane] ^ u32LE(secret, secOff),
+      accHi[lane + 1] ^ u32LE(secret, secOff + 12),
+      accLo[lane + 1] ^ u32LE(secret, secOff + 8)
+    )
     const nLo = (resLo + rLo) | 0
     resHi = (resHi + rHi + (nLo >>> 0 < resLo >>> 0 ? 1 : 0)) | 0
     resLo = nLo
@@ -494,8 +412,7 @@ function mergeAccs(accHi, accLo, secret, totalLen) {
 }
 
 /**
- * Compute XXH3-64 over `bytes[0..len)` with `(seedHi, seedLo)`, writing result
- * into `(rHi, rLo)`.
+ * Compute XXH3-64 over `bytes[0..len)` into `(rHi, rLo)`.
  *
  * @param {Uint8Array} bytes
  * @param {number} len
@@ -505,118 +422,90 @@ function mergeAccs(accHi, accLo, secret, totalLen) {
 function xxh364Core(bytes, len, seedHi, seedLo) {
   if (len <= 16) {
     if (len > 8) {
-      // 9..16 bytes
       const bf1Lo =
-        ((u32(DEFAULT_SECRET, 24) ^ u32(DEFAULT_SECRET, 32)) + seedLo) | 0
+        ((u32LE(DEFAULT_SECRET, 24) ^ u32LE(DEFAULT_SECRET, 32)) + seedLo) | 0
       const bf1Hi =
-        ((u32(DEFAULT_SECRET, 28) ^ u32(DEFAULT_SECRET, 36)) +
+        ((u32LE(DEFAULT_SECRET, 28) ^ u32LE(DEFAULT_SECRET, 36)) +
           seedHi +
           (bf1Lo >>> 0 < seedLo >>> 0 ? 1 : 0)) |
         0
-      const x2Lo = u32(DEFAULT_SECRET, 40) ^ u32(DEFAULT_SECRET, 48)
-      const x2Hi = u32(DEFAULT_SECRET, 44) ^ u32(DEFAULT_SECRET, 52)
+      const x2Lo = u32LE(DEFAULT_SECRET, 40) ^ u32LE(DEFAULT_SECRET, 48)
       const bf2Lo = (x2Lo - seedLo) | 0
-      const bf2Hi = (x2Hi - seedHi - (x2Lo >>> 0 < seedLo >>> 0 ? 1 : 0)) | 0
+      const bf2Hi =
+        ((u32LE(DEFAULT_SECRET, 44) ^ u32LE(DEFAULT_SECRET, 52)) -
+          seedHi -
+          (x2Lo >>> 0 < seedLo >>> 0 ? 1 : 0)) |
+        0
 
-      const inLoLo = u32(bytes, 0) ^ bf1Lo
-      const inLoHi = u32(bytes, 4) ^ bf1Hi
-      const inHiLo = u32(bytes, len - 8) ^ bf2Lo
-      const inHiHi = u32(bytes, len - 4) ^ bf2Hi
+      const inLoLo = u32LE(bytes, 0) ^ bf1Lo
+      const inLoHi = u32LE(bytes, 4) ^ bf1Hi
+      const inHiLo = u32LE(bytes, len - 8) ^ bf2Lo
+      const inHiHi = u32LE(bytes, len - 4) ^ bf2Hi
 
       mul128Fold64(inLoHi, inLoLo, inHiHi, inHiLo)
-      // acc = len + bswap64(inLo) + inHi + mul128Fold64(inLo, inHi)
-      const swLo = bswap32(inLoHi)
-      const swHi = bswap32(inLoLo)
-
-      let accLo = (len + swLo) | 0
-      let accHi = (swHi + (accLo >>> 0 < len >>> 0 ? 1 : 0)) | 0
+      let accLo = (len + bswap32(inLoHi)) | 0
+      let accHi = (bswap32(inLoLo) + (accLo >>> 0 < len >>> 0 ? 1 : 0)) | 0
       let tLo = (accLo + inHiLo) | 0
       accHi = (accHi + inHiHi + (tLo >>> 0 < accLo >>> 0 ? 1 : 0)) | 0
       accLo = tLo
       tLo = (accLo + rLo) | 0
       accHi = (accHi + rHi + (tLo >>> 0 < accLo >>> 0 ? 1 : 0)) | 0
-      accLo = tLo
-      xxh3Avalanche(accHi, accLo)
+      xxh3Avalanche(accHi, tLo)
       return
     }
 
     if (len >= 4) {
-      // 4..8 bytes
       const sHi = seedHi ^ bswap32(seedLo)
-      const sLo = seedLo
-      const xLo = u32(DEFAULT_SECRET, 8) ^ u32(DEFAULT_SECRET, 16)
-      const xHi = u32(DEFAULT_SECRET, 12) ^ u32(DEFAULT_SECRET, 20)
-      const bfLo = (xLo - sLo) | 0
-      const bfHi = (xHi - sHi - (xLo >>> 0 < sLo >>> 0 ? 1 : 0)) | 0
-      const in1 = u32(bytes, 0)
-      const in2 = u32(bytes, len - 4)
-      rrmxmx(in1 ^ bfHi, in2 ^ bfLo, len)
+      const xLo = u32LE(DEFAULT_SECRET, 8) ^ u32LE(DEFAULT_SECRET, 16)
+      const bfLo = (xLo - seedLo) | 0
+      const bfHi =
+        ((u32LE(DEFAULT_SECRET, 12) ^ u32LE(DEFAULT_SECRET, 20)) -
+          sHi -
+          (xLo >>> 0 < seedLo >>> 0 ? 1 : 0)) |
+        0
+      rrmxmx(u32LE(bytes, 0) ^ bfHi, u32LE(bytes, len - 4) ^ bfLo, len)
       return
     }
 
     if (len !== 0) {
-      // 1..3 bytes
-      const c1 = bytes[0]
-      const c2 = bytes[len >>> 1]
-      const c3 = bytes[len - 1]
-      const combined = (c1 << 16) | (c2 << 24) | c3 | (len << 8)
-      const secXor = u32(DEFAULT_SECRET, 0) ^ u32(DEFAULT_SECRET, 4)
+      const combined =
+        (bytes[0] << 16) |
+        (bytes[len >>> 1] << 24) |
+        bytes[len - 1] |
+        (len << 8)
+      const secXor = u32LE(DEFAULT_SECRET, 0) ^ u32LE(DEFAULT_SECRET, 4)
       const bfLo = (secXor + seedLo) | 0
-      const bfHi = (seedHi + (bfLo >>> 0 < secXor >>> 0 ? 1 : 0)) | 0
-      xxh64Avalanche(bfHi, combined ^ bfLo)
+      xxh64Avalanche(
+        (seedHi + (bfLo >>> 0 < secXor >>> 0 ? 1 : 0)) | 0,
+        combined ^ bfLo
+      )
       return
     }
 
-    // 0 bytes
-    const sLo = seedLo ^ u32(DEFAULT_SECRET, 56) ^ u32(DEFAULT_SECRET, 64)
-    const sHi = seedHi ^ u32(DEFAULT_SECRET, 60) ^ u32(DEFAULT_SECRET, 68)
-    xxh64Avalanche(sHi, sLo)
+    xxh64Avalanche(
+      seedHi ^ u32LE(DEFAULT_SECRET, 60) ^ u32LE(DEFAULT_SECRET, 68),
+      seedLo ^ u32LE(DEFAULT_SECRET, 56) ^ u32LE(DEFAULT_SECRET, 64)
+    )
     return
   }
 
   if (len <= 128) {
     mul64Const(0, len, P64_1_HI, P64_1_LO, P64_1_LO_H, P64_1_LO_L)
-    let accHi = rHi
-    let accLo = rLo
+    let accHi = m64Hi
+    let accLo = m64Lo
 
-    if (len > 32) {
-      if (len > 64) {
-        if (len > 96) {
-          mix16B(bytes, 48, DEFAULT_SECRET, 96, seedHi, seedLo)
-          let t = (accLo + rLo) | 0
-          accHi = (accHi + rHi + (t >>> 0 < accLo >>> 0 ? 1 : 0)) | 0
-          accLo = t
-          mix16B(bytes, len - 64, DEFAULT_SECRET, 112, seedHi, seedLo)
-          t = (accLo + rLo) | 0
-          accHi = (accHi + rHi + (t >>> 0 < accLo >>> 0 ? 1 : 0)) | 0
-          accLo = t
-        }
-        mix16B(bytes, 32, DEFAULT_SECRET, 64, seedHi, seedLo)
-        let t = (accLo + rLo) | 0
-        accHi = (accHi + rHi + (t >>> 0 < accLo >>> 0 ? 1 : 0)) | 0
-        accLo = t
-        mix16B(bytes, len - 48, DEFAULT_SECRET, 80, seedHi, seedLo)
-        t = (accLo + rLo) | 0
-        accHi = (accHi + rHi + (t >>> 0 < accLo >>> 0 ? 1 : 0)) | 0
-        accLo = t
-      }
-      mix16B(bytes, 16, DEFAULT_SECRET, 32, seedHi, seedLo)
+    for (let i = (len - 1) >>> 5; i >= 0; i--) {
+      const off = i << 4
+      const sec = i << 5
+      mix16B(bytes, off, DEFAULT_SECRET, sec, seedHi, seedLo)
       let t = (accLo + rLo) | 0
       accHi = (accHi + rHi + (t >>> 0 < accLo >>> 0 ? 1 : 0)) | 0
       accLo = t
-      mix16B(bytes, len - 32, DEFAULT_SECRET, 48, seedHi, seedLo)
+      mix16B(bytes, len - off - 16, DEFAULT_SECRET, sec + 16, seedHi, seedLo)
       t = (accLo + rLo) | 0
       accHi = (accHi + rHi + (t >>> 0 < accLo >>> 0 ? 1 : 0)) | 0
       accLo = t
     }
-    mix16B(bytes, 0, DEFAULT_SECRET, 0, seedHi, seedLo)
-    let t = (accLo + rLo) | 0
-    accHi = (accHi + rHi + (t >>> 0 < accLo >>> 0 ? 1 : 0)) | 0
-    accLo = t
-    mix16B(bytes, len - 16, DEFAULT_SECRET, 16, seedHi, seedLo)
-    t = (accLo + rLo) | 0
-    accHi = (accHi + rHi + (t >>> 0 < accLo >>> 0 ? 1 : 0)) | 0
-    accLo = t
 
     xxh3Avalanche(accHi, accLo)
     return
@@ -624,8 +513,8 @@ function xxh364Core(bytes, len, seedHi, seedLo) {
 
   if (len <= 240) {
     mul64Const(0, len, P64_1_HI, P64_1_LO, P64_1_LO_H, P64_1_LO_L)
-    let accHi = rHi
-    let accLo = rLo
+    let accHi = m64Hi
+    let accLo = m64Lo
     const nbRounds = len >>> 4
 
     for (let i = 0; i < 8; i++) {
@@ -647,23 +536,18 @@ function xxh364Core(bytes, len, seedHi, seedLo) {
     mix16B(bytes, len - 16, DEFAULT_SECRET, 119, seedHi, seedLo)
     const t = (accLo + rLo) | 0
     accHi = (accHi + rHi + (t >>> 0 < accLo >>> 0 ? 1 : 0)) | 0
-    accLo = t
-
-    xxh3Avalanche(accHi, accLo)
+    xxh3Avalanche(accHi, t)
     return
   }
 
-  // len > 240
   let secret = DEFAULT_SECRET
   if ((seedHi | seedLo) !== 0) {
     initCustomSecret(CUSTOM_SECRET, seedHi, seedLo)
     secret = CUSTOM_SECRET
   }
 
-  for (let i = 0; i < 8; i++) {
-    WORK_ACC_HI[i] = INIT_ACC_HI[i]
-    WORK_ACC_LO[i] = INIT_ACC_LO[i]
-  }
+  WORK_ACC_HI.set(INIT_ACC_HI)
+  WORK_ACC_LO.set(INIT_ACC_LO)
 
   const nbBlocks = Math.floor((len - 1) / 1024)
   for (let b = 0; b < nbBlocks; b++) {
@@ -709,9 +593,9 @@ export function xxh364(data, seed = 0) {
   const sHi = seedHi64(seed)
   const sLo = seedLo64(seed)
   if (typeof data === 'string') {
-    const scratchLen = encodeStringToScratch(data)
-    if (scratchLen >= 0) {
-      xxh364Core(SCRATCH, scratchLen, sHi, sLo)
+    const n = encodeStringToScratch(data)
+    if (n >= 0) {
+      xxh364Core(SCRATCH, n, sHi, sLo)
       return u64ToBigInt(rHi, rLo)
     }
     const bytes = encodeUtf8(data)
@@ -741,16 +625,12 @@ export class Xxh364 {
   #totalLen = 0
   #longMode = false
 
-  /**
-   * @param {number | bigint} [seed=0]
-   */
+  /** @param {number | bigint} [seed=0] */
   constructor(seed = 0) {
     this.reset(seed)
   }
 
   /**
-   * Consume one 64-byte stripe, scrambling every 16 stripes.
-   *
    * @param {Uint8Array} bytes
    * @param {number} off
    */
@@ -763,44 +643,30 @@ export class Xxh364 {
       this.#secret,
       this.#stripesSoFar << 3
     )
-    this.#stripesSoFar++
-    if (this.#stripesSoFar === 16) {
+    if (++this.#stripesSoFar === 16) {
       scrambleAcc(this.#accHi, this.#accLo, this.#secret)
       this.#stripesSoFar = 0
     }
-    for (let i = 0; i < 64; i++) {
-      this.#lastStripe[i] = bytes[off + i]
-    }
+    for (let i = 0; i < 64; i++) this.#lastStripe[i] = bytes[off + i]
   }
 
-  /**
-   * Transition from short-buffer mode (`<= 240 B`) to long streaming mode
-   * once buffered bytes exceed 240. Always leaves at least 1 byte buffered so
-   * the final overlapping 64-byte stripe is never prematurely consumed as a
-   * regular stripe.
-   */
   #enterLongMode() {
     this.#longMode = true
     if ((this.#seedHi | this.#seedLo) !== 0) {
-      if (this.#secret === DEFAULT_SECRET) {
-        this.#secret = new Uint8Array(192)
-      }
+      if (this.#secret === DEFAULT_SECRET) this.#secret = new Uint8Array(192)
       initCustomSecret(this.#secret, this.#seedHi, this.#seedLo)
     }
-    for (let i = 0; i < 8; i++) {
-      this.#accHi[i] = INIT_ACC_HI[i]
-      this.#accLo[i] = INIT_ACC_LO[i]
-    }
+    this.#accHi.set(INIT_ACC_HI)
+    this.#accLo.set(INIT_ACC_LO)
     this.#stripesSoFar = 0
     let pos = 0
     while (this.#bufLen - pos > 64) {
       this.#consumeStripe(this.#buf, pos)
       pos += 64
     }
-    const rem = this.#bufLen - pos
     if (pos > 0) {
       this.#buf.copyWithin(0, pos, this.#bufLen)
-      this.#bufLen = rem
+      this.#bufLen -= pos
     }
   }
 
@@ -819,7 +685,6 @@ export class Xxh364 {
         this.#bufLen += len
         return
       }
-      // Fill up to 241 bytes to trigger long mode cleanly
       const fill = Math.min(256 - this.#bufLen, len)
       this.#buf.set(bytes.subarray(0, fill), this.#bufLen)
       this.#bufLen += fill
@@ -828,7 +693,6 @@ export class Xxh364 {
       if (offset === len) return
     }
 
-    // Long mode: keep 1..64 bytes in #buf at all times
     const remaining = len - offset
     if (this.#bufLen + remaining <= 64) {
       this.#buf.set(bytes.subarray(offset, len), this.#bufLen)
@@ -836,41 +700,31 @@ export class Xxh364 {
       return
     }
 
-    // Complete current stripe from #buf if we have >= 65 bytes total
     if (this.#bufLen < 64) {
       const need = 64 - this.#bufLen
       this.#buf.set(bytes.subarray(offset, offset + need), this.#bufLen)
       this.#bufLen = 64
       offset += need
     }
-    // Now #bufLen === 64 and there is at least 1 byte left in bytes[offset..len)
     this.#consumeStripe(this.#buf, 0)
     this.#bufLen = 0
 
-    // Process full 64-byte stripes while leaving at least 1 trailing byte
     while (len - offset > 64) {
       this.#consumeStripe(bytes, offset)
       offset += 64
     }
 
-    // Buffer remaining 1..64 bytes
-    const tail = len - offset
     this.#buf.set(bytes.subarray(offset, len), 0)
-    this.#bufLen = tail
+    this.#bufLen = len - offset
   }
 
-  /**
-   * Compute final `(rHi, rLo)` without mutating internal state.
-   */
   #finalize() {
     if (!this.#longMode) {
       xxh364Core(this.#buf, this.#bufLen, this.#seedHi, this.#seedLo)
       return
     }
-    for (let i = 0; i < 8; i++) {
-      WORK_ACC_HI[i] = this.#accHi[i]
-      WORK_ACC_LO[i] = this.#accLo[i]
-    }
+    WORK_ACC_HI.set(this.#accHi)
+    WORK_ACC_LO.set(this.#accLo)
     if (this.#bufLen === 64) {
       accumulate512(WORK_ACC_HI, WORK_ACC_LO, this.#buf, 0, this.#secret, 121)
     } else {
@@ -890,8 +744,6 @@ export class Xxh364 {
   }
 
   /**
-   * Feed additional bytes or UTF-8 string data into the hash state.
-   *
    * @param {HashInput} data
    * @returns {this}
    */
@@ -900,35 +752,23 @@ export class Xxh364 {
       this.#updateBytes(data, data.length)
       return this
     }
-    const scratchLen = encodeStringToScratch(data)
-    if (scratchLen >= 0) {
-      this.#updateBytes(SCRATCH, scratchLen)
+    const n = encodeStringToScratch(data)
+    if (n >= 0) {
+      this.#updateBytes(SCRATCH, n)
       return this
     }
-    let offset = 0
-    const len = data.length
-    while (offset < len) {
-      const end = safeUtf16ChunkEnd(data, offset, SCRATCH_MAX_UTF16_CHUNK)
-      const written = encodeUtf8Range(data, offset, end, SCRATCH, 0)
-      this.#updateBytes(SCRATCH, written)
-      offset = end
-    }
+    const bytes = encodeUtf8(data)
+    this.#updateBytes(bytes, bytes.length)
     return this
   }
 
-  /**
-   * Compute the unsigned 64-bit hash as `bigint` without mutating state.
-   *
-   * @returns {bigint}
-   */
+  /** @returns {bigint} */
   digest() {
     this.#finalize()
     return u64ToBigInt(rHi, rLo)
   }
 
   /**
-   * Compute the 8-byte digest without mutating state.
-   *
    * @param {Uint8Array} [out]
    * @param {ByteOrder} [byteOrder='be']
    * @returns {Uint8Array}
@@ -936,17 +776,12 @@ export class Xxh364 {
   digestBytes(out, byteOrder = 'be') {
     this.#finalize()
     const target = prepareOut(out, 8)
-    if (byteOrder === 'le') {
-      writeU64LE(target, 0, rHi, rLo)
-    } else {
-      writeU64BE(target, 0, rHi, rLo)
-    }
+    if (byteOrder === 'le') writeU64LE(target, 0, rHi, rLo)
+    else writeU64BE(target, 0, rHi, rLo)
     return target
   }
 
   /**
-   * Compute the 16-character lowercase hex digest without mutating state.
-   *
    * @param {ByteOrder} [byteOrder='be']
    * @returns {string}
    */
@@ -956,8 +791,6 @@ export class Xxh364 {
   }
 
   /**
-   * Reset the hasher to its initial state.
-   *
    * @param {number | bigint} [seed]
    * @returns {this}
    */
