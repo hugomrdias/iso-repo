@@ -28,7 +28,7 @@ catalog:
   "@vitejs/plugin-react": ^6.4.0
   delay: ^7.0.0
   globals: ^17.15.1
-  hono: ^4.13.28
+  hono: ^5.0.6
   miniflare: ^5.20261217.1
   msw: ^3.0.13
   multiformats: ^14.0.8
