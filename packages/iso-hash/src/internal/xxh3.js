@@ -607,6 +607,20 @@ export function xxh364(data, seed = 0) {
 }
 
 /**
+ * Copy `count` bytes from `src[srcOff..]` to `dst[dstOff..]` without allocating
+ * a temporary `subarray` view.
+ *
+ * @param {Uint8Array} dst
+ * @param {number} dstOff
+ * @param {Uint8Array} src
+ * @param {number} srcOff
+ * @param {number} count
+ */
+function copyBytes(dst, dstOff, src, srcOff, count) {
+  for (let i = 0; i < count; i++) dst[dstOff + i] = src[srcOff + i]
+}
+
+/**
  * Incremental streaming `XXH3-64` hasher.
  *
  * @implements {Hash64}
@@ -616,6 +630,8 @@ export class Xxh364 {
   #seedLo = 0
   /** @type {Uint8Array} */
   #secret = DEFAULT_SECRET
+  /** @type {Uint8Array | null} */
+  #customSecret = null
   #accHi = new Int32Array(8)
   #accLo = new Int32Array(8)
   #buf = new Uint8Array(256)
@@ -652,9 +668,14 @@ export class Xxh364 {
 
   #enterLongMode() {
     this.#longMode = true
-    if ((this.#seedHi | this.#seedLo) !== 0) {
-      if (this.#secret === DEFAULT_SECRET) this.#secret = new Uint8Array(192)
-      initCustomSecret(this.#secret, this.#seedHi, this.#seedLo)
+    if ((this.#seedHi | this.#seedLo) === 0) {
+      this.#secret = DEFAULT_SECRET
+    } else {
+      if (this.#customSecret === null) this.#customSecret = new Uint8Array(192)
+      if (this.#secret !== this.#customSecret) {
+        initCustomSecret(this.#customSecret, this.#seedHi, this.#seedLo)
+        this.#secret = this.#customSecret
+      }
     }
     this.#accHi.set(INIT_ACC_HI)
     this.#accLo.set(INIT_ACC_LO)
@@ -681,12 +702,12 @@ export class Xxh364 {
 
     if (!this.#longMode) {
       if (this.#bufLen + len <= 240) {
-        this.#buf.set(bytes.subarray(0, len), this.#bufLen)
+        copyBytes(this.#buf, this.#bufLen, bytes, 0, len)
         this.#bufLen += len
         return
       }
       const fill = Math.min(256 - this.#bufLen, len)
-      this.#buf.set(bytes.subarray(0, fill), this.#bufLen)
+      copyBytes(this.#buf, this.#bufLen, bytes, 0, fill)
       this.#bufLen += fill
       offset = fill
       this.#enterLongMode()
@@ -695,14 +716,14 @@ export class Xxh364 {
 
     const remaining = len - offset
     if (this.#bufLen + remaining <= 64) {
-      this.#buf.set(bytes.subarray(offset, len), this.#bufLen)
+      copyBytes(this.#buf, this.#bufLen, bytes, offset, remaining)
       this.#bufLen += remaining
       return
     }
 
     if (this.#bufLen < 64) {
       const need = 64 - this.#bufLen
-      this.#buf.set(bytes.subarray(offset, offset + need), this.#bufLen)
+      copyBytes(this.#buf, this.#bufLen, bytes, offset, need)
       this.#bufLen = 64
       offset += need
     }
@@ -714,8 +735,9 @@ export class Xxh364 {
       offset += 64
     }
 
-    this.#buf.set(bytes.subarray(offset, len), 0)
-    this.#bufLen = len - offset
+    const tailLen = len - offset
+    copyBytes(this.#buf, 0, bytes, offset, tailLen)
+    this.#bufLen = tailLen
   }
 
   #finalize() {
@@ -729,8 +751,8 @@ export class Xxh364 {
       accumulate512(WORK_ACC_HI, WORK_ACC_LO, this.#buf, 0, this.#secret, 121)
     } else {
       const fromLast = 64 - this.#bufLen
-      FINAL_STRIPE.set(this.#lastStripe.subarray(this.#bufLen, 64), 0)
-      FINAL_STRIPE.set(this.#buf.subarray(0, this.#bufLen), fromLast)
+      copyBytes(FINAL_STRIPE, 0, this.#lastStripe, this.#bufLen, fromLast)
+      copyBytes(FINAL_STRIPE, fromLast, this.#buf, 0, this.#bufLen)
       accumulate512(
         WORK_ACC_HI,
         WORK_ACC_LO,
@@ -798,8 +820,8 @@ export class Xxh364 {
     if (seed !== undefined) {
       this.#seedHi = seedHi64(seed)
       this.#seedLo = seedLo64(seed)
+      this.#secret = DEFAULT_SECRET
     }
-    this.#secret = DEFAULT_SECRET
     this.#bufLen = 0
     this.#stripesSoFar = 0
     this.#totalLen = 0

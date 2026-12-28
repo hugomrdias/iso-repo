@@ -222,5 +222,16 @@ describe('XXH3-64 official Cyan4973 sanity vectors', () => {
         }
       }
     }
+
+    // Verify reset() preserves or updates custom secret across seed transitions
+    const reseed = new Xxh364(PRIME64)
+    assert.strictEqual(reseed.update(buf).digest(), xxh364(buf, PRIME64))
+    assert.strictEqual(
+      reseed.reset().update(buf).digest(),
+      xxh364(buf, PRIME64)
+    )
+    assert.strictEqual(reseed.reset(42n).update(buf).digest(), xxh364(buf, 42n))
+    assert.strictEqual(reseed.reset(0n).update(buf).digest(), xxh364(buf, 0n))
+    assert.strictEqual(reseed.reset(99n).update(buf).digest(), xxh364(buf, 99n))
   })
 })
