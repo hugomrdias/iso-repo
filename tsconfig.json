@@ -3,6 +3,7 @@
   "typedocOptions": {
     "entryPointStrategy": "packages",
     "entryPoints": [
+      "packages/iso-asn1",
       "packages/iso-base",
       "packages/iso-cbor",
       "packages/iso-hash",

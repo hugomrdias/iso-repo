@@ -2,6 +2,7 @@
   "separate-pull-requests": true,
   "always-update": true,
   "packages": {
+    "packages/iso-asn1": {},
     "packages/iso-base": {},
     "packages/iso-cbor": {},
     "packages/iso-hash": {},
