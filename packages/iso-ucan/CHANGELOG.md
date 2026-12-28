@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.0.1](https://github.com/hugomrdias/iso-repo/compare/iso-ucan-v3.0.0...iso-ucan-v3.0.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **iso-ucan:** use iso-cbor for strict DAG-CBOR envelopes ([7781cef](https://github.com/hugomrdias/iso-repo/commit/7781cef7650d5c86b544ab1d2530f65d12136ffa))
+
 ## [3.0.0](https://github.com/hugomrdias/iso-repo/compare/iso-ucan-v2.0.0...iso-ucan-v3.0.0) (2026-10-22)
 
 

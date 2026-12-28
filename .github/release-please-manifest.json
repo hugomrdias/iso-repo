@@ -13,7 +13,7 @@
   "packages/iso-web": "5.1.1",
   "packages/iso-kv": "4.0.0",
   "packages/iso-websocket": "0.5.1",
-  "packages/iso-ucan": "3.0.0",
+  "packages/iso-ucan": "3.0.1",
   "packages/iso-ledger": "0.1.7",
   "packages/iso-conf": "1.0.0",
   "packages/iso-effect": "1.0.0",
