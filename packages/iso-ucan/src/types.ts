@@ -24,17 +24,10 @@ export type VerifierResolver = Resolver
 export type DidResolver = _DidResolver
 
 export type CborPrimitive =
-  | string
-  | number
-  | boolean
-  | null
-  | bigint
-  | Uint8Array
-  | ArrayBuffer
+  string | number | boolean | null | bigint | Uint8Array | ArrayBuffer
 export type CborArray = CborValue[] | readonly CborValue[]
 export type CborObject =
-  | { [Key in string]: CborValue }
-  | { [Key in string]?: CborValue | undefined }
+  { [Key in string]: CborValue } | { [Key in string]?: CborValue | undefined }
 
 export type CborValue = CborPrimitive | CborArray | CborObject
 
