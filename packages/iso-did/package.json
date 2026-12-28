@@ -28,21 +28,9 @@
       "types": "./dist/src/web.d.ts",
       "import": "./src/web.js"
     },
-    "./fission": {
-      "types": "./dist/src/fission.d.ts",
-      "import": "./src/fission.js"
-    },
     "./core": {
       "types": "./dist/src/core.d.ts",
       "import": "./src/core.js"
-    },
-    "./plc": {
-      "types": "./dist/src/plc.d.ts",
-      "import": "./src/plc.js"
-    },
-    "./atp": {
-      "types": "./dist/src/atp.d.ts",
-      "import": "./src/atp.js"
     },
     "./pkh": {
       "types": "./dist/src/pkh.d.ts",
@@ -68,15 +56,6 @@
       "web": [
         "dist/src/web"
       ],
-      "fission": [
-        "dist/src/fission"
-      ],
-      "plc": [
-        "dist/src/plc"
-      ],
-      "atp": [
-        "dist/src/atp"
-      ],
       "pkh": [
         "dist/src/pkh"
       ],
@@ -100,8 +79,7 @@
   "dependencies": {
     "iso-base": "workspace:^",
     "iso-web": "workspace:^",
-    "multiformats": "catalog:",
-    "p-race": "^3.1.0"
+    "multiformats": "catalog:"
   },
   "devDependencies": {
     "@noble/hashes": "catalog:",
