@@ -223,8 +223,8 @@ catalogs:
       specifier: ^17.15.1
       version: 17.15.1
     hono:
-      specifier: ^4.13.28
-      version: 4.13.28
+      specifier: ^5.0.6
+      version: 5.0.6
     miniflare:
       specifier: ^5.20261217.1
       version: 5.20261217.1
@@ -344,7 +344,7 @@ importers:
         version: 17.15.1
       hono:
         specifier: 'catalog:'
-        version: 4.13.28
+        version: 5.0.6
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
@@ -359,10 +359,10 @@ importers:
     dependencies:
       '@hono/node-server':
         specifier: ^2.2.0
-        version: 2.2.0(hono@4.13.28)
+        version: 2.2.0(hono@5.0.6)
       hono:
         specifier: 'catalog:'
-        version: 4.13.28
+        version: 5.0.6
       iso-base:
         specifier: workspace:*
         version: link:../../packages/iso-base
@@ -593,8 +593,8 @@ importers:
         specifier: 'catalog:'
         version: 16.0.0
       quick-lru:
-        specifier: ^7.3.0
-        version: 7.3.0
+        specifier: ^8.0.0
+        version: 8.0.0
       tempy:
         specifier: 'catalog:'
         version: 3.2.0
@@ -762,8 +762,8 @@ importers:
         specifier: ^1.3.2
         version: 1.3.2
       p-retry:
-        specifier: ^8.0.1
-        version: 8.0.1
+        specifier: ^9.0.0
+        version: 9.0.0
     devDependencies:
       '@msw/cloudflare':
         specifier: 'catalog:'
@@ -3014,9 +3014,9 @@ packages:
   hmac-drbg@1.0.1:
     resolution: {integrity: sha512-Tti3gMqLdZfhOQY1Mzf/AanLiqh1WTiJgEj26ZuYQ9fbkLomzGchCws4FyrSd4VkpBfiNhaE1On+lOz894jvXg==}
 
-  hono@4.13.28:
-    resolution: {integrity: sha512-LasKPaq2ZPkVTAOZj374th7lD1UXJx3Pl6dBmGzMi1KAoLd9JIiRABP8mlA3oKKF5JQmVD3EtBMUjVY6CtCwtw==}
-    engines: {node: '>=16.9.0'}
+  hono@5.0.6:
+    resolution: {integrity: sha512-1mYlei4WmYX7vg/+hN1Ok4MLmC2U6quQBOG4xBfwVIuAzmfWMckdF8N7oNqRNZrsGLF7iuhMvvxt660gf/C5SQ==}
+    engines: {node: '>=22.12.0'}
 
   html-escaper@3.0.3:
     resolution: {integrity: sha512-RuMffC89BOWQoY0WKGpIhn5gX3iI54O6nRA0yC124NYVtzjmFWBIiFd8M0x+ZdX0P9R4lADg1mgP8C7PxGOWuQ==}
@@ -3637,8 +3637,8 @@ packages:
     resolution: {integrity: sha512-J5ApzjyRkkf601HpEeykoiCvzHQjWxPAHhyjFcEUP2SWq0+35NKh8TLhpLw+Dkq5TZBFvUM6UigdE9hIVYTl5w==}
     engines: {node: '>=20'}
 
-  p-retry@8.0.1:
-    resolution: {integrity: sha512-NAigyu8hfvJe7MsS18mnc4is0MZtau3QMdBklaJKK23oBQb6occO3UPM3vHmTckW8KhfyjMZaUOqdTFEYliHgg==}
+  p-retry@9.0.0:
+    resolution: {integrity: sha512-HuEats8gYn/UUYa5uyveyQGv75mQmwdFtuMgnZlS12dj/7bdnJSO6keaTjgcZUhvkANTj5EO3lACUmV3xmgj0Q==}
     engines: {node: '>=22'}
 
   package-manager-detector@1.10.0:
@@ -3726,9 +3726,9 @@ packages:
     resolution: {integrity: sha512-uxFIHU0YlHYhDQtV4R9J6a52SLx28BCjT+4ieh7IGbgwVJWO+km431c4yRlREUAsAmt/uMjQUyQHNEPf0M39CA==}
     engines: {node: '>=6'}
 
-  quick-lru@7.3.0:
-    resolution: {integrity: sha512-k9lSsjl36EJdK7I06v7APZCbyGT2vMTsYSRX1Q2nbYmnkBqgUhRkAuzH08Ciotteu/PLJmIF2+tti7o3C/ts2g==}
-    engines: {node: '>=18'}
+  quick-lru@8.0.0:
+    resolution: {integrity: sha512-wuV1TowawrTfnwGvYbjYE1vwKAO0yO0rcEgHz0y9/Lz+v79WqQtRLLpLYYCZJY/tacCb9zVDMDJCJ04DKVZgfg==}
+    engines: {node: '>=22'}
 
   race-signal@2.0.2:
     resolution: {integrity: sha512-IuNNNY5NLriMFEGl3BVei2xq9NIcpkuAklhPWamhu5tRJrJz0w9sloUMz73YXpmUluE2EZocmJm9rpQqXmCPiA==}
@@ -4984,9 +4984,9 @@ snapshots:
       '@shikijs/types': 3.23.0
       '@shikijs/vscode-textmate': 10.1.0
 
-  '@hono/node-server@2.2.0(hono@4.13.28)':
+  '@hono/node-server@2.2.0(hono@5.0.6)':
     dependencies:
-      hono: 4.13.28
+      hono: 5.0.6
 
   '@img/colour@1.1.0': {}
 
@@ -6443,7 +6443,7 @@ snapshots:
       minimalistic-assert: 1.0.1
       minimalistic-crypto-utils: 1.0.1
 
-  hono@4.13.28: {}
+  hono@5.0.6: {}
 
   html-escaper@3.0.3: {}
 
@@ -7007,7 +7007,7 @@ snapshots:
     dependencies:
       is-network-error: 1.3.2
 
-  p-retry@8.0.1:
+  p-retry@9.0.0:
     dependencies:
       is-network-error: 1.3.2
 
@@ -7095,7 +7095,7 @@ snapshots:
 
   punycode.js@2.3.1: {}
 
-  quick-lru@7.3.0: {}
+  quick-lru@8.0.0: {}
 
   race-signal@2.0.2: {}
 
