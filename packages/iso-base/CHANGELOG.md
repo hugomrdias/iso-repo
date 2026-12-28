@@ -1,5 +1,16 @@
 # Changelog
 
+## [5.0.0](https://github.com/hugomrdias/iso-repo/compare/iso-base-v4.4.0...iso-base-v5.0.0) (2026-12-28)
+
+
+### ⚠ BREAKING CHANGES
+
+* **iso-base:** optimize performance, drop bigint-mod-arith, add base32lower/utf8Strict, and enforce strict base64url/varint ([#716](https://github.com/hugomrdias/iso-repo/issues/716))
+
+### Features
+
+* **iso-base:** optimize performance, drop bigint-mod-arith, add base32lower/utf8Strict, and enforce strict base64url/varint ([#716](https://github.com/hugomrdias/iso-repo/issues/716)) ([4e217d0](https://github.com/hugomrdias/iso-repo/commit/4e217d03a28c0f82d48c1f0e85432d5f1d17491b))
+
 ## [4.4.0](https://github.com/hugomrdias/iso-repo/compare/iso-base-v4.3.1...iso-base-v4.4.0) (2026-05-29)
 
 
