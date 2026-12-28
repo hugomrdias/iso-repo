@@ -25,6 +25,7 @@ jobs:
           - iso-conf
           - iso-did
           - iso-effect
+          - iso-hash
           - iso-kv
           - iso-ledger
           - iso-passkeys
@@ -33,6 +34,7 @@ jobs:
           - iso-web
           - iso-websocket
           - iso-xml-codec
+          - iso-yaml-codec
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/setup@v3

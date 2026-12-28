@@ -1,0 +1,112 @@
+{
+  "name": "iso-hash",
+  "type": "module",
+  "version": "0.1.0",
+  "description": "Fast, zero-dependency isomorphic non-cryptographic hashing and checksum toolkit (MurmurHash3, CRC32/CRC32C, xxHash32/64/XXH3, Adler-32, FNV-1a, SipHash-2-4)",
+  "author": "Hugo Dias <hugomrdias@gmail.com> (hugodias.me)",
+  "license": "MIT",
+  "homepage": "https://github.com/hugomrdias/iso-repo/tree/main/packages/iso-hash",
+  "repository": {
+    "url": "hugomrdias/iso-repo",
+    "directory": "packages/iso-hash"
+  },
+  "bugs": {
+    "url": "https://github.com/hugomrdias/iso-repo/issues"
+  },
+  "keywords": [
+    "hash",
+    "murmur3",
+    "murmurhash3",
+    "crc32",
+    "crc32c",
+    "xxhash",
+    "xxh3",
+    "adler32",
+    "fnv1a",
+    "siphash",
+    "checksum",
+    "isomorphic",
+    "zero-dependency"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./src/index.js"
+    },
+    "./murmur3": {
+      "types": "./dist/src/murmur3.d.ts",
+      "default": "./src/murmur3.js"
+    },
+    "./crc32": {
+      "types": "./dist/src/crc32.d.ts",
+      "default": "./src/crc32.js"
+    },
+    "./xxhash": {
+      "types": "./dist/src/xxhash.d.ts",
+      "default": "./src/xxhash.js"
+    },
+    "./adler32": {
+      "types": "./dist/src/adler32.d.ts",
+      "default": "./src/adler32.js"
+    },
+    "./fnv1a": {
+      "types": "./dist/src/fnv1a.d.ts",
+      "default": "./src/fnv1a.js"
+    },
+    "./siphash": {
+      "types": "./dist/src/siphash.d.ts",
+      "default": "./src/siphash.js"
+    },
+    "./types": {
+      "types": "./dist/src/types.d.ts"
+    }
+  },
+  "main": "src/index.js",
+  "types": "dist/src/index.d.ts",
+  "sideEffects": false,
+  "typesVersions": {
+    "*": {
+      "murmur3": [
+        "dist/src/murmur3"
+      ],
+      "crc32": [
+        "dist/src/crc32"
+      ],
+      "xxhash": [
+        "dist/src/xxhash"
+      ],
+      "adler32": [
+        "dist/src/adler32"
+      ],
+      "fnv1a": [
+        "dist/src/fnv1a"
+      ],
+      "siphash": [
+        "dist/src/siphash"
+      ],
+      "types": [
+        "dist/src/types"
+      ]
+    }
+  },
+  "files": [
+    "src",
+    "dist/src/**/*.d.ts",
+    "dist/src/**/*.d.ts.map"
+  ],
+  "scripts": {
+    "lint": "tsc --build && biome check --no-errors-on-unmatched --files-ignore-unknown=true .",
+    "test": "tsc --build && pnpm run test:node && pnpm run test:browser",
+    "test:node": "playwright-test 'test/**/!(*.browser).test.js' --mode node --test-timeout 60000",
+    "test:browser": "playwright-test 'test/**/!(*.node).test.js' --test-timeout 60000"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "playwright-test": "catalog:",
+    "typescript": "catalog:"
+  },
+  "publishConfig": {
+    "provenance": true
+  }
+}
