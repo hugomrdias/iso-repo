@@ -372,6 +372,26 @@ describe('Security & malformed wire invariants', () => {
 
     // Encoding empty object must NOT read inherited Object.prototype for '__proto__'
     assert.equal(Parent.encode({}).length, 0)
+
+    // Encoding a class instance with inherited methods/getters ignores inherited props
+    const Named = message({
+      id: f.uint32(1),
+      label: f.string(2),
+      choice: f.oneof({ a: f.int32(3) }),
+    })
+    class Custom {
+      id = 5
+      label() {
+        return 'inherited-method'
+      }
+      get choice() {
+        return { case: 'a', value: 99 }
+      }
+    }
+    assert.deepEqual(
+      Named.decode(Named.encode(/** @type {any} */ (new Custom()))),
+      { id: 5, label: '', choice: undefined }
+    )
   })
 
   it('enforces maxRepeatedLength across merged map submessages', () => {

@@ -1196,10 +1196,13 @@ export function defineMessage(fieldsDef, options) {
       )
     }
 
+    const proto = Object.getPrototypeOf(value)
+    const isPlain = proto === Object.prototype || proto === null
+
     for (let i = 0; i < encodeFields.length; i++) {
       const cf = encodeFields[i]
       const v =
-        cf.checkOwn && !Object.hasOwn(value, cf.prop)
+        (!isPlain || cf.checkOwn) && !Object.hasOwn(value, cf.prop)
           ? undefined
           : value[cf.prop]
 
@@ -1327,7 +1330,7 @@ export function defineMessage(fieldsDef, options) {
       for (let i = 0; i < oneofGroups.length; i++) {
         const group = oneofGroups[i]
         const selected =
-          group.checkOwn && !Object.hasOwn(value, group.prop)
+          (!isPlain || group.checkOwn) && !Object.hasOwn(value, group.prop)
             ? undefined
             : /** @type {{ case?: string, value?: unknown } | undefined} */ (
                 value[group.prop]
