@@ -1,0 +1,13 @@
+{
+  "name": "iso-dns-bench",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "bench": "node --expose-gc bench.js"
+  },
+  "dependencies": {
+    "dns-packet": "^5.6.1",
+    "esbuild": "^0.25.0",
+    "tinybench": "^6.2.5"
+  }
+}

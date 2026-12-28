@@ -26,6 +26,7 @@ jobs:
           - iso-conf
           - iso-csv-codec
           - iso-did
+          - iso-dns
           - iso-effect
           - iso-hash
           - iso-ip-codec

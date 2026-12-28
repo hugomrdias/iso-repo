@@ -1,0 +1,79 @@
+{
+  "name": "iso-dns",
+  "type": "module",
+  "version": "0.1.0",
+  "description": "Fast, strict, isomorphic DNS wire packet codec (RFC 1035, EDNS0, DoH, DNSSEC, SVCB/HTTPS)",
+  "author": "Hugo Dias <hugomrdias@gmail.com> (hugodias.me)",
+  "license": "MIT",
+  "homepage": "https://github.com/hugomrdias/iso-repo/tree/main/packages/iso-dns",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hugomrdias/iso-repo.git",
+    "directory": "packages/iso-dns"
+  },
+  "bugs": {
+    "url": "https://github.com/hugomrdias/iso-repo/issues"
+  },
+  "keywords": [
+    "dns",
+    "dns-packet",
+    "rfc1035",
+    "edns0",
+    "doh",
+    "rfc8484",
+    "dnssec",
+    "svcb",
+    "https",
+    "wire-format",
+    "isomorphic"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./src/index.js"
+    },
+    "./name": {
+      "types": "./dist/src/name.d.ts",
+      "default": "./src/name.js"
+    },
+    "./types": {
+      "types": "./dist/src/types.d.ts"
+    }
+  },
+  "main": "src/index.js",
+  "types": "dist/src/index.d.ts",
+  "sideEffects": false,
+  "typesVersions": {
+    "*": {
+      "name": [
+        "dist/src/name"
+      ],
+      "types": [
+        "dist/src/types"
+      ]
+    }
+  },
+  "files": [
+    "src",
+    "dist/src/**/*.d.ts",
+    "dist/src/**/*.d.ts.map"
+  ],
+  "scripts": {
+    "lint": "tsc --build && biome check --no-errors-on-unmatched --files-ignore-unknown=true .",
+    "test": "tsc --build && pnpm run test:node && pnpm run test:browser",
+    "test:node": "playwright-test 'test/**/!(*.browser).test.js' --mode node --test-timeout 60000",
+    "test:browser": "playwright-test 'test/**/!(*.node).test.js' --test-timeout 60000"
+  },
+  "dependencies": {
+    "iso-ip-codec": "workspace:^"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "dns-packet": "^5.6.1",
+    "playwright-test": "catalog:",
+    "typescript": "catalog:"
+  },
+  "publishConfig": {
+    "provenance": true
+  }
+}
