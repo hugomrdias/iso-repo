@@ -51,6 +51,28 @@ const MODE_COMMENT = 1
 const MODE_CDATA = 2
 
 /**
+ * Advance a global stream location `{ offset, line, column }` across
+ * `buf[0..relEnd)` without treating `base.offset` as an index into `buf`.
+ *
+ * @param {string} buf
+ * @param {number} relEnd
+ * @param {{ offset: number, line: number, column: number }} base
+ * @returns {{ offset: number, line: number, column: number }}
+ */
+function advanceStreamLoc(buf, relEnd, base) {
+  const local = advanceLocationCursor(buf, relEnd, {
+    offset: 0,
+    line: base.line,
+    column: base.column,
+  })
+  return {
+    offset: base.offset + local.offset,
+    line: local.line,
+    column: local.column,
+  }
+}
+
+/**
  * Resumable scan for the closing `>` of a `<!DOCTYPE ...>` declaration,
  * respecting quoted strings, internal `[...]` subsets, and subset comments/PIs.
  *
@@ -490,8 +512,7 @@ export class XmlScanner {
       this.#processInner(buf, eof)
     } catch (err) {
       if (err instanceof XmlError && this.#baseLoc.offset > 0) {
-        const loc = { ...this.#baseLoc }
-        const globalLoc = advanceLocationCursor(buf, err.offset, loc)
+        const globalLoc = advanceStreamLoc(buf, err.offset, this.#baseLoc)
         throw new XmlError(err.code, err.message, {
           ...globalLoc,
           cause: err.cause,
@@ -939,7 +960,7 @@ export class XmlScanner {
       pos = nextPos
     }
 
-    if (pos > 0) advanceLocationCursor(buf, pos, this.#baseLoc)
+    if (pos > 0) this.#baseLoc = advanceStreamLoc(buf, pos, this.#baseLoc)
     if (pos < len) this.#pending = buf.slice(pos)
   }
 }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { XmlError } from '../src/index.js'
+import { parse, XmlError } from '../src/index.js'
 import {
   pullXml,
   scanXml,
@@ -148,6 +148,50 @@ describe('Streaming scanner, pull iterator, and streamElements', () => {
       () => s3.end(),
       (e) => e instanceof XmlError && e.code === 'invalid-utf8'
     )
+
+    // Exact global offset, line, and column across many consumed chunks
+    const manyLines = `<root>\n${'<item/>\n'.repeat(1000)}  <bad></mismatch>\n</root>`
+    /** @type {XmlError | undefined} */
+    let expectedErr
+    try {
+      parse(manyLines)
+    } catch (e) {
+      expectedErr = /** @type {XmlError} */ (e)
+    }
+    assert.ok(expectedErr instanceof XmlError)
+    assert.equal(expectedErr.code, 'mismatched-tag')
+    assert.equal(expectedErr.line, 1002)
+
+    for (const chunkSize of [17, 100, 1000]) {
+      const scanner = new XmlScanner({})
+      /** @type {XmlError | undefined} */
+      let streamErr
+      try {
+        for (const chunk of chunkBy(manyLines, chunkSize)) {
+          scanner.write(chunk)
+        }
+        scanner.end()
+      } catch (e) {
+        streamErr = /** @type {XmlError} */ (e)
+      }
+      assert.ok(streamErr instanceof XmlError)
+      assert.equal(streamErr.code, expectedErr.code)
+      assert.equal(
+        streamErr.offset,
+        expectedErr.offset,
+        `chunkSize=${chunkSize} offset`
+      )
+      assert.equal(
+        streamErr.line,
+        expectedErr.line,
+        `chunkSize=${chunkSize} line`
+      )
+      assert.equal(
+        streamErr.column,
+        expectedErr.column,
+        `chunkSize=${chunkSize} column`
+      )
+    }
   })
 
   it('streams matched elements incrementally via streamElementsSync and async streamElements', async () => {
