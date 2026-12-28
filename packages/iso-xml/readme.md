@@ -104,41 +104,58 @@ unescapeHtml('&copy; 2026 &mdash; &fjlig;') // '© 2026 — fj'
 
 ## Benchmarks
 
-Measured with [`bench/bench.js`](./bench/bench.js) (`tinybench` + `--expose-gc` heap delta) on Node.js `v26.13.1` (Apple Silicon).
+Measured with [`bench/bench.js`](./bench/bench.js) (`tinybench` + `--expose-gc` heap delta) on Node.js `v26.13.1` (Apple Silicon) and bundled with `esbuild --minify` + `gzip -9`.
 
-### Large Document — CAMT.053 (10,000 entries, 12.37 MiB)
+### Throughput, Memory & Size — Large CAMT.053 (10,000 entries, 12.37 MiB)
 
-| Implementation                                                  |      Time |    Throughput |     Heap Δ | vs `iso-xml parseObject`              |
-| :-------------------------------------------------------------- | --------: | ------------: | ---------: | :------------------------------------ |
-| **`iso-xml` `parseObject`** (`Uint8Array` + `maxBytes` + UTF-8) | **79 ms** | **156 MiB/s** | **29 MiB** | **baseline**                          |
-| `iso-xml` `parse` (DOM)                                         |    120 ms |     104 MiB/s |    150 MiB | 1.5× (2.2× faster than `@rgrove` DOM) |
-| `saxes` (SAX only, no tree)                                     |    106 ms |     117 MiB/s |     22 MiB | 1.3× slower                           |
-| `@rgrove/parse-xml` (DOM only)                                  |    263 ms |      47 MiB/s |    211 MiB | **3.3× slower · 7.2× heap**           |
-| `@rgrove/parse-xml` + toObject                                  |    391 ms |      32 MiB/s |    239 MiB | **4.9× slower · 8.2× heap**           |
-| `fast-xml-parser`                                               |    574 ms |      22 MiB/s |    122 MiB | **7.3× slower · 4.2× heap**           |
+| Implementation                                                  |      Time |    Throughput |     Heap Δ | Bundle (min / gz) |  Deps | vs `iso-xml parseObject`                  |
+| :-------------------------------------------------------------- | --------: | ------------: | ---------: | ----------------: | ----: | :---------------------------------------- |
+| **`iso-xml` `parseObject`** (`Uint8Array` + `maxBytes` + UTF-8) | **80 ms** | **154 MiB/s** | **30 MiB** | 21.9 / **7.2 KB** | **0** | **baseline**                              |
+| `iso-xml` `streamElementsSync` (64 KiB chunks)                  |    132 ms |      94 MiB/s | **17 MiB** | 28.1 / **8.9 KB** | **0** | 1.6× slower · **1.8× less heap**          |
+| `iso-xml` `parse` (DOM)                                         |    122 ms |     102 MiB/s |    152 MiB | 20.8 / **6.6 KB** | **0** | 1.5× (**2.3× faster** than `@rgrove` DOM) |
+| `saxes` (SAX only, no tree)                                     |    113 ms |     110 MiB/s |     22 MiB |     28.1 / 8.0 KB |     1 | 1.4× slower                               |
+| `@rgrove/parse-xml` (DOM only)                                  |    280 ms |      44 MiB/s |    210 MiB |     12.7 / 4.7 KB |     0 | **3.5× slower · 7.0× heap**               |
+| `@rgrove/parse-xml` + toObject                                  |    417 ms |      30 MiB/s |    227 MiB |     12.7 / 4.7 KB |     0 | **5.2× slower · 7.5× heap**               |
+| `fast-xml-parser` (`XMLParser`)                                 |    613 ms |      20 MiB/s |    111 MiB |    63.3 / 21.3 KB |     6 | **7.6× slower · 3.7× heap · 3.0× size**   |
 
 ### Common XML Formats — Parsing Throughput (MiB/s)
 
 | Format                     | `iso-xml` `parseObject` | `iso-xml` `parse` (DOM) | `@rgrove` + toObject | `xml2js` | `fast-xml-parser` | Speedup (`parseObject`) |
 | :------------------------- | ----------------------: | ----------------------: | -------------------: | -------: | ----------------: | ----------------------: |
-| **CAMT.053** (1.24 MiB)    |               **150.9** |                   178.7 |                 33.6 |     38.4 |              22.7 |         **3.9× – 6.6×** |
-| **RSS 2.0** (322 KiB)      |               **178.5** |                   208.9 |                 61.1 |     67.5 |              40.0 |         **2.6× – 4.5×** |
-| **Maven POM** (230 KiB)    |               **162.2** |                   184.6 |                 47.0 |     49.3 |              29.6 |         **3.3× – 5.5×** |
-| **Sitemap** (541 KiB)      |               **134.5** |                   186.4 |                 42.9 |     45.1 |              27.7 |         **3.0× – 4.9×** |
-| **SOAP 1.2** (261 KiB)     |               **124.2** |                   175.2 |                 40.4 |     45.5 |              25.6 |         **2.7× – 4.9×** |
-| **GPX 1.1** (299 KiB)      |               **109.9** |                   164.8 |                 33.6 |     35.8 |              19.8 |         **3.1× – 5.6×** |
-| **IBKR Flex** (289 KiB)    |               **102.0** |                   163.3 |                 38.1 |     55.5 |              32.7 |         **1.8× – 3.1×** |
-| **Entity-heavy** (309 KiB) |                **98.2** |                   139.4 |                 37.6 |     58.7 |              33.3 |         **1.7× – 2.9×** |
-| **SVG** (337 KiB)          |                **87.9** |                   145.6 |                 29.1 |     35.2 |              21.7 |         **2.5× – 4.1×** |
+| **CAMT.053** (1.24 MiB)    |               **143.7** |                   147.9 |                 30.0 |     36.7 |              21.6 |         **3.9× – 6.7×** |
+| **RSS 2.0** (322 KiB)      |               **172.2** |                   202.9 |                 56.5 |     67.1 |              37.7 |         **2.6× – 4.6×** |
+| **Maven POM** (230 KiB)    |               **158.7** |                   178.2 |                 43.9 |     47.6 |              28.4 |         **3.3× – 5.6×** |
+| **Sitemap** (541 KiB)      |               **126.9** |                   166.2 |                 39.1 |     44.2 |              26.5 |         **2.9× – 4.8×** |
+| **SOAP 1.2** (261 KiB)     |               **117.7** |                   155.4 |                 37.9 |     44.4 |              24.2 |         **2.7× – 4.9×** |
+| **GPX 1.1** (299 KiB)      |               **101.3** |                   139.8 |                 31.3 |     34.3 |              18.5 |         **3.0× – 5.5×** |
+| **IBKR Flex** (289 KiB)    |                **97.8** |                   136.2 |                 34.2 |     48.4 |              30.4 |         **2.0× – 3.2×** |
+| **Entity-heavy** (309 KiB) |                **91.3** |                   121.9 |                 35.2 |     55.3 |              31.3 |         **1.7× – 2.9×** |
+| **SVG** (337 KiB)          |                **82.5** |                   121.6 |                 27.6 |     33.2 |              20.6 |         **2.5× – 4.0×** |
+
+### Bundle Size & Tree-Shaking (`esbuild --minify` + `gzip -9`)
+
+| Package / Subpath                | Minified |    Gzip | Deps | Scope                                              |
+| :------------------------------- | -------: | ------: | ---: | :------------------------------------------------- |
+| `iso-xml/entities` (XML only)    |   2.8 KB |  1.2 KB |    0 | XML 1.0 escape/unescape (HTML5 table tree-shaken)  |
+| `iso-xml/stringify`              |  10.8 KB |  3.8 KB |    0 | `stringify`, `stringifyObject`, `XmlWriter`        |
+| `iso-xml` (`parse` only)         |  20.8 KB |  6.6 KB |    0 | Lossless XML 1.0 AST + Namespaces                  |
+| `iso-xml` (`parseObject` only)   |  21.9 KB |  7.2 KB |    0 | Direct-to-object parser + `onRoot`                 |
+| `iso-xml/scanner`                |  28.1 KB |  8.9 KB |    0 | Streaming SAX, pull iterator, `streamElements`     |
+| `iso-xml` (all root exports)     |  33.0 KB | 10.0 KB |    0 | `parse` + `parseObject` + `stringify` + presets    |
+| `iso-xml/entities` (XML + HTML5) |  26.5 KB | 12.2 KB |    0 | XML 1.0 + all 2,231 WHATWG HTML5 named entities    |
+| `@rgrove/parse-xml`              |  12.7 KB |  4.7 KB |    0 | DOM parser only                                    |
+| `saxes`                          |  28.1 KB |  8.0 KB |    1 | SAX parser only                                    |
+| `fast-xml-parser` (all)          |  77.5 KB | 24.9 KB |    6 | Parser + builder + validator                       |
+| `xml2js` (Node only)             | 106.9 KB | 27.0 KB |    2 | Parser + builder (requires Node `events`/`timers`) |
 
 ### Serialization — CAMT.053 (1,000 entries, 1.24 MiB)
 
 | Implementation                  |        Mean |    Throughput | vs `iso-xml stringify` |
 | :------------------------------ | ----------: | ------------: | :--------------------- |
-| **`iso-xml` `stringify` (AST)** | **11.7 ms** | **105 MiB/s** | **baseline**           |
-| `fast-xml-parser` `XMLBuilder`  |     14.6 ms |      85 MiB/s | 1.2× slower            |
-| `iso-xml` `stringifyObject`     |     15.5 ms |      80 MiB/s | 1.3×                   |
-| `xml2js` `Builder`              |     31.2 ms |      40 MiB/s | **2.7× slower**        |
+| **`iso-xml` `stringify` (AST)** | **11.9 ms** | **104 MiB/s** | **baseline**           |
+| `fast-xml-parser` `XMLBuilder`  |     15.9 ms |      78 MiB/s | 1.3× slower            |
+| `iso-xml` `stringifyObject`     |     19.0 ms |      65 MiB/s | 1.6×                   |
+| `xml2js` `Builder`              |     32.3 ms |      38 MiB/s | **2.7× slower**        |
 
 Run locally:
 
