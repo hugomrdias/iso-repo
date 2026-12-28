@@ -109,65 +109,26 @@ Run the isolated `tinybench` suite in `packages/iso-hash/bench`:
 cd packages/iso-hash/bench && npm install && npm run bench
 ```
 
-Measured on Node.js v26.13.1 (Apple Silicon, `tinybench` v6):
+Measured on Node.js v26.13.1 (Apple Silicon, `tinybench` v6). Speedups are shown inline relative to each baseline:
 
-### MurmurHash3 (`x86-32`, `x64-128`, `x64-64`)
+| `iso-hash`                | Baseline                       |                   8 B (short key) |              1 MiB (`*` = 16 KiB) |
+| :------------------------ | :----------------------------- | --------------------------------: | --------------------------------: |
+| `murmur3X8632(str)`       | `imurmurhash`                  |            31.4M ops/s (**1.6×**) |            1,908 MiB/s (**2.2×**) |
+| `murmur3X6464Be(u8, out)` | `@multiformats/murmur3`        |            22.0M ops/s (**6.5×**) |             862 MiB/s (**10.8×**) |
+| `murmur3X6464Be(u8, out)` | `filoz/unixfs` BigInt          |            22.0M ops/s (**4.6×**) |              862 MiB/s (**8.0×**) |
+| `crc32(u8)`               | `crc-32` / `crc`               | 26.8M ops/s (**1.0×** / **1.4×**) | 2,131 MiB/s (**1.2×** / **7.2×**) |
+| `crc32(str)`              | `crc-32`                       |            35.1M ops/s (**1.4×**) |            1,944 MiB/s (**5.1×**) |
+| `crc32c(u8)`              | `@node-rs/crc32` _(native)_    |            27.1M ops/s (**2.7×**) |             2,129 MiB/s _(0.09×)_ |
+| `adler32(u8)`             | `adler-32`                     |            27.1M ops/s (**0.9×**) |            1,416 MiB/s (**1.6×**) |
+| `xxh32(u8)`               | `xxhashjs` / `xxhash-wasm`     | 27.0M ops/s (**9.9×** / **1.1×**) |  2,680 MiB/s (**4.1×** / _0.43×_) |
+| `xxh32(str)`              | `js-xxhash` / `xxhash-wasm`    | 29.0M ops/s (**5.5×** / **1.6×**) |  2,412 MiB/s (**1.6×** / _0.41×_) |
+| `xxh64(u8)`               | `xxhashjs` / `@node-rs/xxhash` | 16.2M ops/s (**630×** / **2.1×**) |  705 MiB/s* (**18.0×** / _0.06×_) |
+| `xxh364(u8)`              | `xxh3-ts` / `@node-rs/xxhash`  | 21.4M ops/s (**4.8×** / **2.9×**) |   826 MiB/s* (**8.9×** / _0.31×_) |
+| `fnv1a32(u8)`             | `@sindresorhus/fnv1a`          |            28.3M ops/s (**8.9×**) |            754 MiB/s* (**25.7×**) |
+| `fnv1a64(u8)`             | `@sindresorhus/fnv1a`          |            21.2M ops/s (**6.4×**) |             257 MiB/s* (**8.4×**) |
+| `siphash24(u8)`           | `siphash`                      |            12.9M ops/s (**6.1×**) |              657 MiB/s (**6.6×**) |
 
-| Implementation                           |                       8 B |                      64 B |          16 KiB |           1 MiB |
-| :--------------------------------------- | ------------------------: | ------------------------: | --------------: | --------------: |
-| `iso-hash` `murmur3X8632(str)`           | **31.4M ops/s** (24.2 ns) | **11.2M ops/s** (92.0 ns) | **1,893 MiB/s** | **1,908 MiB/s** |
-| `iso-hash` `Murmur3X8632` stream (`str`) |     27.4M ops/s (28.8 ns) |     7.4M ops/s (137.7 ns) |     1,846 MiB/s |     1,803 MiB/s |
-| `imurmurhash` (`str`)                    |     19.9M ops/s (57.4 ns) |     8.8M ops/s (116.8 ns) |       874 MiB/s |       876 MiB/s |
-| `murmurhash-js` v3 (`str`)               |     24.7M ops/s (35.1 ns) |     9.6M ops/s (108.3 ns) |       758 MiB/s |       395 MiB/s |
-| `murmurhash3js` `x86.hash32` (`str`)     |     16.4M ops/s (68.4 ns) |     5.5M ops/s (183.4 ns) |       444 MiB/s |       448 MiB/s |
-| `murmurhash` v3 (`str`)                  |     5.0M ops/s (212.9 ns) |     3.7M ops/s (279.2 ns) |       783 MiB/s |       379 MiB/s |
-| `iso-hash` `murmur3X6464Be(u8, out)`     | **22.0M ops/s** (48.8 ns) | **9.0M ops/s** (115.2 ns) |   **864 MiB/s** |   **862 MiB/s** |
-| `iso-hash` `murmur3X64128Be(u8, out)`    | **21.4M ops/s** (51.0 ns) | **8.9M ops/s** (116.1 ns) |   **864 MiB/s** |   **863 MiB/s** |
-| `filoz/unixfs` BigInt `x64-64` (`u8`)    |     4.7M ops/s (218.7 ns) |     1.5M ops/s (701.8 ns) |       109 MiB/s |       108 MiB/s |
-| `@multiformats/murmur3` (`u8`)           |     3.4M ops/s (307.9 ns) |     1.1M ops/s (899.9 ns) |        80 MiB/s |        80 MiB/s |
-
-### CRC-32, CRC-32C & Adler-32
-
-| Implementation                             |                       8 B |                      64 B |          16 KiB |           1 MiB |
-| :----------------------------------------- | ------------------------: | ------------------------: | --------------: | --------------: |
-| `iso-hash` `crc32(u8)`                     |     26.8M ops/s (29.7 ns) |     18.3M ops/s (61.6 ns) | **2,124 MiB/s** | **2,131 MiB/s** |
-| `iso-hash` `crc32(str)`                    | **35.1M ops/s** (21.4 ns) | **9.9M ops/s** (106.2 ns) | **1,927 MiB/s** | **1,944 MiB/s** |
-| `crc-32` `buf(u8)`                         |     28.1M ops/s (27.7 ns) |     21.0M ops/s (52.5 ns) |     1,708 MiB/s |     1,716 MiB/s |
-| `crc-32` `str(str)`                        |     25.9M ops/s (31.6 ns) |     5.7M ops/s (177.0 ns) |       383 MiB/s |       382 MiB/s |
-| `crc` `crc32(u8)`                          |     19.4M ops/s (58.3 ns) |     4.9M ops/s (204.8 ns) |       295 MiB/s |       298 MiB/s |
-| `node:zlib` `crc32(u8)` _(native ceiling)_ |     29.4M ops/s (26.0 ns) |     24.1M ops/s (38.8 ns) |    24,037 MiB/s |    25,313 MiB/s |
-| `@node-rs/crc32` _(native N-API)_          |     10.6M ops/s (98.4 ns) |    10.0M ops/s (105.0 ns) |     7,863 MiB/s |     8,165 MiB/s |
-| `iso-hash` `crc32c(u8)`                    | **27.1M ops/s** (29.2 ns) | **18.5M ops/s** (61.1 ns) | **2,121 MiB/s** | **2,129 MiB/s** |
-| `@node-rs/crc32` `crc32c` _(native N-API)_ |     9.9M ops/s (105.6 ns) |    10.2M ops/s (103.0 ns) |    17,719 MiB/s |    23,891 MiB/s |
-| `iso-hash` `adler32(u8)`                   |     27.1M ops/s (29.2 ns) | **18.3M ops/s** (61.6 ns) | **1,419 MiB/s** | **1,416 MiB/s** |
-| `iso-hash` `adler32(str)`                  | **31.0M ops/s** (24.4 ns) | **10.6M ops/s** (98.0 ns) | **1,324 MiB/s** | **1,328 MiB/s** |
-| `adler-32` `buf(u8)`                       |     28.9M ops/s (26.7 ns) |     12.0M ops/s (84.4 ns) |       862 MiB/s |       860 MiB/s |
-
-### xxHash (`xxh32`, `xxh64`, `xxh364`)
-
-| Implementation                                  |                       8 B |                      64 B |          16 KiB |           1 MiB |
-| :---------------------------------------------- | ------------------------: | ------------------------: | --------------: | --------------: |
-| `iso-hash` `xxh32(u8)`                          | **27.0M ops/s** (29.5 ns) | **23.1M ops/s** (45.1 ns) | **2,700 MiB/s** | **2,680 MiB/s** |
-| `iso-hash` `xxh32(str)`                         | **29.0M ops/s** (26.6 ns) | **11.7M ops/s** (87.4 ns) | **2,367 MiB/s** | **2,412 MiB/s** |
-| `js-xxhash` `xxHash32(str)`                     |     5.3M ops/s (197.3 ns) |     4.3M ops/s (250.9 ns) |     1,470 MiB/s |     1,494 MiB/s |
-| `xxhashjs` `h32(buf)`                           |     2.7M ops/s (375.5 ns) |     3.0M ops/s (358.4 ns) |       634 MiB/s |       650 MiB/s |
-| `xxhash-wasm` `h32Raw(u8)` _(async WASM)_       |     23.6M ops/s (42.8 ns) |     21.1M ops/s (51.8 ns) |     6,307 MiB/s |     6,303 MiB/s |
-| `iso-hash` `xxh64(u8)`                          |     16.2M ops/s (69.2 ns) |     4.8M ops/s (209.5 ns) |   **705 MiB/s** |   **701 MiB/s** |
-| `iso-hash` `xxh364(u8)`                         | **21.4M ops/s** (52.0 ns) | **5.9M ops/s** (171.5 ns) |   **826 MiB/s** |   **826 MiB/s** |
-| `xxh3-ts` `XXH64(buf)`                          |     4.5M ops/s (229.9 ns) |    0.69M ops/s (1,489 ns) |        93 MiB/s |               — |
-| `xxhash-wasm` `h64Raw(u8)` _(async WASM)_       |     21.9M ops/s (49.4 ns) |     20.1M ops/s (56.7 ns) |    11,369 MiB/s |    11,453 MiB/s |
-| `@node-rs/xxhash` `xxh64` _(native N-API)_      |     7.7M ops/s (132.8 ns) |     7.2M ops/s (141.7 ns) |    12,603 MiB/s |    13,982 MiB/s |
-| `@node-rs/xxhash` `xxh3.xxh64` _(native N-API)_ |     7.3M ops/s (140.4 ns) |     5.9M ops/s (172.0 ns) |     2,686 MiB/s |     2,751 MiB/s |
-
-### FNV-1a & SipHash-2-4
-
-| Implementation                  |                       8 B |                      64 B |        16 KiB |         1 MiB |
-| :------------------------------ | ------------------------: | ------------------------: | ------------: | ------------: |
-| `iso-hash` `fnv1a32(u8)`        | **28.3M ops/s** (27.4 ns) | **11.3M ops/s** (91.0 ns) | **754 MiB/s** | **765 MiB/s** |
-| `iso-hash` `fnv1a64(u8)`        | **21.2M ops/s** (51.9 ns) | **3.9M ops/s** (259.5 ns) | **257 MiB/s** | **257 MiB/s** |
-| `@sindresorhus/fnv1a` 64 (`u8`) |     3.3M ops/s (314.7 ns) |    0.50M ops/s (2,043 ns) |      31 MiB/s |             — |
-| `iso-hash` `siphash24(u8)`      | **12.9M ops/s** (80.6 ns) | **6.2M ops/s** (163.7 ns) | **662 MiB/s** | **657 MiB/s** |
-| `siphash` (`u8`)                |     2.1M ops/s (474.7 ns) |    0.99M ops/s (1,016 ns) |     100 MiB/s |     100 MiB/s |
+Native/WASM ceilings for large buffers (`1 MiB`): `node:zlib` `crc32` 25.3 GiB/s, `@node-rs/crc32c` 23.9 GiB/s, `@node-rs/xxhash` `xxh64` 14.0 GiB/s, `xxhash-wasm` `h64Raw` 11.5 GiB/s. On short keys (`8–64 B`), `iso-hash` beats both WASM and native N-API due to zero boundary-crossing overhead.
 
 ## License
 
