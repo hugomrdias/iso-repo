@@ -51,7 +51,6 @@
     "delay": "catalog:",
     "p-defer": "^4.0.1",
     "playwright-test": "catalog:",
-    "type-fest": "catalog:",
     "typescript": "catalog:",
     "ws": "^8.23.4"
   },
