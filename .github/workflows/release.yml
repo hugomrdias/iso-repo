@@ -3,11 +3,11 @@ env:
   CI: true
   FORCE_COLOR: 1
 
-permissions:
-  contents: write
-  pull-requests: write
-  pages: write
-  id-token: write
+permissions: {}
+
+concurrency:
+  group: release-main
+  cancel-in-progress: false
 
 on:
   push:
@@ -16,6 +16,7 @@ on:
 jobs:
   release:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     outputs:
       paths_released: ${{ steps.release.outputs.paths_released }}
     steps:
@@ -53,6 +54,7 @@ jobs:
       contains(fromJson(needs.release.outputs.paths_released), 'packages/configs') ||
       contains(fromJson(needs.release.outputs.paths_released), 'packages/docs')
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
       id-token: write
@@ -62,10 +64,15 @@ jobs:
         with:
           cache: true
           save-cache: false
+      - run: pnpm run build
       - run: pnpm run lint
       - run: pnpm -r publish --access=public
   docs:
     needs: release
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
     if: |
       contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-asn1') ||
       contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-base') ||

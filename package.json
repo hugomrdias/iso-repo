@@ -18,11 +18,11 @@
   },
   "scripts": {
     "fix": "biome check --fix --no-errors-on-unmatched --files-ignore-unknown=true",
-    "clean": "rm -rf docs node_modules pnpm-lock.yaml packages/*/{pnpm-lock.yaml,coverage,.nyc_output,dist,node_modules,.next} examples/*/{pnpm-lock.yaml,coverage,.nyc_output,dist,node_modules,.next}",
-    "lint": "pnpm -r --filter './packages/**' --if-present run lint",
-    "test": "pnpm -r --filter './packages/**' --if-present run test",
-    "check": "pnpm -r --filter './packages/**' --if-present run check",
-    "build": "pnpm -r --filter './packages/**' --if-present run build",
+    "clean": "rm -rf .turbo packages/*/.turbo docs node_modules pnpm-lock.yaml packages/*/{pnpm-lock.yaml,coverage,.nyc_output,dist,node_modules,.next} examples/*/{pnpm-lock.yaml,coverage,.nyc_output,dist,node_modules,.next}",
+    "lint": "turbo run lint --filter='./packages/*' --concurrency=4",
+    "test": "turbo run test:node test:browser test:workerd --filter='./packages/*' --concurrency=4",
+    "check": "turbo run build lint test:node test:browser test:workerd --filter='./packages/*' --concurrency=4",
+    "build": "turbo run build --filter='./packages/*' --concurrency=4",
     "update-msw": "pnpm -r --filter './packages/**' --if-present run update-msw",
     "docs": "typedoc --out docs --plugin typedoc-plugin-missing-exports"
   },
@@ -30,6 +30,7 @@
     "@biomejs/biome": "catalog:",
     "@hugomrdias/configs": "workspace:^",
     "simple-git-hooks": "^2.14.0",
+    "turbo": "2.11.17",
     "typedoc": "^0.28.20",
     "typedoc-plugin-missing-exports": "^4.1.4",
     "typescript": "catalog:"

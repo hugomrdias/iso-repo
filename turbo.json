@@ -1,0 +1,28 @@
+{
+  "$schema": "https://turborepo.dev/schema.json",
+  "globalDependencies": [
+    "tsconfig.json",
+    "biome.json",
+    "pnpm-workspace.yaml",
+    ".github/workflows/ci.yml"
+  ],
+  "tasks": {
+    "build": {
+      "dependsOn": ["^build"],
+      "outputs": ["dist/**"]
+    },
+    "lint": {},
+    "test:node": {
+      "dependsOn": ["build"],
+      "cache": false
+    },
+    "test:browser": {
+      "dependsOn": ["build"],
+      "cache": false
+    },
+    "test:workerd": {
+      "dependsOn": ["build"],
+      "cache": false
+    }
+  }
+}

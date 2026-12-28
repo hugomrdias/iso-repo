@@ -56,7 +56,8 @@
     "dist/src/*.d.ts.map"
   ],
   "scripts": {
-    "lint": "tsc --build && biome check --no-errors-on-unmatched --files-ignore-unknown=true ."
+    "build": "tsc --build",
+    "lint": "biome check --no-errors-on-unmatched --files-ignore-unknown=true ."
   },
   "dependencies": {
     "@ledgerhq/hw-app-eth": "^7.15.0",
