@@ -34,7 +34,7 @@ pnpm --filter iso-base run test
 
 ## Commit messages
 
-Use [Conventional Commits](https://www.conventionalcommits.org/). Release Please reads these to version packages.
+Use [Conventional Commits](https://www.conventionalcommits.org/). Record release intent separately with `pnpm change <package> --bump patch|minor|major|none --summary "…"`. Commit the generated `.changeset/*.md` with the change. Use `none` for internal changes. Markdown, docs-only and test-only changes need no intent.
 
 Format: `type(scope): short description`
 
@@ -50,7 +50,7 @@ Common types:
 
 - `feat` — new feature (minor release)
 - `fix` — bug fix (patch release)
-- `feat(scope)!:` / `fix(scope)!:` — breaking change (major release). The `!` goes after the scope; `fix!(scope):` does not parse and Release Please silently ignores it
+- `feat(scope)!:` / `fix(scope)!:` — breaking change (major release). The `!` goes after the scope; `fix!(scope):` does not parse
 - `test`, `docs`, `chore` — no version bump
 
 Use the package name as `scope` when changes are limited to one package (e.g. `iso-base`, `iso-kv`).

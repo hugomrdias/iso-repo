@@ -102,79 +102,61 @@ You will likely receive feedback or requests for changes to your pull request. D
 
 The primary goals for a pull request are to improve the codebase and for the contributor to succeed. Some pull requests may not be merged at the end of the day, but that does not indicate failure. If your pull request is not merged, please know that your efforts are appreciated and will have an impact on how we think about the codebase in the long run.
 
-## Release Process
+## Release process
 
-[Release Please](https://github.com/googleapis/release-please) automates CHANGELOG generation, the creation of GitHub releases,
-and version bumps for our packages. Release Please does so by parsing your
-git history, looking for [Conventional Commit messages](https://www.conventionalcommits.org/),
-and creating release PRs.
+### Record changes in a feature PR
 
-### What's a Release PR?
+Use [pnpm change](https://pnpm.io/versioning) from the workspace root. Commit
+the generated Markdown file in `.changeset/` with the code. Give each
+affected package a bump and a short user-facing changelog entry.
 
-Rather than continuously releasing what's landed to our default branch, release-please maintains Release PRs:
+```sh
+pnpm change iso-base --bump patch --summary "Fix decoding of empty inputs"
+pnpm change status
+```
 
-Release Please maintains one PR per package. The **Release queue** workflow
-creates the `release:ready` label when it is installed on main.
+Choose `patch` for fixes, `minor` for features or `major` for breaking changes.
+For internal changes, use `--bump none` and explain why. CI checks public
+packages individually. Changes limited to Markdown, tests or docs directories
+are exempt. Keep using Conventional Commits for commit messages.
 
-1. Review the release PRs. A maintainer with write access can apply
-   `release:ready` to several at once in the GitHub PR list. This authorizes
-   automatic squash merges, including subsequent Release Please updates.
-   Remove the label from an open PR to withdraw it.
-   The label check uses the built-in token with `actions: write` to dispatch
-   **Release queue** on main. The dispatched run waits for the label check
-   to finish, then rechecks the current labels and who applied them.
-2. The queue waits for the release branch to include the latest commit on
-   main, even if CI already passed. It checks CI on the updated head,
-   mergeability and release files before merging one PR at a time. If a runtime dependency
-   has an open release PR, label that PR too or its dependents will wait.
-   For example, select both `iso-ip-codec` and `iso-dns` to release them in order.
-   Unrelated selected packages can proceed while a dependency is unselected.
-3. Release Please tags the merge. The npm job publishes only the reported
-   paths and waits up to five minutes per version for npm metadata and tarball
-   availability. The queue clears the merged PR's label after the Release run
-   and its corresponding publication step succeed, then considers the next PR.
+### Prepare and review a release
 
-Open the **Release queue** run summary to see what happened. If a dependency
-is missing `release:ready`, the summary links to its PR. Review that PR before
-adding the label. Dependencies marked **Already queued** need no extra label.
+1. Run **Actions → Release → Run workflow** on `main`. Enter exact package
+   names separated by commas, or `all` for all pending changes. To preview
+   locally, run `pnpm version -r --dry-run --json` or
+   `pnpm --filter 'iso-dns...' version -r --dry-run --json`.
+2. Review the single `pnpm-release` PR. Re-running the workflow replaces its
+   selection. Choosing DNS includes pending IP changes, and pnpm can bump
+   dependents that require new versions. Review all generated versions,
+   changelogs, consumed intents, the ledger and `.changeset/release.json`.
+   Remaining intents stay on main. For a first publication, pnpm uses the
+   version already in the package manifest.
+3. If main moves, run the workflow again before merging. Squash merge after
+   CI passes. The push to main publishes only the packages in the reviewed
+   plan, using npm trusted publishing. pnpm checks registry metadata and
+   tarball availability before publishing dependents. After npm succeeds,
+   Actions creates GitHub releases and deploys the docs.
 
-### Recovering a release
+The workflow uses `GH_TOKEN` to push the release branch and open the PR so
+CI runs. Keep the npm trusted publisher configured for `release.yml`.
+The ledger records consumed change intents. Dependency-only bumps can be
+absent from the ledger, so the complete pnpm plan determines what publishes.
 
-If only the single-package publish step fails or times out, the queue reads
-the exact package name and version from the merge commit. It checks npm's
-install metadata and requires HTTP 200 from the corresponding npm tarball.
-It checks immediately, then retries after delays of 15, 30 and 60 seconds.
-Once confirmed, the queue clears the label and continues without uploading
-again. The original Release run still shows a failure.
+### Recover a failed release
 
-If npm has not confirmed the upload, the label stays in place. The next
-queue event checks again. Use **Actions → Release queue → Run workflow**
-on main to trigger another check. For other failures, including failed
-builds, documentation deployments or multi-package uploads, inspect the
-Release run for the merge SHA and rerun **failed jobs** after fixing the
-cause. Never force a republish.
-
-Do not manually merge releases or remove a merged PR's label while the
-queue is running. If the run was skipped or lost, verify the GitHub release,
-npm version and tarball manually before clearing the merged PR's label.
-
-The existing `GH_TOKEN` must be able to read Actions runs, issue events and
-collaborator permissions, manage PR labels and merge PRs. The queue accepts
-only same-repository Release Please branches opened by the repository owner.
-It executes only scripts checked out from main. Run the queue tests with
-`node --test .github/scripts/release-queue.test.mjs`.
+Finish the current release before preparing another. If npm times out, check
+the registry first. Use **Re-run failed jobs** on the original push run once
+the upload is visible. pnpm checks existing versions and resumes the remaining
+packages. Do not force a republish or generate new versions to retry.
+If GitHub releases or docs fail, rerun only failed jobs. Existing releases
+are skipped. If a stale release PR was merged and failed the base check before
+publishing, revert that release commit to restore its intents and prepare again.
 
 ### How should I write my commits?
 
-Release Please assumes you are using [Conventional Commit messages](https://www.conventionalcommits.org/).
-
-The most important prefixes you should have in mind are:
-
-- `fix:` which represents bug fixes, and correlates to a [SemVer](https://semver.org/)
-  patch.
-- `feat:` which represents a new feature, and correlates to a SemVer minor.
-- `feat!:`, or `fix!:`, `refactor!:`, etc., which represent a breaking change
-  (indicated by the `!`) and will result in a SemVer major.
+Use [Conventional Commit messages](https://www.conventionalcommits.org/).
+The change intent determines the release version.
 
 [channel]: https://github.com/hugomrdias/iso-repo/discussions
 [codespaces]: https://codespaces.new/hugomrdias/iso-repo

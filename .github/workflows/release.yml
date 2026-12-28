@@ -1,88 +1,112 @@
 name: Release
-env:
-  CI: true
-  FORCE_COLOR: 1
+
+on:
+  workflow_dispatch:
+    inputs:
+      packages:
+        description: Comma-separated package names or all pending changes
+        type: string
+        required: true
+        default: all
+  push:
+    branches: [main]
+    paths: [.changeset/release.json]
 
 permissions: {}
 
 concurrency:
-  group: release-main
+  group: release-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: false
 
-on:
-  push:
-    branches:
-      - main
 jobs:
-  release:
+  prepare:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    outputs:
-      paths_released: ${{ steps.release.outputs.paths_released }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
     steps:
-      - uses: googleapis/release-please-action@v5
-        id: release
+      - uses: actions/checkout@v7
         with:
-          # needs to be personal token so release PRs can run workflows
+          persist-credentials: false
+      - uses: pnpm/setup@v3
+        with:
+          save-cache: false
+      - run: pnpm change check
+      - uses: actions/github-script@v9
+        id: plan
+        env:
+          PACKAGES: ${{ inputs.packages }}
+        with:
+          result-encoding: string
+          script: |
+            const { prepare, checkPreviousRelease } = require('./.github/scripts/release.mjs')
+            await checkPreviousRelease(github, context.repo)
+            const body = prepare(process.env.PACKAGES)
+            await core.summary.addRaw(body).write()
+            return body
+      - uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
+        with:
+          # Use a maintainer token so the release PR runs CI.
           token: ${{ secrets.GH_TOKEN }}
-          config-file: .github/release-please-config.json
-          manifest-file: .github/release-please-manifest.json
+          branch: pnpm-release
+          base: main
+          title: "chore: release packages"
+          commit-message: "chore: release packages"
+          body: |
+            ${{ steps.plan.outputs.result }}
+
+            Review the entire list, including dependency bumps. Squash merge
+            to publish. If main changes, run Release again with the same selection.
+          add-paths: |
+            .changeset
+            packages/*/package.json
+            packages/*/CHANGELOG.md
+
   npm:
-    needs: release
-    if: needs.release.outputs.paths_released != '[]' && needs.release.outputs.paths_released != ''
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     permissions:
       contents: read
       id-token: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
       - uses: pnpm/setup@v3
         with:
           cache: true
           save-cache: false
       - run: pnpm run build
       - run: pnpm run lint
-      # The queue checks the successful step for the exact released paths.
-      - name: Publish ${{ needs.release.outputs.paths_released }}
+      - name: Publish reviewed versions and wait for npm
         env:
-          RELEASE_PATHS: ${{ needs.release.outputs.paths_released }}
-        run: |
-          mapfile -t paths < <(jq -r '.[]' <<< "$RELEASE_PATHS")
-          filters=()
-          for dir in "${paths[@]}"; do
-            [[ "$dir" =~ ^packages/[a-z0-9-]+$ && -f "$dir/package.json" ]] || exit 1
-            filters+=(--filter "./$dir")
-          done
-          (( ${#filters[@]} > 0 )) || exit 1
-          pnpm -r "${filters[@]}" --fail-if-no-match publish --access=public --publish-wait-timeout=300000 --report-summary
+          BASE: ${{ github.event.before }}
+        run: node -e "require('./.github/scripts/release.mjs').publish(process.env.BASE)"
+
+  releases:
+    needs: npm
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/github-script@v9
+        with:
+          script: |
+            const { createReleases } = require('./.github/scripts/release.mjs')
+            await createReleases(github, context.repo, context.payload.before, context.sha, core)
+
   docs:
-    needs: release
+    needs: npm
     permissions:
       contents: read
       pages: write
       id-token: write
-    if: |
-      contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-asn1') ||
-      contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-base') ||
-      contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-cbor') ||
-      contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-csv-codec') ||
-      contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-dns') ||
-      contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-hash') ||
-      contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-ip-codec') ||
-      contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-yaml-codec') ||
-      contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-filecoin') ||
-      contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-passkeys') ||
-      contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-did') ||
-      contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-signatures') ||
-      contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-web') ||
-      contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-kv') ||
-      contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-websocket') ||
-      contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-ucan') ||
-      contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-ledger') ||
-      contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-conf') ||
-      contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-effect') ||
-      contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-xml-codec') ||
-      contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-protobuf') ||
-      contains(fromJson(needs.release.outputs.paths_released), 'packages/docs')
     uses: ./.github/workflows/reusable-docs.yml

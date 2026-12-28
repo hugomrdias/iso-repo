@@ -23,11 +23,22 @@ jobs:
           # Turbo needs the merge base to select affected packages.
           fetch-depth: 0
           filter: blob:none
-      - run: node --test .github/scripts/release-queue.test.mjs
       - uses: pnpm/setup@v3
         with:
           cache: true
           save-cache: ${{ github.event_name == 'push' }}
+      - run: node --test .github/scripts/release.test.mjs
+      - run: pnpm change check
+      - name: Check change intents or release plan
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          RELEASE_BRANCH: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'pnpm-release' }}
+        run: |
+          node --input-type=module <<'JS'
+          import { checkChanges } from './.github/scripts/release.mjs'
+          await checkChanges(process.env.BASE, process.env.RELEASE_BRANCH === 'true')
+          JS
       - uses: actions/cache@v6
         with:
           path: .turbo/cache

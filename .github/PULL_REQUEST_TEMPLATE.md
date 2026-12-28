@@ -2,6 +2,8 @@
 
 Please include a summary of the change and which issue is fixed. Please also include relevant motivation and context. List any dependencies that are required for this change.
 
+- [ ] Added a `pnpm change` intent for each affected package, or only changed documentation, tests or repository tooling.
+
 ## Link to issue
 
 Please add a link to any relevant issues/tickets

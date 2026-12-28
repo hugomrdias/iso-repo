@@ -45,3 +45,10 @@ catalog:
 
 minimumReleaseAgeExclude:
   - playwright-test@16.0.0
+
+versioning:
+  ignore:
+    - eip191
+    - rpc-todo
+  changelog:
+    storage: repository
