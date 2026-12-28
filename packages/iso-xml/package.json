@@ -1,0 +1,89 @@
+{
+  "name": "iso-xml",
+  "type": "module",
+  "version": "0.1.0",
+  "description": "Fast, strict, zero-dependency isomorphic XML 1.0 codec, streaming pull/SAX scanner, direct-to-object parser, serializer, and XML/HTML entities utility",
+  "author": "Hugo Dias <hugomrdias@gmail.com> (hugodias.me)",
+  "license": "MIT",
+  "homepage": "https://github.com/hugomrdias/iso-repo/tree/main/packages/iso-xml",
+  "repository": {
+    "url": "hugomrdias/iso-repo",
+    "directory": "packages/iso-xml"
+  },
+  "bugs": {
+    "url": "https://github.com/hugomrdias/iso-repo/issues"
+  },
+  "keywords": [
+    "xml",
+    "xml10",
+    "parser",
+    "serializer",
+    "sax",
+    "pull-parser",
+    "streaming",
+    "entities",
+    "html-entities",
+    "isomorphic",
+    "zero-dependency"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./src/index.js"
+    },
+    "./scanner": {
+      "types": "./dist/src/scanner.d.ts",
+      "default": "./src/scanner.js"
+    },
+    "./stringify": {
+      "types": "./dist/src/stringify.d.ts",
+      "default": "./src/stringify.js"
+    },
+    "./entities": {
+      "types": "./dist/src/entities.d.ts",
+      "default": "./src/entities.js"
+    },
+    "./types": {
+      "types": "./dist/src/types.d.ts"
+    }
+  },
+  "main": "src/index.js",
+  "types": "dist/src/index.d.ts",
+  "sideEffects": false,
+  "typesVersions": {
+    "*": {
+      "scanner": [
+        "dist/src/scanner"
+      ],
+      "stringify": [
+        "dist/src/stringify"
+      ],
+      "entities": [
+        "dist/src/entities"
+      ],
+      "types": [
+        "dist/src/types"
+      ]
+    }
+  },
+  "files": [
+    "src",
+    "dist/src/**/*.d.ts",
+    "dist/src/**/*.d.ts.map"
+  ],
+  "scripts": {
+    "lint": "tsc --build && biome check --no-errors-on-unmatched --files-ignore-unknown=true .",
+    "test": "tsc --build && pnpm run test:node && pnpm run test:browser",
+    "test:node": "playwright-test 'test/**/!(*.browser).test.js' --mode node --test-timeout 60000",
+    "test:browser": "playwright-test 'test/**/!(*.node).test.js' --test-timeout 60000"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "playwright-test": "catalog:",
+    "typescript": "catalog:"
+  },
+  "publishConfig": {
+    "provenance": true
+  }
+}

@@ -1,0 +1,1218 @@
+/**
+ * Shared synchronous XML 1.0 (Fifth Edition) single-pass scanning primitives.
+ *
+ * Single source of truth for XML 1.0 well-formedness rules, namespace
+ * validation, entity expansion budgeting, and safe property assignment shared
+ * by `parse`, `parseObject`, and `scanXml`.
+ *
+ * @module
+ */
+
+import {
+  ASCII_FLAGS,
+  FLAG_NAME_CHAR,
+  FLAG_NAME_START,
+  FLAG_PLAIN_TEXT,
+  FLAG_WS,
+  FLAG_XML_CHAR,
+  isNameChar,
+  isNameStartChar,
+  isValidEncodingName,
+  isXmlWhitespace,
+  normalizeLineEndings,
+} from './chars.js'
+import { resolveXmlEntityBody } from './entities-xml.js'
+import { XmlError, xmlErrorAt } from './errors.js'
+
+/**
+ * @import { XmlDeclaration, XmlInputOptions } from './types.js'
+ */
+
+export const XML_NS_URI = 'http://www.w3.org/XML/1998/namespace'
+export const XMLNS_NS_URI = 'http://www.w3.org/2000/xmlns/'
+
+export const DEFAULT_MAX_DEPTH = 128
+export const DEFAULT_MAX_ATTRIBUTES = 1024
+export const DEFAULT_MAX_ENTITY_EXPANSIONS = 10_000
+export const DEFAULT_MAX_EXPANDED_CHARS = 1_048_576
+
+/**
+ * @typedef {object} ResolvedInputConfig
+ * @property {number} maxBytes
+ * @property {number} maxDepth
+ * @property {number} maxNodes
+ * @property {number} maxAttributes
+ * @property {boolean} allowDoctype
+ * @property {boolean} strictChars
+ * @property {boolean} namespaces
+ * @property {Readonly<Record<string, string>> | undefined} entities
+ * @property {number} maxEntityExpansions
+ * @property {number} maxExpandedChars
+ */
+
+/**
+ * @typedef {object} EntityBudget
+ * @property {number} expansions
+ * @property {number} expandedChars
+ */
+
+/**
+ * Validate a positive numeric limit (integer or `Infinity`).
+ *
+ * @param {number | undefined} value
+ * @param {number} fallback
+ * @param {string} name
+ * @returns {number}
+ */
+export function validateLimit(value, fallback, name) {
+  if (value === undefined) return fallback
+  if (
+    typeof value !== 'number' ||
+    Number.isNaN(value) ||
+    value <= 0 ||
+    (value !== Number.POSITIVE_INFINITY && !Number.isSafeInteger(value))
+  ) {
+    throw new XmlError(
+      'invalid-options',
+      `${name} must be a positive safe integer or Infinity`
+    )
+  }
+  return value
+}
+
+/**
+ * Resolve and validate shared {@link XmlInputOptions}.
+ *
+ * @param {XmlInputOptions | undefined} options
+ * @returns {ResolvedInputConfig}
+ */
+export function resolveInputConfig(options) {
+  return {
+    maxBytes: validateLimit(
+      options?.maxBytes,
+      Number.POSITIVE_INFINITY,
+      'maxBytes'
+    ),
+    maxDepth: validateLimit(options?.maxDepth, DEFAULT_MAX_DEPTH, 'maxDepth'),
+    maxNodes: validateLimit(
+      options?.maxNodes,
+      Number.POSITIVE_INFINITY,
+      'maxNodes'
+    ),
+    maxAttributes: validateLimit(
+      options?.maxAttributes,
+      DEFAULT_MAX_ATTRIBUTES,
+      'maxAttributes'
+    ),
+    allowDoctype: options?.allowDoctype ?? false,
+    strictChars: options?.strictChars ?? true,
+    namespaces: options?.namespaces ?? false,
+    entities: options?.entities,
+    maxEntityExpansions: validateLimit(
+      options?.maxEntityExpansions,
+      DEFAULT_MAX_ENTITY_EXPANSIONS,
+      'maxEntityExpansions'
+    ),
+    maxExpandedChars: validateLimit(
+      options?.maxExpandedChars,
+      DEFAULT_MAX_EXPANDED_CHARS,
+      'maxExpandedChars'
+    ),
+  }
+}
+
+/**
+ * Assign an own enumerable data property safely without triggering
+ * `Object.prototype.__proto__`.
+ *
+ * @param {Record<string, any>} obj
+ * @param {string} key
+ * @param {unknown} value
+ */
+export function setSafeProp(obj, key, value) {
+  if (key === '__proto__') {
+    Object.defineProperty(obj, '__proto__', {
+      value,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    })
+  } else {
+    obj[key] = value
+  }
+}
+
+/**
+ * Create a new attribute/record object (plain `{}` or `Object.create(null)`).
+ *
+ * @param {boolean} nullPrototype
+ * @returns {Record<string, any>}
+ */
+export function createRecord(nullPrototype) {
+  return nullPrototype ? Object.create(null) : {}
+}
+
+/**
+ * Drop namespace prefix from a QName (`ns:local` -> `local`).
+ *
+ * @param {string} name
+ * @returns {string}
+ */
+export function stripPrefix(name) {
+  const colon = name.indexOf(':')
+  return colon === -1 ? name : name.slice(colon + 1)
+}
+
+/**
+ * Skip XML 1.0 whitespace (`S`) starting at `pos`.
+ *
+ * @param {string} xml
+ * @param {number} pos
+ * @param {number} len
+ * @returns {number}
+ */
+export function skipWs(xml, pos, len) {
+  while (pos < len) {
+    const c = xml.charCodeAt(pos)
+    if (c < 128 && (ASCII_FLAGS[c] & FLAG_WS) !== 0) {
+      pos++
+    } else {
+      break
+    }
+  }
+  return pos
+}
+
+/**
+ * Check if every character in `xml[start..end)` is XML 1.0 whitespace (`S`).
+ *
+ * @param {string} xml
+ * @param {number} start
+ * @param {number} end
+ * @returns {boolean}
+ */
+export function isAllXmlWhitespace(xml, start, end) {
+  for (let i = start; i < end; i++) {
+    const c = xml.charCodeAt(i)
+    if (c >= 128 || (ASCII_FLAGS[c] & FLAG_WS) === 0) return false
+  }
+  return true
+}
+
+/**
+ * Scan an XML 1.0 5th Ed `Name` starting at `pos`.
+ * Returns end index (equal to `pos` if no valid `NameStartChar` at `pos`).
+ *
+ * @param {string} xml
+ * @param {number} pos
+ * @param {number} len
+ * @returns {number}
+ */
+export function scanName(xml, pos, len) {
+  if (pos >= len) return pos
+  const first = xml.charCodeAt(pos)
+  let i = pos
+  if (first < 128) {
+    if ((ASCII_FLAGS[first] & FLAG_NAME_START) === 0) return pos
+    i++
+  } else if (first >= 0xd800 && first <= 0xdbff) {
+    if (pos + 1 >= len) return pos
+    const lo = xml.charCodeAt(pos + 1)
+    if (lo < 0xdc00 || lo > 0xdfff) return pos
+    const cp = ((first - 0xd800) << 10) + (lo - 0xdc00) + 0x10000
+    if (!isNameStartChar(cp)) return pos
+    i += 2
+  } else {
+    if (!isNameStartChar(first)) return pos
+    i++
+  }
+
+  while (i < len) {
+    const c = xml.charCodeAt(i)
+    if (c < 128) {
+      if ((ASCII_FLAGS[c] & FLAG_NAME_CHAR) === 0) break
+      i++
+    } else if (c >= 0xd800 && c <= 0xdbff) {
+      if (i + 1 >= len) break
+      const lo = xml.charCodeAt(i + 1)
+      if (lo < 0xdc00 || lo > 0xdfff) break
+      const cp = ((c - 0xd800) << 10) + (lo - 0xdc00) + 0x10000
+      if (!isNameChar(cp)) break
+      i += 2
+    } else {
+      if (!isNameChar(c)) break
+      i++
+    }
+  }
+  return i
+}
+
+/**
+ * Validate every code unit in `xml[start..end)` is a valid XML 1.0 `Char`.
+ * Throws `XmlError('invalid-char', ...)` on the first invalid character.
+ *
+ * @param {string} xml
+ * @param {number} start
+ * @param {number} end
+ */
+export function validateXmlChars(xml, start, end) {
+  for (let i = start; i < end; i++) {
+    const c = xml.charCodeAt(i)
+    if (c < 128) {
+      if ((ASCII_FLAGS[c] & FLAG_XML_CHAR) === 0) {
+        throw xmlErrorAt('invalid-char', 'Invalid XML 1.0 character', xml, i)
+      }
+    } else if (c >= 0xd800 && c <= 0xdfff) {
+      if (c <= 0xdbff && i + 1 < end) {
+        const lo = xml.charCodeAt(i + 1)
+        if (lo >= 0xdc00 && lo <= 0xdfff) {
+          i++
+          continue
+        }
+      }
+      throw xmlErrorAt('invalid-char', 'Invalid XML 1.0 character', xml, i)
+    } else if (c === 0xfffe || c === 0xffff) {
+      throw xmlErrorAt('invalid-char', 'Invalid XML 1.0 character', xml, i)
+    }
+  }
+}
+
+/**
+ * Scan and validate an XML declaration starting at offset 0 (`<?xml...?>`).
+ *
+ * @param {string} xml
+ * @param {number} len
+ * @returns {{ decl: XmlDeclaration, nextPos: number }}
+ */
+export function scanXmlDecl(xml, len) {
+  // Caller verified xml.startsWith('<?xml', 0) and char 5 is WS or '?'
+  let pos = 5
+  const afterXml = pos
+  pos = skipWs(xml, pos, len)
+  if (pos === afterXml) {
+    throw xmlErrorAt(
+      'invalid-xml-decl',
+      'Missing whitespace in XML declaration',
+      xml,
+      pos
+    )
+  }
+
+  // Mandatory version="1.x"
+  if (!xml.startsWith('version', pos)) {
+    throw xmlErrorAt(
+      'invalid-xml-decl',
+      'XML declaration must start with version attribute',
+      xml,
+      pos
+    )
+  }
+  pos = skipWs(xml, pos + 7, len)
+  if (pos >= len || xml.charCodeAt(pos) !== 61) {
+    throw xmlErrorAt(
+      'invalid-xml-decl',
+      'Expected "=" in XML declaration',
+      xml,
+      pos
+    )
+  }
+  pos = skipWs(xml, pos + 1, len)
+  const vQuote = pos < len ? xml.charCodeAt(pos) : 0
+  if (vQuote !== 34 && vQuote !== 39) {
+    throw xmlErrorAt(
+      'invalid-xml-decl',
+      'Expected quoted version in XML declaration',
+      xml,
+      pos
+    )
+  }
+  const vStart = pos + 1
+  const vEnd = xml.indexOf(vQuote === 34 ? '"' : "'", vStart)
+  if (vEnd === -1) {
+    throw xmlErrorAt(
+      'invalid-xml-decl',
+      'Unterminated XML declaration',
+      xml,
+      pos
+    )
+  }
+  const version = xml.slice(vStart, vEnd)
+  if (version !== '1.0') {
+    throw xmlErrorAt(
+      'invalid-xml-decl',
+      'Unsupported or invalid XML version',
+      xml,
+      vStart
+    )
+  }
+  pos = vEnd + 1
+
+  /** @type {XmlDeclaration} */
+  const decl = { version }
+
+  // Optional encoding="..."
+  let wsStart = pos
+  pos = skipWs(xml, pos, len)
+  if (pos > wsStart && xml.startsWith('encoding', pos)) {
+    pos = skipWs(xml, pos + 8, len)
+    if (pos >= len || xml.charCodeAt(pos) !== 61) {
+      throw xmlErrorAt(
+        'invalid-xml-decl',
+        'Expected "=" after encoding in XML declaration',
+        xml,
+        pos
+      )
+    }
+    pos = skipWs(xml, pos + 1, len)
+    const eQuote = pos < len ? xml.charCodeAt(pos) : 0
+    if (eQuote !== 34 && eQuote !== 39) {
+      throw xmlErrorAt(
+        'invalid-xml-decl',
+        'Expected quoted encoding in XML declaration',
+        xml,
+        pos
+      )
+    }
+    const eStart = pos + 1
+    const eEnd = xml.indexOf(eQuote === 34 ? '"' : "'", eStart)
+    if (eEnd === -1) {
+      throw xmlErrorAt(
+        'invalid-xml-decl',
+        'Unterminated XML declaration',
+        xml,
+        pos
+      )
+    }
+    const encoding = xml.slice(eStart, eEnd)
+    if (!isValidEncodingName(encoding)) {
+      throw xmlErrorAt(
+        'invalid-encoding',
+        'Invalid encoding name in XML declaration',
+        xml,
+        eStart
+      )
+    }
+    decl.encoding = encoding
+    pos = eEnd + 1
+    wsStart = pos
+    pos = skipWs(xml, pos, len)
+  }
+
+  // Optional standalone="yes"|"no"
+  if (pos > wsStart && xml.startsWith('standalone', pos)) {
+    pos = skipWs(xml, pos + 10, len)
+    if (pos >= len || xml.charCodeAt(pos) !== 61) {
+      throw xmlErrorAt(
+        'invalid-xml-decl',
+        'Expected "=" after standalone in XML declaration',
+        xml,
+        pos
+      )
+    }
+    pos = skipWs(xml, pos + 1, len)
+    const sQuote = pos < len ? xml.charCodeAt(pos) : 0
+    if (sQuote !== 34 && sQuote !== 39) {
+      throw xmlErrorAt(
+        'invalid-xml-decl',
+        'Expected quoted standalone value in XML declaration',
+        xml,
+        pos
+      )
+    }
+    const sStart = pos + 1
+    const sEnd = xml.indexOf(sQuote === 34 ? '"' : "'", sStart)
+    if (sEnd === -1) {
+      throw xmlErrorAt(
+        'invalid-xml-decl',
+        'Unterminated XML declaration',
+        xml,
+        pos
+      )
+    }
+    const standalone = xml.slice(sStart, sEnd)
+    if (standalone !== 'yes' && standalone !== 'no') {
+      throw xmlErrorAt(
+        'invalid-xml-decl',
+        'Invalid standalone value in XML declaration',
+        xml,
+        sStart
+      )
+    }
+    decl.standalone = standalone
+    pos = sEnd + 1
+    pos = skipWs(xml, pos, len)
+  }
+
+  if (
+    pos + 1 >= len ||
+    xml.charCodeAt(pos) !== 63 ||
+    xml.charCodeAt(pos + 1) !== 62
+  ) {
+    throw xmlErrorAt('invalid-xml-decl', 'Malformed XML declaration', xml, pos)
+  }
+
+  return { decl, nextPos: pos + 2 }
+}
+
+/**
+ * Scan an XML comment starting at the character right after `<!--`.
+ *
+ * @param {string} xml
+ * @param {number} pos
+ * @param {boolean} strictChars
+ * @param {boolean} captureValue
+ * @returns {{ value: string, nextPos: number }}
+ */
+export function scanComment(xml, pos, strictChars, captureValue) {
+  const end = xml.indexOf('-->', pos)
+  if (end === -1) {
+    throw xmlErrorAt(
+      'invalid-comment',
+      'Unterminated XML comment',
+      xml,
+      pos - 4
+    )
+  }
+  // '--' is forbidden anywhere inside a comment (also rejects '--->').
+  const doubleDash = xml.indexOf('--', pos)
+  if (doubleDash !== -1 && doubleDash < end) {
+    throw xmlErrorAt(
+      'invalid-comment',
+      'Double hyphen "--" is not permitted inside an XML comment',
+      xml,
+      doubleDash
+    )
+  }
+  if (strictChars) {
+    validateXmlChars(xml, pos, end)
+  }
+  const value = captureValue ? normalizeLineEndings(xml.slice(pos, end)) : ''
+  return { value, nextPos: end + 3 }
+}
+
+/**
+ * Scan a CDATA section starting at the character right after `<![CDATA[`.
+ *
+ * @param {string} xml
+ * @param {number} pos
+ * @param {boolean} strictChars
+ * @returns {{ value: string, nextPos: number }}
+ */
+export function scanCdata(xml, pos, strictChars) {
+  const end = xml.indexOf(']]>', pos)
+  if (end === -1) {
+    throw xmlErrorAt(
+      'invalid-cdata',
+      'Unterminated CDATA section',
+      xml,
+      pos - 9
+    )
+  }
+  if (strictChars) {
+    validateXmlChars(xml, pos, end)
+  }
+  return {
+    value: normalizeLineEndings(xml.slice(pos, end)),
+    nextPos: end + 3,
+  }
+}
+
+/**
+ * Scan a Processing Instruction starting at the character right after `<?`.
+ *
+ * @param {string} xml
+ * @param {number} pos
+ * @param {number} len
+ * @param {boolean} strictChars
+ * @param {boolean} captureValue
+ * @returns {{ target: string, value: string, nextPos: number }}
+ */
+export function scanPI(xml, pos, len, strictChars, captureValue) {
+  const nameEnd = scanName(xml, pos, len)
+  if (nameEnd === pos) {
+    throw xmlErrorAt(
+      'invalid-pi',
+      'Missing processing instruction target name',
+      xml,
+      pos
+    )
+  }
+  const target = xml.slice(pos, nameEnd)
+  if (target.length === 3 && target.toLowerCase() === 'xml') {
+    throw xmlErrorAt(
+      'invalid-pi',
+      'Processing instruction target "xml" is reserved',
+      xml,
+      pos
+    )
+  }
+
+  let cur = nameEnd
+  if (
+    cur + 1 < len &&
+    xml.charCodeAt(cur) === 63 &&
+    xml.charCodeAt(cur + 1) === 62
+  ) {
+    return { target, value: '', nextPos: cur + 2 }
+  }
+  if (cur >= len || !isXmlWhitespace(xml.charCodeAt(cur))) {
+    throw xmlErrorAt(
+      'invalid-pi',
+      'Expected whitespace after processing instruction target',
+      xml,
+      cur
+    )
+  }
+  cur = skipWs(xml, cur, len)
+  const end = xml.indexOf('?>', cur)
+  if (end === -1) {
+    throw xmlErrorAt(
+      'invalid-pi',
+      'Unterminated processing instruction',
+      xml,
+      pos - 2
+    )
+  }
+  if (strictChars) {
+    validateXmlChars(xml, cur, end)
+  }
+  const value = captureValue ? normalizeLineEndings(xml.slice(cur, end)) : ''
+  return { target, value, nextPos: end + 2 }
+}
+
+/**
+ * Skip a `<!DOCTYPE ...>` declaration when `allowDoctype` is enabled.
+ * Rejects immediately with `doctype-disallowed` when `allowDoctype` is false.
+ * Never fetches external resources or expands DTD entities.
+ *
+ * @param {string} xml
+ * @param {number} pos - Index of `<` starting `<!DOCTYPE`
+ * @param {number} len
+ * @param {boolean} allowDoctype
+ * @param {boolean} seenDoctype
+ * @param {boolean} seenRoot
+ * @param {boolean} strictChars
+ * @returns {number} Index immediately after the closing `>`
+ */
+export function skipDoctype(
+  xml,
+  pos,
+  len,
+  allowDoctype,
+  seenDoctype,
+  seenRoot,
+  strictChars
+) {
+  if (!allowDoctype) {
+    throw xmlErrorAt(
+      'doctype-disallowed',
+      'DOCTYPE declarations are not allowed',
+      xml,
+      pos
+    )
+  }
+  if (seenDoctype || seenRoot) {
+    throw xmlErrorAt(
+      'unexpected-content',
+      'Unexpected DOCTYPE declaration',
+      xml,
+      pos
+    )
+  }
+  // Must have whitespace after '<!DOCTYPE'
+  let i = pos + 9
+  if (i >= len || !isXmlWhitespace(xml.charCodeAt(i))) {
+    throw xmlErrorAt(
+      'unexpected-content',
+      'Expected whitespace after DOCTYPE',
+      xml,
+      i
+    )
+  }
+  i = skipWs(xml, i, len)
+  const nameEnd = scanName(xml, i, len)
+  if (nameEnd === i) {
+    throw xmlErrorAt(
+      'invalid-name',
+      'Missing root name in DOCTYPE declaration',
+      xml,
+      i
+    )
+  }
+  i = nameEnd
+
+  let inSubset = false
+  let quote = 0
+  while (i < len) {
+    const c = xml.charCodeAt(i)
+    if (quote !== 0) {
+      if (c === quote) quote = 0
+      i++
+      continue
+    }
+    if (c === 34 || c === 39) {
+      quote = c
+      i++
+      continue
+    }
+    if (inSubset) {
+      if (c === 93) {
+        inSubset = false
+        i++
+        continue
+      }
+      if (c === 60 && xml.startsWith('<!--', i)) {
+        const end = xml.indexOf('-->', i + 4)
+        if (end === -1) {
+          throw xmlErrorAt(
+            'invalid-comment',
+            'Unterminated comment in DOCTYPE',
+            xml,
+            i
+          )
+        }
+        i = end + 3
+        continue
+      }
+      if (c === 60 && xml.startsWith('<?', i)) {
+        const end = xml.indexOf('?>', i + 2)
+        if (end === -1) {
+          throw xmlErrorAt(
+            'invalid-pi',
+            'Unterminated processing instruction in DOCTYPE',
+            xml,
+            i
+          )
+        }
+        i = end + 2
+        continue
+      }
+    } else {
+      if (c === 91) {
+        inSubset = true
+        i++
+        continue
+      }
+      if (c === 62) {
+        if (strictChars) validateXmlChars(xml, pos, i + 1)
+        return i + 1
+      }
+    }
+    i++
+  }
+
+  throw xmlErrorAt(
+    'unexpected-eof',
+    'Unterminated DOCTYPE declaration',
+    xml,
+    pos
+  )
+}
+
+/**
+ * Resolve one `&...;` entity starting at `ampPos` inside `xml`.
+ *
+ * @param {string} xml
+ * @param {number} ampPos
+ * @param {number} limitEnd - Exclusive upper bound to search for `;`
+ * @param {ResolvedInputConfig} cfg
+ * @param {EntityBudget} budget
+ * @returns {{ value: string, isCharRef: boolean, nextPos: number }}
+ */
+export function readEntityRef(xml, ampPos, limitEnd, cfg, budget) {
+  const semi = xml.indexOf(';', ampPos + 1)
+  if (semi === -1 || semi >= limitEnd) {
+    throw xmlErrorAt(
+      'invalid-entity',
+      'Unterminated entity reference',
+      xml,
+      ampPos
+    )
+  }
+  const body = xml.slice(ampPos + 1, semi)
+  const isCharRef = body.length > 0 && body.charCodeAt(0) === 35
+  const resolved = resolveXmlEntityBody(body, cfg.strictChars, cfg.entities)
+  if (resolved === undefined) {
+    throw xmlErrorAt(
+      isCharRef ? 'invalid-entity' : 'unknown-entity',
+      isCharRef
+        ? 'Invalid numeric character reference'
+        : 'Unknown named entity',
+      xml,
+      ampPos
+    )
+  }
+  if (resolved.isCustom) {
+    budget.expansions++
+    budget.expandedChars += resolved.value.length
+    if (
+      budget.expansions > cfg.maxEntityExpansions ||
+      budget.expandedChars > cfg.maxExpandedChars
+    ) {
+      throw xmlErrorAt(
+        'entity-expansion-limit',
+        'Entity expansion limit exceeded',
+        xml,
+        ampPos
+      )
+    }
+  }
+  return { value: resolved.value, isCharRef, nextPos: semi + 1 }
+}
+
+/**
+ * Read and normalize an XML 1.0 attribute value starting right after the
+ * opening quote (`"` or `'`).
+ *
+ * Implements XML 1.0 §3.3.3 attribute-value normalization: literal `\t`, `\n`,
+ * `\r`, `\r\n` become `#x20` while character references (`&#9;`, `&#10;`,
+ * `&#13;`) preserve their exact characters.
+ *
+ * @param {string} xml
+ * @param {number} start
+ * @param {number} len
+ * @param {number} quote - 34 (`"`) or 39 (`'`)
+ * @param {ResolvedInputConfig} cfg
+ * @param {EntityBudget} budget
+ * @returns {{ value: string, nextPos: number }}
+ */
+export function readAttributeValue(xml, start, len, quote, cfg, budget) {
+  // Fast path: pure ASCII attribute value without quote, '&', '<', or whitespace control chars.
+  let i = start
+  while (i < len) {
+    const c = xml.charCodeAt(i)
+    if (c >= 0x20 && c < 0x80 && c !== quote && c !== 38 && c !== 60) {
+      i++
+      continue
+    }
+    if (c === quote) {
+      return { value: xml.slice(start, i), nextPos: i + 1 }
+    }
+    break
+  }
+
+  // Slow path: entities, literal whitespace normalization, non-ASCII, or error.
+  let out = i > start ? xml.slice(start, i) : ''
+  let chunkStart = i
+
+  while (i < len) {
+    const c = xml.charCodeAt(i)
+    if (c === quote) {
+      if (i > chunkStart) out += xml.slice(chunkStart, i)
+      return { value: out, nextPos: i + 1 }
+    }
+    if (c === 60) {
+      throw xmlErrorAt(
+        'invalid-attribute',
+        'Character "<" is not permitted in attribute value',
+        xml,
+        i
+      )
+    }
+    if (c === 38) {
+      if (i > chunkStart) out += xml.slice(chunkStart, i)
+      const ent = readEntityRef(xml, i, len, cfg, budget)
+      if (!ent.isCharRef && cfg.entities !== undefined) {
+        // Custom named entity replacement text undergoes literal whitespace normalization.
+        out += normalizeAttrEntityWhitespace(ent.value)
+      } else {
+        out += ent.value
+      }
+      i = ent.nextPos
+      chunkStart = i
+      continue
+    }
+    if (c === 9 || c === 10 || c === 13) {
+      if (i > chunkStart) out += xml.slice(chunkStart, i)
+      out += ' '
+      if (c === 13 && i + 1 < len && xml.charCodeAt(i + 1) === 10) {
+        i += 2
+      } else {
+        i++
+      }
+      chunkStart = i
+      continue
+    }
+    if (c < 0x20) {
+      if (cfg.strictChars) {
+        throw xmlErrorAt('invalid-char', 'Invalid XML 1.0 character', xml, i)
+      }
+      i++
+      continue
+    }
+    if (c >= 0xd800 && c <= 0xdfff) {
+      if (c <= 0xdbff && i + 1 < len) {
+        const lo = xml.charCodeAt(i + 1)
+        if (lo >= 0xdc00 && lo <= 0xdfff) {
+          i += 2
+          continue
+        }
+      }
+      if (cfg.strictChars) {
+        throw xmlErrorAt('invalid-char', 'Invalid XML 1.0 character', xml, i)
+      }
+      i++
+      continue
+    }
+    if ((c === 0xfffe || c === 0xffff) && cfg.strictChars) {
+      throw xmlErrorAt('invalid-char', 'Invalid XML 1.0 character', xml, i)
+    }
+    i++
+  }
+
+  throw xmlErrorAt(
+    'invalid-attribute',
+    'Unterminated attribute value',
+    xml,
+    start - 1
+  )
+}
+
+/**
+ * Normalize literal whitespace in a custom named entity expanded inside an attribute.
+ *
+ * @param {string} str
+ * @returns {string}
+ */
+function normalizeAttrEntityWhitespace(str) {
+  let out = ''
+  let last = 0
+  const len = str.length
+  for (let i = 0; i < len; i++) {
+    const c = str.charCodeAt(i)
+    if (c === 9 || c === 10 || c === 13) {
+      if (i > last) out += str.slice(last, i)
+      out += ' '
+      if (c === 13 && i + 1 < len && str.charCodeAt(i + 1) === 10) {
+        i++
+      }
+      last = i + 1
+    }
+  }
+  if (last === 0) return str
+  if (last < len) out += str.slice(last)
+  return out
+}
+
+/**
+ * Read, validate, EOL-normalize, and unescape element text in `xml[start..end)`.
+ *
+ * Fast-paths pure ASCII plain text (single `.slice()` with zero extra work).
+ *
+ * @param {string} xml
+ * @param {number} start
+ * @param {number} end
+ * @param {ResolvedInputConfig} cfg
+ * @param {EntityBudget} budget
+ * @returns {string}
+ */
+export function readElementText(xml, start, end, cfg, budget) {
+  let i = start
+  while (i < end) {
+    const c = xml.charCodeAt(i)
+    if (c < 128 && (ASCII_FLAGS[c] & FLAG_PLAIN_TEXT) !== 0) {
+      i++
+      continue
+    }
+    break
+  }
+  if (i === end) {
+    return xml.slice(start, end)
+  }
+
+  let out = i > start ? xml.slice(start, i) : ''
+  let chunkStart = i
+
+  while (i < end) {
+    const c = xml.charCodeAt(i)
+    if (c < 128) {
+      if ((ASCII_FLAGS[c] & FLAG_PLAIN_TEXT) !== 0) {
+        i++
+        continue
+      }
+      if (c === 38) {
+        if (i > chunkStart) out += xml.slice(chunkStart, i)
+        const ent = readEntityRef(xml, i, end, cfg, budget)
+        out += ent.value
+        i = ent.nextPos
+        chunkStart = i
+        continue
+      }
+      if (c === 13) {
+        if (i > chunkStart) out += xml.slice(chunkStart, i)
+        out += '\n'
+        if (i + 1 < end && xml.charCodeAt(i + 1) === 10) {
+          i += 2
+        } else {
+          i++
+        }
+        chunkStart = i
+        continue
+      }
+      if (c === 93) {
+        // ']]>' is forbidden in ordinary character data per XML 1.0 §2.4.
+        if (
+          i + 2 < end &&
+          xml.charCodeAt(i + 1) === 93 &&
+          xml.charCodeAt(i + 2) === 62
+        ) {
+          throw xmlErrorAt(
+            'invalid-cdata',
+            'Sequence "]]>" is not permitted in element text',
+            xml,
+            i
+          )
+        }
+        i++
+        continue
+      }
+      if (cfg.strictChars) {
+        throw xmlErrorAt('invalid-char', 'Invalid XML 1.0 character', xml, i)
+      }
+      i++
+      continue
+    }
+
+    if (c >= 0xd800 && c <= 0xdfff) {
+      if (c <= 0xdbff && i + 1 < end) {
+        const lo = xml.charCodeAt(i + 1)
+        if (lo >= 0xdc00 && lo <= 0xdfff) {
+          i += 2
+          continue
+        }
+      }
+      if (cfg.strictChars) {
+        throw xmlErrorAt('invalid-char', 'Invalid XML 1.0 character', xml, i)
+      }
+      i++
+      continue
+    }
+    if ((c === 0xfffe || c === 0xffff) && cfg.strictChars) {
+      throw xmlErrorAt('invalid-char', 'Invalid XML 1.0 character', xml, i)
+    }
+    i++
+  }
+
+  if (end > chunkStart) out += xml.slice(chunkStart, end)
+  return out
+}
+
+/**
+ * Validate a Namespaces in XML 1.0 `QName` and split into `{ prefix, localName }`.
+ *
+ * @param {string} name
+ * @param {string} xml
+ * @param {number} offset
+ * @returns {{ prefix: string, localName: string }}
+ */
+export function splitQNameStrict(name, xml, offset) {
+  const firstColon = name.indexOf(':')
+  if (firstColon === -1) {
+    return { prefix: '', localName: name }
+  }
+  if (
+    firstColon === 0 ||
+    firstColon === name.length - 1 ||
+    name.indexOf(':', firstColon + 1) !== -1
+  ) {
+    throw xmlErrorAt(
+      'invalid-namespace',
+      'Invalid namespace-qualified name (QName)',
+      xml,
+      offset
+    )
+  }
+  const localStart = name.charCodeAt(firstColon + 1)
+  if (localStart < 128) {
+    if ((ASCII_FLAGS[localStart] & FLAG_NAME_START) === 0) {
+      throw xmlErrorAt(
+        'invalid-namespace',
+        'Invalid local name in QName',
+        xml,
+        offset + firstColon + 1
+      )
+    }
+  } else if (localStart >= 0xd800 && localStart <= 0xdbff) {
+    if (firstColon + 2 >= name.length) {
+      throw xmlErrorAt(
+        'invalid-namespace',
+        'Invalid local name in QName',
+        xml,
+        offset + firstColon + 1
+      )
+    }
+    const lo = name.charCodeAt(firstColon + 2)
+    const cp = ((localStart - 0xd800) << 10) + (lo - 0xdc00) + 0x10000
+    if (!isNameStartChar(cp)) {
+      throw xmlErrorAt(
+        'invalid-namespace',
+        'Invalid local name in QName',
+        xml,
+        offset + firstColon + 1
+      )
+    }
+  } else if (!isNameStartChar(localStart)) {
+    throw xmlErrorAt(
+      'invalid-namespace',
+      'Invalid local name in QName',
+      xml,
+      offset + firstColon + 1
+    )
+  }
+  return {
+    prefix: name.slice(0, firstColon),
+    localName: name.slice(firstColon + 1),
+  }
+}
+
+/**
+ * Push a namespace scope for an element and validate Namespaces in XML 1.0
+ * constraints on the element name and all attributes.
+ *
+ * @param {string} elemName
+ * @param {Record<string, string>} attrs
+ * @param {Map<string, string>[]} nsStack
+ * @param {string} xml
+ * @param {number} elemOffset
+ * @returns {{ prefix: string, localName: string, namespaceUri: string | undefined, scope: Map<string, string> }}
+ */
+export function validateAndPushNamespaceScope(
+  elemName,
+  attrs,
+  nsStack,
+  xml,
+  elemOffset
+) {
+  const parentScope =
+    nsStack.length > 0 ? nsStack[nsStack.length - 1] : undefined
+  /** @type {Map<string, string>} */
+  const scope = parentScope
+    ? new Map(parentScope)
+    : new Map([['xml', XML_NS_URI]])
+
+  const attrKeys = Object.keys(attrs)
+  // Pass 1: process xmlns / xmlns:* declarations
+  for (let i = 0; i < attrKeys.length; i++) {
+    const k = attrKeys[i]
+    const v = attrs[k]
+    if (k === 'xmlns') {
+      if (v === XML_NS_URI || v === XMLNS_NS_URI) {
+        throw xmlErrorAt(
+          'invalid-namespace',
+          'Reserved namespace URI cannot be bound as default namespace',
+          xml,
+          elemOffset
+        )
+      }
+      scope.set('', v)
+    } else if (k.startsWith('xmlns:')) {
+      const { localName: prefix } = splitQNameStrict(k, xml, elemOffset)
+      if (prefix === 'xmlns') {
+        throw xmlErrorAt(
+          'invalid-namespace',
+          'Prefix "xmlns" cannot be declared',
+          xml,
+          elemOffset
+        )
+      }
+      if (prefix === 'xml') {
+        if (v !== XML_NS_URI) {
+          throw xmlErrorAt(
+            'invalid-namespace',
+            'Prefix "xml" must only bind to its reserved URI',
+            xml,
+            elemOffset
+          )
+        }
+      } else {
+        if (v === '') {
+          throw xmlErrorAt(
+            'invalid-namespace',
+            'Namespace prefix cannot be unbound in Namespaces in XML 1.0',
+            xml,
+            elemOffset
+          )
+        }
+        if (v === XML_NS_URI || v === XMLNS_NS_URI) {
+          throw xmlErrorAt(
+            'invalid-namespace',
+            'Reserved namespace URI cannot be bound to another prefix',
+            xml,
+            elemOffset
+          )
+        }
+      }
+      scope.set(prefix, v)
+    }
+  }
+
+  // Pass 2: validate element QName and resolve URI
+  const { prefix: elemPrefix, localName: elemLocal } = splitQNameStrict(
+    elemName,
+    xml,
+    elemOffset
+  )
+  if (elemPrefix === 'xmlns') {
+    throw xmlErrorAt(
+      'invalid-namespace',
+      'Element name cannot use reserved prefix "xmlns"',
+      xml,
+      elemOffset
+    )
+  }
+  let namespaceUri
+  if (elemPrefix === '') {
+    const defUri = scope.get('')
+    namespaceUri = defUri !== undefined && defUri !== '' ? defUri : undefined
+  } else {
+    namespaceUri = scope.get(elemPrefix)
+    if (namespaceUri === undefined) {
+      throw xmlErrorAt(
+        'invalid-namespace',
+        'Undeclared namespace prefix on element',
+        xml,
+        elemOffset
+      )
+    }
+  }
+
+  // Pass 3: validate attribute QNames, bound prefixes, and duplicate expanded names
+  if (attrKeys.length > 0) {
+    /** @type {Set<string> | undefined} */
+    let expandedNames
+    for (let i = 0; i < attrKeys.length; i++) {
+      const k = attrKeys[i]
+      if (k === 'xmlns' || k.startsWith('xmlns:')) continue
+      const { prefix: aPrefix, localName: aLocal } = splitQNameStrict(
+        k,
+        xml,
+        elemOffset
+      )
+      if (aPrefix !== '') {
+        const uri = scope.get(aPrefix)
+        if (uri === undefined) {
+          throw xmlErrorAt(
+            'invalid-namespace',
+            'Undeclared namespace prefix on attribute',
+            xml,
+            elemOffset
+          )
+        }
+        if (expandedNames === undefined) expandedNames = new Set()
+        const expanded = `${uri}\0${aLocal}`
+        if (expandedNames.has(expanded)) {
+          throw xmlErrorAt(
+            'duplicate-attribute',
+            'Duplicate expanded attribute name',
+            xml,
+            elemOffset
+          )
+        }
+        expandedNames.add(expanded)
+      }
+    }
+  }
+
+  nsStack.push(scope)
+  return { prefix: elemPrefix, localName: elemLocal, namespaceUri, scope }
+}
