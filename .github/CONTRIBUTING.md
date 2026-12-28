@@ -120,6 +120,9 @@ creates the `release:ready` label when it is installed on main.
    `release:ready` to several at once in the GitHub PR list. This authorizes
    automatic squash merges, including subsequent Release Please updates.
    Remove the label from an open PR to withdraw it.
+   The label check uses the built-in token with `actions: write` to dispatch
+   **Release queue** on main. The dispatched run waits for the label check
+   to finish, then rechecks the current labels and who applied them.
 2. The queue waits for the release branch to include the latest commit on
    main, even if CI already passed. It checks CI on the updated head,
    mergeability and release files before merging one PR at a time. If a runtime dependency
