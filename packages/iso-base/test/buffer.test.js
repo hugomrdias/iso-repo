@@ -289,6 +289,13 @@ describe('ISOBuffer', () => {
       buf.writeVarint(value).rewind()
       assert.equal(buf.readVarint(), value)
     })
+
+    it('writeVarint rejects negative numbers and NaN', () => {
+      const buf = new ISOBuffer(16)
+      assert.throws(() => buf.writeVarint(-1), RangeError)
+      assert.throws(() => buf.writeVarint(Number.NaN), RangeError)
+      assert.equal(buf.offset, 0)
+    })
   })
 
   describe('leb128', () => {

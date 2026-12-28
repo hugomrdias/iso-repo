@@ -939,7 +939,7 @@ export class ISOBuffer {
    */
   writeVarint(value) {
     const pos = this.offset
-    if (value < 0x80) {
+    if (value >= 0 && value < 0x80) {
       const next = pos + 1
       if (next > this.length) {
         this.ensureAvailable(1)
@@ -951,7 +951,7 @@ export class ISOBuffer {
       }
       return this
     }
-    if (value < 0x4000) {
+    if (value >= 0 && value < 0x4000) {
       const next = pos + 2
       if (next > this.length) {
         this.ensureAvailable(2)
