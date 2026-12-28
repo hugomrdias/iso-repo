@@ -610,6 +610,25 @@ describe('DNS wire codec security & strictness', () => {
       () => decode(badMandatory),
       (err) => err instanceof DnsError && err.code === 'invalid-rdata'
     )
+
+    // Decode: invalid UTF-8 bytes in ALPN (0x8a 0x8a) or CAA rejected instead of silent U+FFFD
+    const badAlpnUtf8 = fromHex(
+      '0001 8000 0000 0001 0000 0000 00 0041 0001 0000003c 000a' +
+        '0001 00' +
+        '0001 0003 028a8a'
+    )
+    assert.throws(
+      () => decode(badAlpnUtf8),
+      (err) => err instanceof DnsError && err.code === 'invalid-rdata'
+    )
+    const badCaaUtf8 = fromHex(
+      '0001 8000 0000 0001 0000 0000 00 0101 0001 0000003c 0009' +
+        '00 05 6973737565 8a8a'
+    )
+    assert.throws(
+      () => decode(badCaaUtf8),
+      (err) => err instanceof DnsError && err.code === 'invalid-rdata'
+    )
   })
 
   it('rejects Object.prototype property names in enum lookups', () => {

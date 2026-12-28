@@ -429,6 +429,11 @@ export type DnsRecordInput =
       readonly type: 'NSEC3PARAM' | 51
       readonly data: Nsec3ParamData
     })
+  | (BaseDnsRecordInput & {
+      readonly type: RecordTypeName | number
+      readonly class: 'ANY' | 'NONE' | 255 | 254
+      readonly data?: Uint8Array
+    })
   | (BaseDnsRecordInput & { readonly type: number; readonly data: Uint8Array })
 
 /**
@@ -613,4 +618,11 @@ export interface DecodeOptions {
    * @default false
    */
   readonly allowTrailingBytes?: boolean
+  /**
+   * Allow compression pointers in `NSEC` `nextDomain` per mDNS (RFC 6762 §18.14).
+   * Disabled by default for strict DNSSEC conformance (RFC 4034 §4.1.1).
+   *
+   * @default false
+   */
+  readonly allowCompressedNsec?: boolean
 }

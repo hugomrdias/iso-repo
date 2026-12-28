@@ -594,7 +594,7 @@ describe('RFC 1035 / 6891 / 8484 / 9460 wire packet codec', () => {
       (err) => err instanceof DnsError && err.code === 'invalid-pointer'
     )
 
-    // Craft an NSEC record with compressed nextDomain -> MUST reject (RFC 4034 §4.1.1)
+    // Craft an NSEC record with compressed nextDomain -> rejected by default (RFC 4034 §4.1.1)
     const badNsec = fromHex(
       '0001 8180 0001 0001 0000 0000' +
         '076578616d706c65 03636f6d 00 002f 0001' +
@@ -604,6 +604,76 @@ describe('RFC 1035 / 6891 / 8484 / 9460 wire packet codec', () => {
     assert.throws(
       () => decode(badNsec),
       (err) => err instanceof DnsError && err.code === 'invalid-pointer'
+    )
+    // mDNS (RFC 6762 §18.14) permits compressed NSEC nextDomain when opted in
+    const mdnsNsec = decode(badNsec, { allowCompressedNsec: true })
+    assert.equal(mdnsNsec.answers[0].type, 'NSEC')
+    if (mdnsNsec.answers[0].type === 'NSEC') {
+      assert.equal(mdnsNsec.answers[0].data.nextDomain, 'example.com')
+      assert.deepEqual(mdnsNsec.answers[0].data.rrTypes, ['A'])
+    }
+  })
+
+  it('supports RFC 2136 UPDATE empty RDATA for ANY/NONE class prerequisites and deletions', () => {
+    const updateWire = encode({
+      id: 0x3344,
+      type: 'query',
+      opcode: 'UPDATE',
+      questions: [{ name: 'example.com', type: 'SOA', class: 'IN' }],
+      answers: [
+        {
+          name: 'host.example.com',
+          type: 'A',
+          class: 'NONE',
+          ttl: 0,
+          data: new Uint8Array(0),
+        },
+      ],
+      authorities: [
+        {
+          name: 'old.example.com',
+          type: 'A',
+          class: 'ANY',
+          ttl: 0,
+          data: new Uint8Array(0),
+        },
+        {
+          name: 'new.example.com',
+          type: 'A',
+          class: 'IN',
+          ttl: 300,
+          data: '192.0.2.10',
+        },
+      ],
+    })
+    const decoded = decode(updateWire)
+    assert.equal(decoded.opcode, 'UPDATE')
+    assert.equal(decoded.answers.length, 1)
+    assert.equal(decoded.answers[0].type, RECORD_TYPE.A)
+    if (typeof decoded.answers[0].type === 'number') {
+      assert.equal(decoded.answers[0].class, 'NONE')
+      assert.deepEqual(decoded.answers[0].data, new Uint8Array(0))
+    }
+    assert.equal(decoded.authorities.length, 2)
+    assert.equal(decoded.authorities[0].type, RECORD_TYPE.A)
+    if (typeof decoded.authorities[0].type === 'number') {
+      assert.equal(decoded.authorities[0].class, 'ANY')
+      assert.deepEqual(decoded.authorities[0].data, new Uint8Array(0))
+    }
+    assert.equal(decoded.authorities[1].type, 'A')
+    if (decoded.authorities[1].type === 'A') {
+      assert.equal(decoded.authorities[1].data, '192.0.2.10')
+    }
+    // Round-trip re-encode matches wire bytes identically
+    assert.deepEqual(encode(decoded), updateWire)
+
+    // Non-UPDATE packets with empty A RDATA remain strictly rejected
+    const badQuery = fromHex(
+      '0001 8000 0000 0001 0000 0000 00 0001 00ff 00000000 0000'
+    )
+    assert.throws(
+      () => decode(badQuery),
+      (err) => err instanceof DnsError && err.code === 'invalid-rdata'
     )
   })
 

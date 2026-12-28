@@ -55,6 +55,7 @@ function applyBit(flags, val, bit) {
  * @param {boolean} allowOpt
  * @param {number} packetExtendedRcode
  * @param {boolean} hasExplicitRcode
+ * @param {boolean} isUpdate
  * @returns {boolean} Whether an OPT record was written in this section.
  */
 function writeRecordSection(
@@ -64,7 +65,8 @@ function writeRecordSection(
   baseOffset,
   allowOpt,
   packetExtendedRcode,
-  hasExplicitRcode
+  hasExplicitRcode,
+  isUpdate
 ) {
   let sawOpt = false
   for (let i = 0; i < records.length; i++) {
@@ -156,7 +158,19 @@ function writeRecordSection(
     const rdlenPos = writer.pos
     writer.u16(0)
     const rdataStart = writer.pos
-    encodeRdata(writer, typeCode, std.data, compression, baseOffset)
+    // RFC 2136 §§2.4-2.5: UPDATE prerequisites/deletions allow empty RDATA with ANY/NONE class
+    const rawClassCode = classCode & 0x7fff
+    if (
+      !(
+        isUpdate &&
+        (rawClassCode === RECORD_CLASS.ANY ||
+          rawClassCode === RECORD_CLASS.NONE) &&
+        (std.data === undefined ||
+          (std.data instanceof Uint8Array && std.data.byteLength === 0))
+      )
+    ) {
+      encodeRdata(writer, typeCode, std.data, compression, baseOffset)
+    }
     const rdlen = writer.pos - rdataStart
     if (rdlen > 0xffff) {
       throw new DnsError(
@@ -323,6 +337,7 @@ function encodeInternal(packet, options, baseOffset) {
       writer.u16(qclass)
     }
 
+    const isUpdate = ((flags >>> 11) & 0x0f) === OPCODE.UPDATE
     if (answers.length > 0) {
       writeRecordSection(
         writer,
@@ -331,7 +346,8 @@ function encodeInternal(packet, options, baseOffset) {
         baseOffset,
         false,
         0,
-        false
+        false,
+        isUpdate
       )
     }
     if (authorities.length > 0) {
@@ -342,7 +358,8 @@ function encodeInternal(packet, options, baseOffset) {
         baseOffset,
         false,
         0,
-        false
+        false,
+        isUpdate
       )
     }
     const sawOpt =
@@ -354,7 +371,8 @@ function encodeInternal(packet, options, baseOffset) {
         baseOffset,
         true,
         packetExtendedRcode,
-        hasExplicitRcode
+        hasExplicitRcode,
+        false
       )
 
     if (packetExtendedRcode > 0 && !sawOpt) {

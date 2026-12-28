@@ -8,7 +8,9 @@
 import {
   classCodeToName,
   FLAGS,
+  OPCODE,
   opcodeCodeToName,
+  RECORD_CLASS,
   RECORD_TYPE,
   rcodeCodeToName,
   typeCodeToName,
@@ -41,6 +43,8 @@ const DEFAULT_MAX_POINTERS = 64
  * @param {boolean} allowOpt
  * @param {number} maxPointers
  * @param {boolean} allowForwardPointers
+ * @param {boolean} allowCompressedNsec
+ * @param {boolean} isUpdate
  * @returns {{ records: DnsRecord[], nextPos: number, extendedRcode: number }}
  */
 function decodeRecordSection(
@@ -49,7 +53,9 @@ function decodeRecordSection(
   count,
   allowOpt,
   maxPointers,
-  allowForwardPointers
+  allowForwardPointers,
+  allowCompressedNsec,
+  isUpdate
 ) {
   const len = bytes.byteLength
   /** @type {DnsRecord[]} */
@@ -128,16 +134,26 @@ function decodeRecordSection(
     }
 
     const flush = (rawClass & 0x8000) !== 0
-    const rrClass = classCodeToName(rawClass & 0x7fff)
-    const data = decodeRdata(
-      typeCode,
-      bytes,
-      rdataStart,
-      rdataEnd,
-      maxPointers,
-      allowForwardPointers
-    )
+    const classCode = rawClass & 0x7fff
+    const rrClass = classCodeToName(classCode)
+    // RFC 2136 §§2.4-2.5: UPDATE prerequisites/deletions use ANY/NONE class with empty RDATA
+    const isEmptyUpdate =
+      isUpdate &&
+      rdataStart === rdataEnd &&
+      (classCode === RECORD_CLASS.ANY || classCode === RECORD_CLASS.NONE)
+    const data = isEmptyUpdate
+      ? new Uint8Array(0)
+      : decodeRdata(
+          typeCode,
+          bytes,
+          rdataStart,
+          rdataEnd,
+          maxPointers,
+          allowForwardPointers,
+          allowCompressedNsec
+        )
     const type =
+      isEmptyUpdate ||
       typeCode === RECORD_TYPE.ANY ||
       typeCode === RECORD_TYPE.AXFR ||
       typeCode === RECORD_TYPE.IXFR
@@ -172,6 +188,7 @@ export function decode(bytes, options) {
   const maxPointers = options?.maxPointers ?? DEFAULT_MAX_POINTERS
   const allowForwardPointers = options?.allowForwardPointers ?? false
   const allowTrailingBytes = options?.allowTrailingBytes ?? false
+  const allowCompressedNsec = options?.allowCompressedNsec ?? false
 
   const len = bytes.byteLength
   if (len > maxBytes) {
@@ -241,6 +258,8 @@ export function decode(bytes, options) {
     pos += 4
   }
 
+  const isUpdate = ((flags >>> 11) & 0x0f) === OPCODE.UPDATE
+
   /** @type {DnsRecord[]} */
   let answers = []
   if (anCount > 0) {
@@ -250,7 +269,9 @@ export function decode(bytes, options) {
       anCount,
       false,
       maxPointers,
-      allowForwardPointers
+      allowForwardPointers,
+      allowCompressedNsec,
+      isUpdate
     )
     answers = res.records
     pos = res.nextPos
@@ -265,7 +286,9 @@ export function decode(bytes, options) {
       nsCount,
       false,
       maxPointers,
-      allowForwardPointers
+      allowForwardPointers,
+      allowCompressedNsec,
+      isUpdate
     )
     authorities = res.records
     pos = res.nextPos
@@ -281,7 +304,9 @@ export function decode(bytes, options) {
       arCount,
       true,
       maxPointers,
-      allowForwardPointers
+      allowForwardPointers,
+      allowCompressedNsec,
+      false
     )
     additionals = res.records
     pos = res.nextPos

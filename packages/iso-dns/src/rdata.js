@@ -30,7 +30,6 @@ import { readU16, readU32 } from './writer.js'
  */
 
 const textEncoder = new TextEncoder()
-const textDecoder = new TextDecoder('utf-8', { fatal: false, ignoreBOM: true })
 const textDecoderStrict = new TextDecoder('utf-8', {
   fatal: true,
   ignoreBOM: true,
@@ -178,7 +177,8 @@ function readRdataName(
 }
 
 /**
- * Decode an ASCII byte range as a string, falling back to UTF-8 if needed.
+ * Decode an ASCII byte range as a string, falling back to strict UTF-8
+ * (rejecting invalid UTF-8 byte sequences instead of silently inserting U+FFFD).
  *
  * @param {Uint8Array} bytes
  * @param {number} start
@@ -190,7 +190,11 @@ function readUtf8Fast(bytes, start, end) {
   for (let i = start; i < end; i++) {
     const b = bytes[i]
     if (b >= 0x80) {
-      return textDecoder.decode(bytes.subarray(start, end))
+      try {
+        return textDecoderStrict.decode(bytes.subarray(start, end))
+      } catch {
+        badRdata('Invalid UTF-8 in RDATA', start)
+      }
     }
     s += String.fromCharCode(b)
   }
@@ -719,6 +723,7 @@ export function encodeOptOptions(writer, options) {
  * @param {number} end
  * @param {number} maxPointers
  * @param {boolean} allowForwardPointers
+ * @param {boolean} [allowCompressedNsec]
  * @returns {unknown}
  */
 export function decodeRdata(
@@ -727,7 +732,8 @@ export function decodeRdata(
   start,
   end,
   maxPointers,
-  allowForwardPointers
+  allowForwardPointers,
+  allowCompressedNsec = false
 ) {
   const rdlen = end - start
 
@@ -994,14 +1000,14 @@ export function decodeRdata(
     }
 
     case RECORD_TYPE.NSEC: {
-      // RFC 4034 §4.1.1: Next Domain Name MUST NOT be compressed
+      // RFC 4034 §4.1.1 forbids compression; RFC 6762 §18.14 permits it in mDNS
       const nextDomain = readRdataName(
         bytes,
         start,
         end,
-        0,
-        false,
-        false,
+        maxPointers,
+        allowForwardPointers,
+        allowCompressedNsec,
         false
       )
       return {
