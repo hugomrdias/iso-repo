@@ -56,13 +56,7 @@ export type OnDidAnyChangeCallback<T extends Record<string, unknown>> = (
 export type Unsubscribe = () => void
 
 type JsonPrimitive =
-  | string
-  | number
-  | boolean
-  | bigint
-  | symbol
-  | null
-  | undefined
+  string | number | boolean | bigint | symbol | null | undefined
 
 type LiteralUnion<
   LiteralType extends BaseType,
