@@ -33,6 +33,7 @@ jobs:
       contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-base') ||
       contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-cbor') ||
       contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-csv-codec') ||
+      contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-dns') ||
       contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-hash') ||
       contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-ip-codec') ||
       contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-yaml-codec') ||
@@ -70,6 +71,7 @@ jobs:
       contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-base') ||
       contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-cbor') ||
       contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-csv-codec') ||
+      contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-dns') ||
       contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-hash') ||
       contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-ip-codec') ||
       contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-yaml-codec') ||
