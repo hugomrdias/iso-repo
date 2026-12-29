@@ -379,7 +379,7 @@ export function resolvePlainScalar(
       if (num !== NOT_MATCHED) return num
     }
     throw yamlErrorAt(
-      'invalid-scalar',
+      'ERR_YAML_INVALID_SCALAR',
       'Unquoted scalar is not valid in JSON schema',
       src,
       errorOffset
@@ -480,7 +480,12 @@ export function resolveBuiltinScalarTag(
     ) {
       return null
     }
-    throw yamlErrorAt('invalid-scalar', 'Invalid !!null scalar', src, offset)
+    throw yamlErrorAt(
+      'ERR_YAML_INVALID_SCALAR',
+      'Invalid !!null scalar',
+      src,
+      offset
+    )
   }
 
   if (tag === TAG_BOOL) {
@@ -496,7 +501,12 @@ export function resolveBuiltinScalarTag(
     ) {
       return false
     }
-    throw yamlErrorAt('invalid-scalar', 'Invalid !!bool scalar', src, offset)
+    throw yamlErrorAt(
+      'ERR_YAML_INVALID_SCALAR',
+      'Invalid !!bool scalar',
+      src,
+      offset
+    )
   }
 
   if (tag === TAG_INT) {
@@ -511,19 +521,34 @@ export function resolveBuiltinScalarTag(
     ) {
       return res
     }
-    throw yamlErrorAt('invalid-scalar', 'Invalid !!int scalar', src, offset)
+    throw yamlErrorAt(
+      'ERR_YAML_INVALID_SCALAR',
+      'Invalid !!int scalar',
+      src,
+      offset
+    )
   }
 
   if (tag === TAG_FLOAT) {
     if (text.length === 0) {
-      throw yamlErrorAt('invalid-scalar', 'Invalid !!float scalar', src, offset)
+      throw yamlErrorAt(
+        'ERR_YAML_INVALID_SCALAR',
+        'Invalid !!float scalar',
+        src,
+        offset
+      )
     }
     const res =
       schema === 'json'
         ? parseJsonNumber(text, 0, text.length, false)
         : parseCoreNumber(text, 0, text.length, false)
     if (res !== NOT_MATCHED) return Number(res)
-    throw yamlErrorAt('invalid-scalar', 'Invalid !!float scalar', src, offset)
+    throw yamlErrorAt(
+      'ERR_YAML_INVALID_SCALAR',
+      'Invalid !!float scalar',
+      src,
+      offset
+    )
   }
 
   return NOT_MATCHED

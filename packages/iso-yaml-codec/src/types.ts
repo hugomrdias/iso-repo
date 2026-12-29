@@ -17,29 +17,29 @@ export type YamlSchema = 'core' | 'json' | 'failsafe'
  * Structured error codes thrown by {@link YamlError}.
  */
 export type YamlErrorCode =
-  | 'syntax'
-  | 'duplicate-key'
-  | 'complex-key'
-  | 'max-depth'
-  | 'max-bytes'
-  | 'max-aliases'
-  | 'max-documents'
-  | 'circular-alias'
-  | 'undefined-alias'
-  | 'multiple-documents'
-  | 'invalid-utf8'
-  | 'invalid-character'
-  | 'invalid-escape'
-  | 'invalid-directive'
-  | 'invalid-tag'
-  | 'invalid-scalar'
-  | 'unsupported-type'
-  | 'circular-reference'
+  | 'ERR_YAML_SYNTAX'
+  | 'ERR_YAML_DUPLICATE_KEY'
+  | 'ERR_YAML_COMPLEX_KEY'
+  | 'ERR_YAML_MAX_DEPTH'
+  | 'ERR_YAML_MAX_BYTES'
+  | 'ERR_YAML_MAX_ALIASES'
+  | 'ERR_YAML_MAX_DOCUMENTS'
+  | 'ERR_YAML_CIRCULAR_ALIAS'
+  | 'ERR_YAML_UNDEFINED_ALIAS'
+  | 'ERR_YAML_MULTIPLE_DOCUMENTS'
+  | 'ERR_YAML_INVALID_UTF8'
+  | 'ERR_YAML_INVALID_CHARACTER'
+  | 'ERR_YAML_INVALID_ESCAPE'
+  | 'ERR_YAML_INVALID_DIRECTIVE'
+  | 'ERR_YAML_INVALID_TAG'
+  | 'ERR_YAML_INVALID_SCALAR'
+  | 'ERR_YAML_UNSUPPORTED_TYPE'
+  | 'ERR_YAML_CIRCULAR_REFERENCE'
 
 /**
  * Handling mode for unknown (unregistered) YAML tags.
  *
- * - `'reject'` — Throw `YamlError('invalid-tag')` (strict default).
+ * - `'reject'` — Throw `YamlError('ERR_YAML_INVALID_TAG')` (strict default).
  * - `'ignore'` — Ignore the tag and return the underlying value.
  * - `'preserve'` — Wrap the decoded value in a `YamlTag` instance.
  */
@@ -100,26 +100,26 @@ export interface ParseOptions {
    */
   rejectDuplicateKeys?: boolean
   /**
-   * Maximum container nesting depth before throwing `max-depth`.
+   * Maximum container nesting depth before throwing `ERR_YAML_MAX_DEPTH`.
    *
    * @default 128
    */
   maxDepth?: number
   /**
-   * Maximum UTF-8 byte length of the input before throwing `max-bytes`.
+   * Maximum UTF-8 byte length of the input before throwing `ERR_YAML_MAX_BYTES`.
    *
    * @default Infinity
    */
   maxBytes?: number
   /**
    * Maximum cumulative expanded alias weight per document before throwing
-   * `max-aliases` (defends against Billion Laughs / exponential alias bombs).
+   * `ERR_YAML_MAX_ALIASES` (defends against Billion Laughs / exponential alias bombs).
    *
    * @default 100
    */
   maxAliasCount?: number
   /**
-   * Maximum alias-to-alias nesting depth before throwing `max-aliases`.
+   * Maximum alias-to-alias nesting depth before throwing `ERR_YAML_MAX_ALIASES`.
    *
    * @default 16
    */
@@ -212,7 +212,7 @@ export interface StringifyOptions {
   flowLevel?: number
   /**
    * Omit object properties whose value is `undefined` (when `false`, throws
-   * `YamlError('unsupported-type')`).
+   * `YamlError('ERR_YAML_UNSUPPORTED_TYPE')`).
    *
    * @default true
    */
@@ -258,7 +258,7 @@ export interface ScannerOptions {
    */
   maxDepth?: number
   /**
-   * Maximum UTF-8 byte length of any single document before throwing `max-bytes`.
+   * Maximum UTF-8 byte length of any single document before throwing `ERR_YAML_MAX_BYTES`.
    *
    * @default Infinity
    */

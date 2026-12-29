@@ -63,7 +63,7 @@ describe('YamlScanner and scanDocumentEnd', () => {
     const byteScanner = new YamlScanner({ maxBytes: 16 })
     assert.throws(
       () => byteScanner.update('a: this document is definitely too large\n'),
-      (err) => err instanceof YamlError && err.code === 'max-bytes'
+      (err) => err instanceof YamlError && err.code === 'ERR_YAML_MAX_BYTES'
     )
 
     const docScanner = new YamlScanner({ maxDocuments: 2 })
@@ -72,13 +72,13 @@ describe('YamlScanner and scanDocumentEnd', () => {
         docScanner.update('---\n1\n---\n2\n---\n3\n')
         docScanner.finish()
       },
-      (err) => err instanceof YamlError && err.code === 'max-documents'
+      (err) => err instanceof YamlError && err.code === 'ERR_YAML_MAX_DOCUMENTS'
     )
 
     const depthScanner = new YamlScanner({ maxDepth: 4 })
     assert.throws(
       () => depthScanner.update('[[[[[1]]]]]\n'),
-      (err) => err instanceof YamlError && err.code === 'max-depth'
+      (err) => err instanceof YamlError && err.code === 'ERR_YAML_MAX_DEPTH'
     )
   })
 

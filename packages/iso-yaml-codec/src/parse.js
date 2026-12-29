@@ -226,7 +226,7 @@ function validateCharacters(src) {
     }
     if (c < 0x20 || (c >= 0x7f && c <= 0x9f && c !== 0x85)) {
       throw yamlErrorAt(
-        'invalid-character',
+        'ERR_YAML_INVALID_CHARACTER',
         'Disallowed control character',
         src,
         i
@@ -235,12 +235,17 @@ function validateCharacters(src) {
     if (c >= 0xd800 && c <= 0xdbff) {
       const next = i + 1 < len ? src.charCodeAt(i + 1) : 0
       if (next < 0xdc00 || next > 0xdfff) {
-        throw yamlErrorAt('invalid-character', 'Lone high surrogate', src, i)
+        throw yamlErrorAt(
+          'ERR_YAML_INVALID_CHARACTER',
+          'Lone high surrogate',
+          src,
+          i
+        )
       }
       i++
     } else if ((c >= 0xdc00 && c <= 0xdfff) || c === 0xfffe || c === 0xffff) {
       throw yamlErrorAt(
-        'invalid-character',
+        'ERR_YAML_INVALID_CHARACTER',
         'Disallowed Unicode character',
         src,
         i
@@ -282,7 +287,7 @@ function setMapEntry(target, key, value, cfg, src, keyOffset) {
     const map = /** @type {Map<unknown, unknown>} */ (target)
     if (cfg.rejectDuplicateKeys && map.has(key)) {
       throw yamlErrorAt(
-        'duplicate-key',
+        'ERR_YAML_DUPLICATE_KEY',
         'Duplicate mapping key',
         src,
         keyOffset
@@ -293,7 +298,7 @@ function setMapEntry(target, key, value, cfg, src, keyOffset) {
   }
   if (key !== null && typeof key === 'object') {
     throw yamlErrorAt(
-      'complex-key',
+      'ERR_YAML_COMPLEX_KEY',
       'Complex key requires useMaps: true',
       src,
       keyOffset
@@ -309,7 +314,12 @@ function setMapEntry(target, key, value, cfg, src, keyOffset) {
           : String(key)
   const obj = /** @type {Record<string, unknown>} */ (target)
   if (cfg.rejectDuplicateKeys && Object.hasOwn(obj, strKey)) {
-    throw yamlErrorAt('duplicate-key', 'Duplicate mapping key', src, keyOffset)
+    throw yamlErrorAt(
+      'ERR_YAML_DUPLICATE_KEY',
+      'Duplicate mapping key',
+      src,
+      keyOffset
+    )
   }
   setOwnProp(obj, strKey, value)
 }
@@ -335,7 +345,12 @@ function applyMergeSources(target, sources, cfg, src, offset) {
       typeof source !== 'object' ||
       Array.isArray(source)
     ) {
-      throw yamlErrorAt('syntax', 'Invalid merge key value', src, offset)
+      throw yamlErrorAt(
+        'ERR_YAML_SYNTAX',
+        'Invalid merge key value',
+        src,
+        offset
+      )
     }
     if (cfg.useMaps) {
       const dst = /** @type {Map<unknown, unknown>} */ (target)
@@ -557,7 +572,7 @@ function parseFullStream(src, cfg, emit, singleOnly) {
       if (!consumeBreak()) break
       crossed = true
       if (docMarkerAt(pos) !== 0)
-        fail('syntax', 'Unexpected document marker in flow collection')
+        fail('ERR_YAML_SYNTAX', 'Unexpected document marker in flow collection')
       let spaces = 0
       while (pos < len && src.charCodeAt(pos) === 0x20) {
         pos++
@@ -568,7 +583,7 @@ function parseFullStream(src, cfg, emit, singleOnly) {
       if (isBreakOrEof(pos) || src.charCodeAt(pos) === 0x23) continue
       if (spaces <= minIndent && minIndent >= 0) {
         fail(
-          'syntax',
+          'ERR_YAML_SYNTAX',
           'Insufficient indentation in flow collection',
           afterSpaces
         )
@@ -598,14 +613,18 @@ function parseFullStream(src, cfg, emit, singleOnly) {
       while (pos < len && !isWsBreakOrEof(pos)) pos++
       const name = src.slice(nameStart, pos)
       if (name.length === 0)
-        fail('invalid-directive', 'Empty directive', dirOff)
+        fail('ERR_YAML_INVALID_DIRECTIVE', 'Empty directive', dirOff)
 
       if (name === 'YAML') {
         if (hasYamlDirective)
-          fail('invalid-directive', 'Duplicate %YAML directive', dirOff)
+          fail(
+            'ERR_YAML_INVALID_DIRECTIVE',
+            'Duplicate %YAML directive',
+            dirOff
+          )
         hasYamlDirective = true
         if (!skipHorizontalWs())
-          fail('invalid-directive', 'Missing %YAML version')
+          fail('ERR_YAML_INVALID_DIRECTIVE', 'Missing %YAML version')
         const verStart = pos
         while (pos < len && !isWsBreakOrEof(pos)) pos++
         const ver = src.slice(verStart, pos)
@@ -616,18 +635,26 @@ function parseFullStream(src, cfg, emit, singleOnly) {
           !/^\d+$/.test(ver.slice(0, dot)) ||
           !/^\d+$/.test(ver.slice(dot + 1))
         ) {
-          fail('invalid-directive', 'Invalid %YAML version', verStart)
+          fail('ERR_YAML_INVALID_DIRECTIVE', 'Invalid %YAML version', verStart)
         }
         if (Number(ver.slice(0, dot)) !== 1) {
-          fail('invalid-directive', 'Unsupported YAML major version', verStart)
+          fail(
+            'ERR_YAML_INVALID_DIRECTIVE',
+            'Unsupported YAML major version',
+            verStart
+          )
         }
-        expectEndOfDirectiveLine('invalid-directive')
+        expectEndOfDirectiveLine('ERR_YAML_INVALID_DIRECTIVE')
       } else if (name === 'TAG') {
         if (!skipHorizontalWs())
-          fail('invalid-directive', 'Missing %TAG handle')
+          fail('ERR_YAML_INVALID_DIRECTIVE', 'Missing %TAG handle')
         const hStart = pos
         if (src.charCodeAt(pos) !== 0x21)
-          fail('invalid-directive', 'Tag handle must start with !', hStart)
+          fail(
+            'ERR_YAML_INVALID_DIRECTIVE',
+            'Tag handle must start with !',
+            hStart
+          )
         pos++
         if (pos < len && !isWsBreakOrEof(pos)) {
           if (src.charCodeAt(pos) === 0x21) {
@@ -635,12 +662,12 @@ function parseFullStream(src, cfg, emit, singleOnly) {
           } else {
             while (pos < len && src.charCodeAt(pos) !== 0x21) {
               if (!isTagHandleChar(src.charCodeAt(pos)))
-                fail('invalid-directive', 'Invalid %TAG handle')
+                fail('ERR_YAML_INVALID_DIRECTIVE', 'Invalid %TAG handle')
               pos++
             }
             if (pos >= len || src.charCodeAt(pos) !== 0x21) {
               fail(
-                'invalid-directive',
+                'ERR_YAML_INVALID_DIRECTIVE',
                 'Named %TAG handle must end with !',
                 hStart
               )
@@ -650,12 +677,12 @@ function parseFullStream(src, cfg, emit, singleOnly) {
         }
         const handle = src.slice(hStart, pos)
         if (!isWsBreakOrEof(pos) || !skipHorizontalWs())
-          fail('invalid-directive', 'Missing %TAG prefix')
+          fail('ERR_YAML_INVALID_DIRECTIVE', 'Missing %TAG prefix')
         const pStart = pos
         while (pos < len && !isWsBreakOrEof(pos)) pos++
         const prefix = src.slice(pStart, pos)
         if (prefix.length === 0)
-          fail('invalid-directive', 'Missing %TAG prefix', pStart)
+          fail('ERR_YAML_INVALID_DIRECTIVE', 'Missing %TAG prefix', pStart)
         if (tagHandles === null) {
           tagHandles = new Map([
             ['!', '!'],
@@ -667,10 +694,10 @@ function parseFullStream(src, cfg, emit, singleOnly) {
           (handle === '!' && tagHandles.get('!') !== '!') ||
           (handle === '!!' && tagHandles.get('!!') !== 'tag:yaml.org,2002:')
         ) {
-          fail('invalid-directive', 'Duplicate %TAG handle', hStart)
+          fail('ERR_YAML_INVALID_DIRECTIVE', 'Duplicate %TAG handle', hStart)
         }
         tagHandles.set(handle, prefix)
-        expectEndOfDirectiveLine('invalid-directive')
+        expectEndOfDirectiveLine('ERR_YAML_INVALID_DIRECTIVE')
       } else {
         while (pos < len && !isBreakOrEof(pos)) pos++
         consumeBreak()
@@ -686,7 +713,8 @@ function parseFullStream(src, cfg, emit, singleOnly) {
       if (c < 128 && (CHAR_FLAGS[c] & F_ANCHOR_STOP) !== 0) break
       pos++
     }
-    if (pos === start) fail('syntax', 'Empty anchor or alias name', startOffset)
+    if (pos === start)
+      fail('ERR_YAML_SYNTAX', 'Empty anchor or alias name', startOffset)
     return src.slice(start, pos)
   }
 
@@ -700,7 +728,11 @@ function parseFullStream(src, cfg, emit, singleOnly) {
         const hi = i + 2 < raw.length ? hexDigit(raw.charCodeAt(i + 1)) : -1
         const lo = i + 2 < raw.length ? hexDigit(raw.charCodeAt(i + 2)) : -1
         if (hi < 0 || lo < 0)
-          fail('invalid-tag', 'Invalid percent-escape in tag', offset + i)
+          fail(
+            'ERR_YAML_INVALID_TAG',
+            'Invalid percent-escape in tag',
+            offset + i
+          )
         bytes.push((hi << 4) | lo)
         i += 2
       } else if (c < 0x80) {
@@ -728,15 +760,16 @@ function parseFullStream(src, cfg, emit, singleOnly) {
         if (c === 0x3e) {
           const uri = src.slice(uriStart, pos)
           pos++
-          if (uri.length === 0) fail('invalid-tag', 'Empty verbatim tag', start)
+          if (uri.length === 0)
+            fail('ERR_YAML_INVALID_TAG', 'Empty verbatim tag', start)
           return uri
         }
         if (c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d) {
-          fail('invalid-tag', 'Whitespace in verbatim tag')
+          fail('ERR_YAML_INVALID_TAG', 'Whitespace in verbatim tag')
         }
         pos++
       }
-      fail('invalid-tag', 'Unterminated verbatim tag', start)
+      fail('ERR_YAML_INVALID_TAG', 'Unterminated verbatim tag', start)
     }
 
     if (next < 128 && (CHAR_FLAGS[next] & F_FLOW) !== 0) return '!'
@@ -769,13 +802,13 @@ function parseFullStream(src, cfg, emit, singleOnly) {
     while (pos < len) {
       const c = src.charCodeAt(pos)
       if (c < 128 && (CHAR_FLAGS[c] & F_ANCHOR_STOP) !== 0) break
-      if (c === 0x21) fail('invalid-tag', 'Unexpected ! in tag suffix')
+      if (c === 0x21) fail('ERR_YAML_INVALID_TAG', 'Unexpected ! in tag suffix')
       pos++
     }
 
     const rawSuffix = src.slice(suffixStart, pos)
     if (handle !== '!' && rawSuffix.length === 0)
-      fail('invalid-tag', 'Missing tag suffix', start)
+      fail('ERR_YAML_INVALID_TAG', 'Missing tag suffix', start)
     const prefix =
       tagHandles === null
         ? handle === '!'
@@ -785,7 +818,7 @@ function parseFullStream(src, cfg, emit, singleOnly) {
             : undefined
         : tagHandles.get(handle)
     if (prefix === undefined)
-      fail('invalid-tag', 'Undeclared tag handle', start)
+      fail('ERR_YAML_INVALID_TAG', 'Undeclared tag handle', start)
     return prefix + decodeTagSuffix(rawSuffix, suffixStart)
   }
 
@@ -846,12 +879,13 @@ function parseFullStream(src, cfg, emit, singleOnly) {
     while (pos < len) {
       const c = src.charCodeAt(pos)
       if (c === 0x26) {
-        if (props.anc !== null) fail('syntax', 'Duplicate anchor on node')
+        if (props.anc !== null)
+          fail('ERR_YAML_SYNTAX', 'Duplicate anchor on node')
         const off = pos
         pos++
         props.anc = readAnchorName(off)
       } else if (c === 0x21) {
-        if (props.tag !== null) fail('syntax', 'Duplicate tag on node')
+        if (props.tag !== null) fail('ERR_YAML_SYNTAX', 'Duplicate tag on node')
         props.tOff = pos
         props.tag = readTag()
       } else {
@@ -894,7 +928,7 @@ function parseFullStream(src, cfg, emit, singleOnly) {
           }
         }
         if (pos === beforeWs)
-          fail('syntax', 'Missing whitespace between properties')
+          fail('ERR_YAML_SYNTAX', 'Missing whitespace between properties')
         continue
       }
 
@@ -915,7 +949,7 @@ function parseFullStream(src, cfg, emit, singleOnly) {
         pos === beforeWs &&
         !isWsBreakOrEof(pos)
       ) {
-        fail('syntax', 'Expected whitespace after property')
+        fail('ERR_YAML_SYNTAX', 'Expected whitespace after property')
       }
       break
     }
@@ -929,7 +963,7 @@ function parseFullStream(src, cfg, emit, singleOnly) {
     while (consumeBreak()) {
       breaks++
       if (docMarkerAt(pos) !== 0)
-        fail('syntax', 'Document marker inside quoted string')
+        fail('ERR_YAML_SYNTAX', 'Document marker inside quoted string')
       let spaces = 0
       while (pos < len && src.charCodeAt(pos) === 0x20) {
         pos++
@@ -939,7 +973,11 @@ function parseFullStream(src, cfg, emit, singleOnly) {
       skipHorizontalWs()
       if (isBreakOrEof(pos)) continue
       if (spaces <= minIndent && minIndent >= 0) {
-        fail('syntax', 'Insufficient indentation in quoted string', afterSpaces)
+        fail(
+          'ERR_YAML_SYNTAX',
+          'Insufficient indentation in quoted string',
+          afterSpaces
+        )
       }
       break
     }
@@ -965,7 +1003,10 @@ function parseFullStream(src, cfg, emit, singleOnly) {
           pos = nextPos
           consumeBreak()
           if (docMarkerAt(pos) !== 0)
-            fail('syntax', 'Document marker inside double-quoted string')
+            fail(
+              'ERR_YAML_SYNTAX',
+              'Document marker inside double-quoted string'
+            )
           let spaces = 0
           while (pos < len && src.charCodeAt(pos) === 0x20) {
             pos++
@@ -975,7 +1016,7 @@ function parseFullStream(src, cfg, emit, singleOnly) {
           skipHorizontalWs()
           if (!isBreakOrEof(pos) && spaces <= minIndent && minIndent >= 0) {
             fail(
-              'syntax',
+              'ERR_YAML_SYNTAX',
               'Insufficient indentation in double-quoted string',
               afterSpaces
             )
@@ -1011,7 +1052,7 @@ function parseFullStream(src, cfg, emit, singleOnly) {
       out += src.slice(segStart, pos)
     }
 
-    fail('syntax', 'Unterminated double-quoted string', openOffset)
+    fail('ERR_YAML_SYNTAX', 'Unterminated double-quoted string', openOffset)
   }
 
   /** @param {number} minIndent */
@@ -1051,7 +1092,7 @@ function parseFullStream(src, cfg, emit, singleOnly) {
       out += src.slice(segStart, pos)
     }
 
-    fail('syntax', 'Unterminated single-quoted string', openOffset)
+    fail('ERR_YAML_SYNTAX', 'Unterminated single-quoted string', openOffset)
   }
 
   /** @param {number} parentIndent */
@@ -1066,15 +1107,16 @@ function parseFullStream(src, cfg, emit, singleOnly) {
     for (let k = 0; k < 2 && pos < len; k++) {
       const c = src.charCodeAt(pos)
       if (c === 0x2d || c === 0x2b) {
-        if (chomp !== 0) fail('syntax', 'Duplicate chomp indicator')
+        if (chomp !== 0) fail('ERR_YAML_SYNTAX', 'Duplicate chomp indicator')
         chomp = c === 0x2d ? -1 : 1
         pos++
       } else if (c >= 0x31 && c <= 0x39) {
-        if (explicitIndent !== 0) fail('syntax', 'Duplicate indent indicator')
+        if (explicitIndent !== 0)
+          fail('ERR_YAML_SYNTAX', 'Duplicate indent indicator')
         explicitIndent = c - 0x30
         pos++
       } else if (c === 0x30) {
-        fail('syntax', 'Block indent cannot be 0')
+        fail('ERR_YAML_SYNTAX', 'Block indent cannot be 0')
       } else {
         break
       }
@@ -1082,11 +1124,11 @@ function parseFullStream(src, cfg, emit, singleOnly) {
 
     const hadWs = skipHorizontalWs()
     if (pos < len && src.charCodeAt(pos) === 0x23) {
-      if (!hadWs) fail('syntax', 'Comment requires whitespace')
+      if (!hadWs) fail('ERR_YAML_SYNTAX', 'Comment requires whitespace')
       skipComment()
     }
     if (!isBreakOrEof(pos))
-      fail('syntax', 'Invalid block scalar header', headerOffset)
+      fail('ERR_YAML_SYNTAX', 'Invalid block scalar header', headerOffset)
     if (!consumeBreak()) return { text: '', style }
 
     let contentIndent =
@@ -1125,13 +1167,13 @@ function parseFullStream(src, cfg, emit, singleOnly) {
       if (contentIndent < 0) {
         if (spaces <= parentIndent) {
           if (src.charCodeAt(pos) === 0x09)
-            fail('syntax', 'Tab cannot indent block scalar')
+            fail('ERR_YAML_SYNTAX', 'Tab cannot indent block scalar')
           pos = lStart
           break
         }
         if (maxBlankSpaces > spaces) {
           fail(
-            'syntax',
+            'ERR_YAML_SYNTAX',
             'Leading blank line exceeds block scalar indent',
             maxBlankOff
           )
@@ -1357,7 +1399,7 @@ function parseFullStream(src, cfg, emit, singleOnly) {
     if (cfg.unknownTags === 'ignore') return quoted ? text : value
     if (cfg.unknownTags === 'preserve')
       return new YamlTag(tag, quoted ? text : value)
-    fail('invalid-tag', 'Unknown YAML tag', tagOff)
+    fail('ERR_YAML_INVALID_TAG', 'Unknown YAML tag', tagOff)
   }
 
   /** @param {string | null} tag @param {number} tagOff @param {number} errOff */
@@ -1405,11 +1447,11 @@ function parseFullStream(src, cfg, emit, singleOnly) {
     if ((isSeq && tag === TAG_SEQ) || (!isSeq && tag === TAG_MAP))
       return container
     if (tag === TAG_SEQ || tag === TAG_MAP || tag === TAG_STR) {
-      fail('invalid-tag', 'Tag does not match node kind', tagOff)
+      fail('ERR_YAML_INVALID_TAG', 'Tag does not match node kind', tagOff)
     }
     if (cfg.unknownTags === 'ignore') return container
     if (cfg.unknownTags === 'preserve') return new YamlTag(tag, container)
-    fail('invalid-tag', 'Unknown YAML tag', tagOff)
+    fail('ERR_YAML_INVALID_TAG', 'Unknown YAML tag', tagOff)
   }
 
   /** @param {string | null} anchor @param {unknown} value */
@@ -1423,12 +1465,13 @@ function parseFullStream(src, cfg, emit, singleOnly) {
   /** @param {string} name @param {number} offset */
   function resolveAlias(name, offset) {
     const entry = anchors === null ? undefined : anchors.get(name)
-    if (entry === undefined) fail('undefined-alias', 'Undefined alias', offset)
-    if (entry.b) fail('circular-alias', 'Circular alias', offset)
+    if (entry === undefined)
+      fail('ERR_YAML_UNDEFINED_ALIAS', 'Undefined alias', offset)
+    if (entry.b) fail('ERR_YAML_CIRCULAR_ALIAS', 'Circular alias', offset)
     const nextDepth = entry.d + 1
     if (nextDepth > cfg.maxAliasDepth) {
       fail(
-        'max-aliases',
+        'ERR_YAML_MAX_ALIASES',
         `Alias depth exceeds maxAliasDepth (${cfg.maxAliasDepth})`,
         offset
       )
@@ -1436,7 +1479,7 @@ function parseFullStream(src, cfg, emit, singleOnly) {
     totalAliasWeight += entry.w
     if (totalAliasWeight > cfg.maxAliasCount) {
       fail(
-        'max-aliases',
+        'ERR_YAML_MAX_ALIASES',
         `Alias count exceeds maxAliasCount (${cfg.maxAliasCount})`,
         offset
       )
@@ -1527,7 +1570,7 @@ function parseFullStream(src, cfg, emit, singleOnly) {
     const pushFrame = (frame, off) => {
       if (depth > cfg.maxDepth) {
         fail(
-          'max-depth',
+          'ERR_YAML_MAX_DEPTH',
           `YAML nesting exceeds maxDepth (${cfg.maxDepth})`,
           off
         )
@@ -1726,7 +1769,10 @@ function parseFullStream(src, cfg, emit, singleOnly) {
               (pc === 0x2d || pc === 0x3f || pc === 0x3a) &&
               isWsBreakOrEof(peek + 1)
             ) {
-              fail('syntax', 'Tab cannot be used for block indentation')
+              fail(
+                'ERR_YAML_SYNTAX',
+                'Tab cannot be used for block indentation'
+              )
             }
           }
           pos = peek
@@ -1847,7 +1893,7 @@ function parseFullStream(src, cfg, emit, singleOnly) {
 
         if (ch === 0x2a) {
           if (props !== null && !propsOnOwnLine)
-            fail('syntax', 'Alias cannot have properties', nodeOffset)
+            fail('ERR_YAML_SYNTAX', 'Alias cannot have properties', nodeOffset)
           pos++
           const name = readAnchorName(nodeOffset)
           const alias = resolveAlias(name, nodeOffset)
@@ -1918,15 +1964,19 @@ function parseFullStream(src, cfg, emit, singleOnly) {
         ) {
           if (ctxSameLineNoBlock)
             fail(
-              'syntax',
+              'ERR_YAML_SYNTAX',
               'Block collection cannot start on this line',
               nodeOffset
             )
           if (ctxTabInSep || hadLeadingTab)
-            fail('syntax', 'Tab cannot indent block collection', nodeOffset)
+            fail(
+              'ERR_YAML_SYNTAX',
+              'Tab cannot indent block collection',
+              nodeOffset
+            )
           if (props !== null && !propsOnOwnLine)
             fail(
-              'syntax',
+              'ERR_YAML_SYNTAX',
               'Block collection cannot share line with properties',
               nodeOffset
             )
@@ -1983,12 +2033,16 @@ function parseFullStream(src, cfg, emit, singleOnly) {
           ) {
             if (ctxSameLineNoBlock)
               fail(
-                'syntax',
+                'ERR_YAML_SYNTAX',
                 'Nested block mapping cannot start on this line',
                 nodeOffset
               )
             if (ctxTabInSep || hadLeadingTab)
-              fail('syntax', 'Tab cannot indent block mapping', nodeOffset)
+              fail(
+                'ERR_YAML_SYNTAX',
+                'Tab cannot indent block mapping',
+                nodeOffset
+              )
             const mAnc = propsOnOwnLine ? anchor : null
             const mTag = propsOnOwnLine ? tag : null
             const kAnchor = propsOnOwnLine ? null : anchor
@@ -2047,7 +2101,11 @@ function parseFullStream(src, cfg, emit, singleOnly) {
           ((ch === 0x2d || ch === 0x3f || ch === 0x3a) &&
             (ctxInFlow ? isFlowStop(pos + 1) : isWsBreakOrEof(pos + 1)))
         ) {
-          fail('syntax', 'Disallowed indicator at start of scalar', nodeOffset)
+          fail(
+            'ERR_YAML_SYNTAX',
+            'Disallowed indicator at start of scalar',
+            nodeOffset
+          )
         }
 
         readPlainScalar(ctxIndent, ctxInFlow, true)
@@ -2059,12 +2117,16 @@ function parseFullStream(src, cfg, emit, singleOnly) {
         ) {
           if (ctxSameLineNoBlock)
             fail(
-              'syntax',
+              'ERR_YAML_SYNTAX',
               'Nested block mapping cannot start on this line',
               nodeOffset
             )
           if (ctxTabInSep || hadLeadingTab)
-            fail('syntax', 'Tab cannot indent block mapping', nodeOffset)
+            fail(
+              'ERR_YAML_SYNTAX',
+              'Tab cannot indent block mapping',
+              nodeOffset
+            )
           const mAnc = propsOnOwnLine ? anchor : null
           const mTag = propsOnOwnLine ? tag : null
           const kAnchor = propsOnOwnLine ? null : anchor
@@ -2257,7 +2319,7 @@ function parseFullStream(src, cfg, emit, singleOnly) {
           !isWsBreakOrEof(pos + 1)
         ) {
           if (pos < len && docMarkerAt(pos) === 0 && pos - lineStart > f.ind) {
-            fail('syntax', 'Unexpected indentation in block sequence')
+            fail('ERR_YAML_SYNTAX', 'Unexpected indentation in block sequence')
           }
           finishContainer(f, true)
           continue
@@ -2275,10 +2337,11 @@ function parseFullStream(src, cfg, emit, singleOnly) {
           continue
         }
         if (pos - lineStart > f.ind)
-          fail('syntax', 'Unexpected indentation in block mapping')
+          fail('ERR_YAML_SYNTAX', 'Unexpected indentation in block mapping')
 
         const c = src.charCodeAt(pos)
-        if (c === 0x09) fail('syntax', 'Tab cannot indent block mapping')
+        if (c === 0x09)
+          fail('ERR_YAML_SYNTAX', 'Tab cannot indent block mapping')
 
         if (c === 0x3f && isWsBreakOrEof(pos + 1)) {
           f.kOff = pos
@@ -2304,7 +2367,7 @@ function parseFullStream(src, cfg, emit, singleOnly) {
         const kTag = props === null ? null : props.tag
         const kTagOff = props === null ? -1 : props.tOff
         if (props !== null && lineNum > keyLine)
-          fail('syntax', 'Implicit key cannot span lines', keyStart)
+          fail('ERR_YAML_SYNTAX', 'Implicit key cannot span lines', keyStart)
         if (
           pos < len &&
           src.charCodeAt(pos) === 0x3a &&
@@ -2327,11 +2390,13 @@ function parseFullStream(src, cfg, emit, singleOnly) {
           state = ST_BLOCK_MAP_AFTER_KEY
           continue
         }
-        if (pos >= len) fail('syntax', 'Expected mapping key', keyStart)
+        if (pos >= len)
+          fail('ERR_YAML_SYNTAX', 'Expected mapping key', keyStart)
 
         const kc = src.charCodeAt(pos)
         if (kc === 0x2a) {
-          if (props !== null) fail('syntax', 'Alias cannot have properties')
+          if (props !== null)
+            fail('ERR_YAML_SYNTAX', 'Alias cannot have properties')
           const off = pos
           pos++
           const name = readAnchorName(off)
@@ -2357,7 +2422,7 @@ function parseFullStream(src, cfg, emit, singleOnly) {
             ? readDoubleQuoted(f.ind)
             : readSingleQuoted(f.ind)
           if (lineNum !== keyLine)
-            fail('syntax', 'Implicit key cannot span lines', keyStart)
+            fail('ERR_YAML_SYNTAX', 'Implicit key cannot span lines', keyStart)
           const keyVal = applyScalarTag(
             kTag,
             kTagOff,
@@ -2381,7 +2446,7 @@ function parseFullStream(src, cfg, emit, singleOnly) {
 
         readPlainScalar(f.ind, false, true)
         if (plainMultiline || lineNum !== keyLine)
-          fail('syntax', 'Implicit key cannot span lines', keyStart)
+          fail('ERR_YAML_SYNTAX', 'Implicit key cannot span lines', keyStart)
         const merge = isPlainMerge(kTag)
         const keyVal = merge
           ? MERGE_KEY_SENTINEL
@@ -2429,7 +2494,7 @@ function parseFullStream(src, cfg, emit, singleOnly) {
           src.charCodeAt(pos) !== 0x3a ||
           !isWsBreakOrEof(pos + 1)
         ) {
-          fail('syntax', 'Expected : after block mapping key')
+          fail('ERR_YAML_SYNTAX', 'Expected : after block mapping key')
         }
         pos++
         f.ph = PHASE_EXPECT_VAL
@@ -2443,7 +2508,7 @@ function parseFullStream(src, cfg, emit, singleOnly) {
         const wrongCh = isSeq ? 0x7d : 0x5d
         const f = stack[depth - 1]
         skipFlowWs(f.ind)
-        if (pos >= len) fail('syntax', 'Unterminated flow collection')
+        if (pos >= len) fail('ERR_YAML_SYNTAX', 'Unterminated flow collection')
 
         let c = src.charCodeAt(pos)
         if (c === closeCh) {
@@ -2454,13 +2519,14 @@ function parseFullStream(src, cfg, emit, singleOnly) {
         if (f.comma) {
           if (c !== 0x2c)
             fail(
-              'syntax',
+              'ERR_YAML_SYNTAX',
               'Expected comma or closing delimiter in flow collection'
             )
           pos++
           f.comma = false
           skipFlowWs(f.ind)
-          if (pos >= len) fail('syntax', 'Unterminated flow collection')
+          if (pos >= len)
+            fail('ERR_YAML_SYNTAX', 'Unterminated flow collection')
           c = src.charCodeAt(pos)
           if (c === closeCh) {
             pos++
@@ -2469,7 +2535,7 @@ function parseFullStream(src, cfg, emit, singleOnly) {
           }
         }
         if (c === wrongCh || (isSeq && c === 0x2c)) {
-          fail('syntax', 'Unexpected delimiter in flow collection')
+          fail('ERR_YAML_SYNTAX', 'Unexpected delimiter in flow collection')
         }
 
         if (isSeq) {
@@ -2579,7 +2645,7 @@ function parseFullStream(src, cfg, emit, singleOnly) {
     }
     if (docMarkerAt(pos) === 2) {
       pos += 3
-      expectEndOfDirectiveLine('syntax')
+      expectEndOfDirectiveLine('ERR_YAML_SYNTAX')
       resetDocState()
       expectExplicitStart = false
       continue
@@ -2590,7 +2656,7 @@ function parseFullStream(src, cfg, emit, singleOnly) {
       parseDirectives()
       skipBlankLinesAndComments(true)
       if (pos >= len || docMarkerAt(pos) !== 1)
-        fail('syntax', 'Expected --- after directives')
+        fail('ERR_YAML_SYNTAX', 'Expected --- after directives')
     }
 
     let explicitStart = false
@@ -2603,14 +2669,20 @@ function parseFullStream(src, cfg, emit, singleOnly) {
       if (isBreakOrEof(pos)) consumeBreak()
       else sameLineStart = true
     } else if (expectExplicitStart) {
-      fail('syntax', 'Expected --- or ... document marker')
+      fail('ERR_YAML_SYNTAX', 'Expected --- or ... document marker')
     }
 
     if (singleOnly && docs.length >= 1) {
-      fail('multiple-documents', 'Multiple documents found; use parseAll()')
+      fail(
+        'ERR_YAML_MULTIPLE_DOCUMENTS',
+        'Multiple documents found; use parseAll()'
+      )
     }
     if (docs.length >= cfg.maxDocuments) {
-      fail('max-documents', `Stream exceeds maxDocuments (${cfg.maxDocuments})`)
+      fail(
+        'ERR_YAML_MAX_DOCUMENTS',
+        `Stream exceeds maxDocuments (${cfg.maxDocuments})`
+      )
     }
 
     if (emit !== null) emit(explicitStart ? '+DOC ---' : '+DOC')
@@ -2621,10 +2693,11 @@ function parseFullStream(src, cfg, emit, singleOnly) {
     if (pos < len && docMarkerAt(pos) === 2) {
       explicitEnd = true
       pos += 3
-      expectEndOfDirectiveLine('syntax')
+      expectEndOfDirectiveLine('ERR_YAML_SYNTAX')
       expectExplicitStart = false
     } else if (pos < len) {
-      if (docMarkerAt(pos) !== 1) fail('syntax', 'Unexpected trailing content')
+      if (docMarkerAt(pos) !== 1)
+        fail('ERR_YAML_SYNTAX', 'Unexpected trailing content')
       expectExplicitStart = true
     }
     if (emit !== null) emit(explicitEnd ? '-DOC ...' : '-DOC')
@@ -2638,7 +2711,7 @@ function parseFullStream(src, cfg, emit, singleOnly) {
  * Parse a single YAML 1.2 document into a JavaScript value.
  *
  * Empty or comment-only input returns `null` (or `""` under `'failsafe'` schema).
- * Throws {@link YamlError} with code `'multiple-documents'` if the input
+ * Throws {@link YamlError} with code `'ERR_YAML_MULTIPLE_DOCUMENTS'` if the input
  * contains more than one document; use {@link parseAll} for multi-document
  * streams.
  *

@@ -58,7 +58,7 @@ function internKey(s) {
 /**
  * Validate a non-ASCII or control code unit at `i`.
  * Returns `false` (triggering fallback) on any disallowed YAML 1.2 §5.1 char
- * or lone surrogate so `parse.js` throws the exact `YamlError('invalid-character')`.
+ * or lone surrogate so `parse.js` throws the exact `YamlError('ERR_YAML_INVALID_CHARACTER')`.
  *
  * @param {number} c
  * @param {number} i

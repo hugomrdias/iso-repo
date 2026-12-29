@@ -36,7 +36,7 @@ export function hexDigit(c) {
 export function readHexCodePoint(src, pos, count, errOffset) {
   if (pos + count > src.length) {
     throw yamlErrorAt(
-      'invalid-escape',
+      'ERR_YAML_INVALID_ESCAPE',
       'Truncated hex escape sequence',
       src,
       errOffset
@@ -47,7 +47,7 @@ export function readHexCodePoint(src, pos, count, errOffset) {
     const d = hexDigit(src.charCodeAt(pos + i))
     if (d < 0) {
       throw yamlErrorAt(
-        'invalid-escape',
+        'ERR_YAML_INVALID_ESCAPE',
         'Invalid hex digit in escape sequence',
         src,
         errOffset
@@ -57,7 +57,7 @@ export function readHexCodePoint(src, pos, count, errOffset) {
   }
   if (val > 0x10ffff || (val >= 0xd800 && val <= 0xdfff)) {
     throw yamlErrorAt(
-      'invalid-escape',
+      'ERR_YAML_INVALID_ESCAPE',
       'Invalid Unicode code point in escape sequence',
       src,
       errOffset
@@ -100,7 +100,7 @@ export function decodeDoubleEscape(src, pos) {
   const escOffset = pos - 1
   if (pos >= src.length) {
     throw yamlErrorAt(
-      'invalid-escape',
+      'ERR_YAML_INVALID_ESCAPE',
       'Unterminated escape sequence',
       src,
       escOffset
@@ -120,7 +120,7 @@ export function decodeDoubleEscape(src, pos) {
     }
   }
   throw yamlErrorAt(
-    'invalid-escape',
+    'ERR_YAML_INVALID_ESCAPE',
     'Invalid escape sequence in double-quoted string',
     src,
     escOffset
