@@ -1,6 +1,7 @@
 import { verifyAsync as secpVerify } from '@noble/secp256k1'
 import { webcrypto } from 'iso-base/crypto'
 import { decompress, isCompressed } from 'iso-base/ec-compression'
+import { SignatureError } from '../errors.js'
 import { createEcdsaParams, isHighS } from '../signers/ecdsa.js'
 
 /**
@@ -45,7 +46,10 @@ function createVerifier(curve) {
 /** @type {import('../types.js').Verify} */
 async function es256kVerify({ signature, message, did }) {
   if (signature.length !== 64) {
-    throw new Error('Invalid signature length')
+    throw new SignatureError(
+      'ERR_SIGNATURE_INVALID_LENGTH',
+      'Invalid signature length'
+    )
   }
 
   return await secpVerify(signature, message, did.verifiableDid.publicKey)

@@ -1,6 +1,7 @@
 import { hex } from 'iso-base/rfc4648'
 import { DID } from 'iso-did'
 import { DIDPkh } from 'iso-did/pkh'
+import { SignatureError } from '../errors.js'
 
 /**
  * @typedef {import('../types.js').ISigner<string>} ISigner
@@ -21,14 +22,20 @@ const N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n
  */
 export function normalizeSignature(signature) {
   if (signature.length !== 65) {
-    throw new Error('Invalid signature length')
+    throw new SignatureError(
+      'ERR_SIGNATURE_INVALID_LENGTH',
+      'Invalid signature length'
+    )
   }
   let v = signature[64]
   if (v === 0 || v === 1) {
     v += 27
   }
   if (v !== 27 && v !== 28) {
-    throw new Error('Invalid signature recovery byte')
+    throw new SignatureError(
+      'ERR_SIGNATURE_INVALID_RECOVERY_BYTE',
+      'Invalid signature recovery byte'
+    )
   }
 
   const out = new Uint8Array(signature)

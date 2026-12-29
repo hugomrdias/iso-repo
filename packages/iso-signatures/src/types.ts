@@ -1,5 +1,12 @@
 import type { VerifiableDID } from 'iso-did/types'
 
+export type SignatureErrorCode =
+  | 'ERR_SIGNATURE_INVALID_LENGTH'
+  | 'ERR_SIGNATURE_INVALID_RECOVERY_BYTE'
+  | 'ERR_SIGNATURE_KEY_MISMATCH'
+  | 'ERR_SIGNATURE_KEY_TYPE_MISMATCH'
+  | 'ERR_SIGNATURE_UNSUPPORTED_KEY_TYPE'
+
 /** The EIP-1193 wallet requests used by the EIP-191 signer. */
 export interface EIP191Provider {
   request: {

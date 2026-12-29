@@ -3,6 +3,7 @@ import { hex } from 'iso-base/rfc4648'
 import { u8 } from 'iso-base/utils'
 import { DID } from 'iso-did'
 import { DIDKey } from 'iso-did/key'
+import { SignatureError } from '../errors.js'
 import { didKeyOrVerifiableDID } from '../utils.js'
 
 /**
@@ -85,7 +86,10 @@ export function isHighS(curve, signature) {
 export function normalizeS(curve, signature) {
   const { n, size } = CURVES[curve]
   if (signature.length !== size * 2) {
-    throw new Error('Invalid signature length')
+    throw new SignatureError(
+      'ERR_SIGNATURE_INVALID_LENGTH',
+      'Invalid signature length'
+    )
   }
   const s = BigInt(`0x${hex.encode(signature.subarray(size))}`)
   if (s <= n >> 1n) {
@@ -241,7 +245,10 @@ export class ECDSASigner extends DID {
       }
 
       default: {
-        throw new Error('Unsupported key type')
+        throw new SignatureError(
+          'ERR_SIGNATURE_UNSUPPORTED_KEY_TYPE',
+          'Unsupported key type'
+        )
       }
     }
 

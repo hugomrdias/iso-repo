@@ -1,5 +1,6 @@
 import { equals } from 'iso-base/utils'
 import { DIDKey } from 'iso-did/key'
+import { SignatureError } from './errors.js'
 
 /**
  *
@@ -12,7 +13,10 @@ export function didKeyOrVerifiableDID(type, publicKey, did) {
   let _did = DIDKey.fromPublicKey(type, publicKey)
   if (did) {
     if (!equals(did.verifiableDid.publicKey, _did.verifiableDid.publicKey)) {
-      throw new Error('Public key mismatch')
+      throw new SignatureError(
+        'ERR_SIGNATURE_KEY_MISMATCH',
+        'Public key mismatch'
+      )
     }
 
     // if (did.alg !== _did.alg) {
@@ -20,7 +24,10 @@ export function didKeyOrVerifiableDID(type, publicKey, did) {
     // }
 
     if (did.verifiableDid.type !== _did.verifiableDid.type) {
-      throw new Error('Key type mismatch')
+      throw new SignatureError(
+        'ERR_SIGNATURE_KEY_TYPE_MISMATCH',
+        'Key type mismatch'
+      )
     }
     _did = did
   }
