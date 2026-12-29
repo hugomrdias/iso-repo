@@ -8,20 +8,20 @@
  * Structured error codes thrown by {@link DnsError}.
  */
 export type DnsErrorCode =
-  | 'invalid-input'
-  | 'truncated'
-  | 'trailing-bytes'
-  | 'max-bytes'
-  | 'max-records'
-  | 'max-pointers'
-  | 'pointer-loop'
-  | 'invalid-pointer'
-  | 'invalid-label'
-  | 'name-too-long'
-  | 'invalid-name'
-  | 'invalid-rdata'
-  | 'invalid-packet'
-  | 'packet-too-large'
+  | 'ERR_DNS_INVALID_INPUT'
+  | 'ERR_DNS_TRUNCATED'
+  | 'ERR_DNS_TRAILING_BYTES'
+  | 'ERR_DNS_MAX_BYTES'
+  | 'ERR_DNS_MAX_RECORDS'
+  | 'ERR_DNS_MAX_POINTERS'
+  | 'ERR_DNS_POINTER_LOOP'
+  | 'ERR_DNS_INVALID_POINTER'
+  | 'ERR_DNS_INVALID_LABEL'
+  | 'ERR_DNS_NAME_TOO_LONG'
+  | 'ERR_DNS_INVALID_NAME'
+  | 'ERR_DNS_INVALID_RDATA'
+  | 'ERR_DNS_INVALID_PACKET'
+  | 'ERR_DNS_PACKET_TOO_LARGE'
 
 /**
  * DNS Resource Record types with built-in typed codecs.

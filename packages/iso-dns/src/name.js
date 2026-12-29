@@ -50,7 +50,9 @@ function encodeEscapedWire(name) {
   /** @param {number} at */
   const finishLabel = (at) => {
     if (labelLen === 0) {
-      throw new DnsError('invalid-name', 'Empty DNS label', at)
+      throw new DnsError('ERR_DNS_INVALID_NAME', 'Empty DNS label', {
+        offset: at,
+      })
     }
     out[labelStart] = labelLen
     outPos = labelStart + 1 + labelLen
@@ -66,18 +68,18 @@ function encodeEscapedWire(name) {
     labelLen++
     if (labelLen > MAX_LABEL_LENGTH) {
       throw new DnsError(
-        'invalid-label',
+        'ERR_DNS_INVALID_LABEL',
         'DNS label exceeds maximum length of 63 octets',
-        at
+        { offset: at }
       )
     }
     const writePos = labelStart + labelLen
     // Reserve final byte for terminating 0x00 root octet
     if (writePos >= MAX_NAME_LENGTH) {
       throw new DnsError(
-        'name-too-long',
+        'ERR_DNS_NAME_TOO_LONG',
         'DNS name exceeds maximum wire length of 255 octets',
-        at
+        { offset: at }
       )
     }
     out[writePos] = byte
@@ -90,7 +92,11 @@ function encodeEscapedWire(name) {
   const pushCodePoint = (pos) => {
     const cp = name.codePointAt(pos)
     if (cp === undefined) {
-      throw new DnsError('invalid-name', 'Incomplete escape in DNS name', pos)
+      throw new DnsError(
+        'ERR_DNS_INVALID_NAME',
+        'Incomplete escape in DNS name',
+        { offset: pos }
+      )
     }
     if (cp < 0x80) {
       pushByte(cp, pos)
@@ -118,7 +124,11 @@ function encodeEscapedWire(name) {
 
     if (ch === 0x5c) {
       if (i + 1 >= len) {
-        throw new DnsError('invalid-name', 'Incomplete escape in DNS name', i)
+        throw new DnsError(
+          'ERR_DNS_INVALID_NAME',
+          'Incomplete escape in DNS name',
+          { offset: i }
+        )
       }
       const d1 = name.charCodeAt(i + 1)
       if (d1 >= 0x30 && d1 <= 0x39) {
@@ -126,17 +136,17 @@ function encodeEscapedWire(name) {
         const d3 = i + 3 < len ? name.charCodeAt(i + 3) : -1
         if (d2 < 0x30 || d2 > 0x39 || d3 < 0x30 || d3 > 0x39) {
           throw new DnsError(
-            'invalid-name',
+            'ERR_DNS_INVALID_NAME',
             'Invalid decimal escape in DNS name',
-            i
+            { offset: i }
           )
         }
         const octet = (d1 - 0x30) * 100 + (d2 - 0x30) * 10 + (d3 - 0x30)
         if (octet > 255) {
           throw new DnsError(
-            'invalid-name',
+            'ERR_DNS_INVALID_NAME',
             'Decimal escape value out of byte range',
-            i
+            { offset: i }
           )
         }
         pushByte(octet, i)
@@ -187,28 +197,32 @@ function validateFastAsciiName(name) {
     }
     if (c === 0x2e) {
       if (labelLen === 0) {
-        throw new DnsError('invalid-name', 'Empty DNS label', i)
+        throw new DnsError('ERR_DNS_INVALID_NAME', 'Empty DNS label', {
+          offset: i,
+        })
       }
       labelLen = 0
     } else {
       labelLen++
       if (labelLen > MAX_LABEL_LENGTH) {
         throw new DnsError(
-          'invalid-label',
+          'ERR_DNS_INVALID_LABEL',
           'DNS label exceeds maximum length of 63 octets',
-          i
+          { offset: i }
         )
       }
     }
   }
   if (labelLen === 0) {
-    throw new DnsError('invalid-name', 'Empty DNS label', end)
+    throw new DnsError('ERR_DNS_INVALID_NAME', 'Empty DNS label', {
+      offset: end,
+    })
   }
   if (end + 2 > MAX_NAME_LENGTH) {
     throw new DnsError(
-      'name-too-long',
+      'ERR_DNS_NAME_TOO_LONG',
       'DNS name exceeds maximum wire length of 255 octets',
-      end
+      { offset: end }
     )
   }
   return end
@@ -249,7 +263,7 @@ function writeAsciiLabels(name, fastEnd, target, offset) {
  */
 export function nameLength(name) {
   if (typeof name !== 'string') {
-    throw new DnsError('invalid-input', 'DNS name must be a string')
+    throw new DnsError('ERR_DNS_INVALID_INPUT', 'DNS name must be a string')
   }
   const fastEnd = validateFastAsciiName(name)
   return fastEnd >= 0
@@ -272,15 +286,18 @@ export function nameLength(name) {
  */
 export function encodeName(name, out, offset = 0) {
   if (typeof name !== 'string') {
-    throw new DnsError('invalid-input', 'DNS name must be a string')
+    throw new DnsError('ERR_DNS_INVALID_INPUT', 'DNS name must be a string')
   }
   if (out !== undefined) {
     if (!(out instanceof Uint8Array)) {
-      throw new DnsError('invalid-input', 'Output buffer must be a Uint8Array')
+      throw new DnsError(
+        'ERR_DNS_INVALID_INPUT',
+        'Output buffer must be a Uint8Array'
+      )
     }
     if (!Number.isInteger(offset) || offset < 0) {
       throw new DnsError(
-        'invalid-input',
+        'ERR_DNS_INVALID_INPUT',
         'Offset must be a non-negative integer'
       )
     }
@@ -292,9 +309,9 @@ export function encodeName(name, out, offset = 0) {
     const target = out ?? new Uint8Array(wireLen)
     if (offset + wireLen > target.byteLength) {
       throw new DnsError(
-        'truncated',
+        'ERR_DNS_TRUNCATED',
         'Output buffer too small for DNS name',
-        offset
+        { offset }
       )
     }
     const endPos = writeAsciiLabels(name, fastEnd, target, offset)
@@ -307,9 +324,9 @@ export function encodeName(name, out, offset = 0) {
   }
   if (offset + encoded.byteLength > out.byteLength) {
     throw new DnsError(
-      'truncated',
+      'ERR_DNS_TRUNCATED',
       'Output buffer too small for DNS name',
-      offset
+      { offset }
     )
   }
   out.set(encoded, offset)
@@ -327,7 +344,7 @@ export function encodeName(name, out, offset = 0) {
  */
 export function writeName(writer, name, compression, baseOffset) {
   if (typeof name !== 'string') {
-    throw new DnsError('invalid-input', 'DNS name must be a string')
+    throw new DnsError('ERR_DNS_INVALID_INPUT', 'DNS name must be a string')
   }
   const fastEnd = validateFastAsciiName(name)
   if (fastEnd === 0) {
@@ -495,9 +512,9 @@ export function readName(
   const len = bytes.byteLength
   if (offset < 0 || offset >= len) {
     throw new DnsError(
-      'truncated',
+      'ERR_DNS_TRUNCATED',
       'Unexpected end of input while decoding domain name',
-      offset
+      { offset }
     )
   }
 
@@ -514,18 +531,18 @@ export function readName(
   while (true) {
     if (pos >= len) {
       throw new DnsError(
-        'truncated',
+        'ERR_DNS_TRUNCATED',
         'Unexpected end of input while decoding domain name',
-        pos
+        { offset: pos }
       )
     }
     const b = bytes[pos]
     if (b === 0) {
       if (++wireLen > maxNameLength) {
         throw new DnsError(
-          'name-too-long',
+          'ERR_DNS_NAME_TOO_LONG',
           'Decoded domain name exceeds maximum wire length',
-          pos
+          { offset: pos }
         )
       }
       if (!jumped) {
@@ -538,13 +555,17 @@ export function readName(
     if (tag === 0xc0) {
       if (!allowPointers) {
         throw new DnsError(
-          'invalid-pointer',
+          'ERR_DNS_INVALID_POINTER',
           'Compression pointer is not allowed in this context',
-          pos
+          { offset: pos }
         )
       }
       if (pos + 1 >= len) {
-        throw new DnsError('truncated', 'Truncated compression pointer', pos)
+        throw new DnsError(
+          'ERR_DNS_TRUNCATED',
+          'Truncated compression pointer',
+          { offset: pos }
+        )
       }
       const ptr = ((b & 0x3f) << 8) | bytes[pos + 1]
       if (!jumped) {
@@ -553,24 +574,24 @@ export function readName(
       }
       if (++jumps > maxPointers) {
         throw new DnsError(
-          'max-pointers',
+          'ERR_DNS_MAX_POINTERS',
           'Compression pointer jump limit exceeded',
-          pos
+          { offset: pos }
         )
       }
       if (ptr < minPointerOffset || ptr >= len) {
         throw new DnsError(
-          'invalid-pointer',
+          'ERR_DNS_INVALID_POINTER',
           'Compression pointer out of bounds',
-          pos
+          { offset: pos }
         )
       }
       if (allowForwardPointers) {
         if (ptr === pos || visited?.has(ptr)) {
           throw new DnsError(
-            'pointer-loop',
+            'ERR_DNS_POINTER_LOOP',
             'Compression pointer loop detected',
-            pos
+            { offset: pos }
           )
         }
         if (visited === undefined) {
@@ -580,11 +601,11 @@ export function readName(
       } else {
         if (ptr >= minTarget) {
           throw new DnsError(
-            ptr > pos ? 'invalid-pointer' : 'pointer-loop',
+            ptr > pos ? 'ERR_DNS_INVALID_POINTER' : 'ERR_DNS_POINTER_LOOP',
             ptr > pos
               ? 'Forward compression pointer is not allowed'
               : 'Compression pointer loop detected',
-            pos
+            { offset: pos }
           )
         }
         minTarget = ptr
@@ -595,11 +616,11 @@ export function readName(
 
     if (tag !== 0 || b > maxLabelLength) {
       throw new DnsError(
-        'invalid-label',
+        'ERR_DNS_INVALID_LABEL',
         tag === 0
           ? 'DNS label exceeds maximum length'
           : 'Unsupported or reserved DNS label type',
-        pos
+        { offset: pos }
       )
     }
 
@@ -607,16 +628,18 @@ export function readName(
     // Account for the mandatory terminating 0x00 root octet
     if (wireLen >= maxNameLength) {
       throw new DnsError(
-        'name-too-long',
+        'ERR_DNS_NAME_TOO_LONG',
         'Decoded domain name exceeds maximum wire length',
-        pos
+        { offset: pos }
       )
     }
 
     const labelStart = pos + 1
     const labelEnd = labelStart + b
     if (labelEnd > len) {
-      throw new DnsError('truncated', 'Truncated DNS label', pos)
+      throw new DnsError('ERR_DNS_TRUNCATED', 'Truncated DNS label', {
+        offset: pos,
+      })
     }
 
     // Single-pass fast ASCII decode; bail to complex decoder only on special bytes
@@ -653,13 +676,13 @@ export function readName(
  */
 export function decodeName(bytes, offset = 0, options = undefined) {
   if (!(bytes instanceof Uint8Array)) {
-    throw new DnsError('invalid-input', 'Input must be a Uint8Array')
+    throw new DnsError('ERR_DNS_INVALID_INPUT', 'Input must be a Uint8Array')
   }
   if (!Number.isInteger(offset) || offset < 0 || offset >= bytes.byteLength) {
     throw new DnsError(
-      'truncated',
+      'ERR_DNS_TRUNCATED',
       'Unexpected end of input while decoding domain name',
-      offset
+      { offset }
     )
   }
 

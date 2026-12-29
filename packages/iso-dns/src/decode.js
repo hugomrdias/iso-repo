@@ -79,9 +79,9 @@ function decodeRecordSection(
 
     if (pos + 10 > len) {
       throw new DnsError(
-        'truncated',
+        'ERR_DNS_TRUNCATED',
         'Truncated DNS resource record header',
-        pos
+        { offset: pos }
       )
     }
 
@@ -93,27 +93,27 @@ function decodeRecordSection(
 
     if (rdataEnd > len) {
       throw new DnsError(
-        'truncated',
+        'ERR_DNS_TRUNCATED',
         'Truncated DNS resource record RDATA',
-        pos
+        { offset: pos }
       )
     }
 
     if (typeCode === RECORD_TYPE.OPT) {
       if (!allowOpt || sawOpt) {
         throw new DnsError(
-          'invalid-packet',
+          'ERR_DNS_INVALID_PACKET',
           allowOpt
             ? 'DNS packet cannot contain more than one EDNS0 OPT record'
             : 'EDNS0 OPT record is only permitted in additionals',
-          pos
+          { offset: pos }
         )
       }
       if (ownerName !== '.') {
         throw new DnsError(
-          'invalid-packet',
+          'ERR_DNS_INVALID_PACKET',
           'EDNS0 OPT record name must be root "."',
-          ownerStart
+          { offset: ownerStart }
         )
       }
       sawOpt = true
@@ -180,7 +180,7 @@ function decodeRecordSection(
  */
 export function decode(bytes, options) {
   if (!(bytes instanceof Uint8Array)) {
-    throw new DnsError('invalid-input', 'Input must be a Uint8Array')
+    throw new DnsError('ERR_DNS_INVALID_INPUT', 'Input must be a Uint8Array')
   }
 
   const maxBytes = options?.maxBytes ?? DEFAULT_MAX_BYTES
@@ -193,16 +193,16 @@ export function decode(bytes, options) {
   const len = bytes.byteLength
   if (len > maxBytes) {
     throw new DnsError(
-      'max-bytes',
+      'ERR_DNS_MAX_BYTES',
       'DNS packet exceeds maximum byte length',
-      len
+      { offset: len }
     )
   }
   if (len < HEADER_LENGTH) {
     throw new DnsError(
-      'truncated',
+      'ERR_DNS_TRUNCATED',
       'DNS packet shorter than 12-byte header',
-      len
+      { offset: len }
     )
   }
 
@@ -215,17 +215,17 @@ export function decode(bytes, options) {
 
   if (qdCount + anCount + nsCount + arCount > maxRecords) {
     throw new DnsError(
-      'max-records',
+      'ERR_DNS_MAX_RECORDS',
       'DNS packet record count exceeds limit',
-      HEADER_LENGTH
+      { offset: HEADER_LENGTH }
     )
   }
   // Minimum wire size check before allocating section arrays (5 B/question, 11 B/RR)
   if (HEADER_LENGTH + qdCount * 5 + (anCount + nsCount + arCount) * 11 > len) {
     throw new DnsError(
-      'truncated',
+      'ERR_DNS_TRUNCATED',
       'DNS packet truncated before all declared records',
-      HEADER_LENGTH
+      { offset: HEADER_LENGTH }
     )
   }
 
@@ -246,7 +246,9 @@ export function decode(bytes, options) {
     )
     pos += lastNameBytesRead
     if (pos + 4 > len) {
-      throw new DnsError('truncated', 'Truncated DNS question', pos)
+      throw new DnsError('ERR_DNS_TRUNCATED', 'Truncated DNS question', {
+        offset: pos,
+      })
     }
     const qtype = typeCodeToName(readU16(bytes, pos))
     const rawClass = readU16(bytes, pos + 2)
@@ -315,9 +317,9 @@ export function decode(bytes, options) {
 
   if (!allowTrailingBytes && pos !== len) {
     throw new DnsError(
-      'trailing-bytes',
+      'ERR_DNS_TRAILING_BYTES',
       'Unexpected trailing bytes after DNS packet',
-      pos
+      { offset: pos }
     )
   }
 
@@ -350,40 +352,42 @@ export function decode(bytes, options) {
  */
 export function streamDecode(bytes, options) {
   if (!(bytes instanceof Uint8Array)) {
-    throw new DnsError('invalid-input', 'Input must be a Uint8Array')
+    throw new DnsError('ERR_DNS_INVALID_INPUT', 'Input must be a Uint8Array')
   }
   const len = bytes.byteLength
   if (len < 2) {
     throw new DnsError(
-      'truncated',
+      'ERR_DNS_TRUNCATED',
       'TCP DNS frame shorter than 2-byte length prefix',
-      len
+      { offset: len }
     )
   }
   const frameLen = readU16(bytes, 0)
   const maxBytes = options?.maxBytes ?? DEFAULT_MAX_BYTES
   if (frameLen > maxBytes) {
     throw new DnsError(
-      'max-bytes',
+      'ERR_DNS_MAX_BYTES',
       'TCP DNS frame exceeds maximum byte length',
-      2
+      { offset: 2 }
     )
   }
   if (frameLen < HEADER_LENGTH) {
     throw new DnsError(
-      'truncated',
+      'ERR_DNS_TRUNCATED',
       'TCP DNS frame length shorter than 12-byte header',
-      2
+      { offset: 2 }
     )
   }
   if (len < 2 + frameLen) {
-    throw new DnsError('truncated', 'Truncated TCP DNS frame payload', len)
+    throw new DnsError('ERR_DNS_TRUNCATED', 'Truncated TCP DNS frame payload', {
+      offset: len,
+    })
   }
   if (!(options?.allowTrailingBytes ?? false) && len > 2 + frameLen) {
     throw new DnsError(
-      'trailing-bytes',
+      'ERR_DNS_TRAILING_BYTES',
       'Unexpected trailing bytes after TCP DNS frame',
-      2 + frameLen
+      { offset: 2 + frameLen }
     )
   }
   return decode(bytes.subarray(2, 2 + frameLen), options)

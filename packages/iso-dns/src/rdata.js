@@ -38,10 +38,11 @@ const textDecoderStrict = new TextDecoder('utf-8', {
 /**
  * @param {string} msg
  * @param {number} [offset]
+ * @param {unknown} [cause]
  * @returns {never}
  */
-function badRdata(msg, offset = 0) {
-  throw new DnsError('invalid-rdata', msg, offset)
+function badRdata(msg, offset = 0, cause = undefined) {
+  throw new DnsError('ERR_DNS_INVALID_RDATA', msg, { offset, cause })
 }
 
 /**
@@ -50,7 +51,7 @@ function badRdata(msg, offset = 0) {
  * @returns {never}
  */
 function trunc(msg, offset) {
-  throw new DnsError('truncated', msg, offset)
+  throw new DnsError('ERR_DNS_TRUNCATED', msg, { offset })
 }
 
 /**
@@ -84,8 +85,8 @@ function encodeV4(ip, out, offset) {
   }
   try {
     writeIpv4(ip, out, offset)
-  } catch {
-    badRdata('Invalid IPv4 address')
+  } catch (err) {
+    badRdata('Invalid IPv4 address', 0, err)
   }
 }
 
@@ -100,8 +101,8 @@ function encodeV6(ip, out, offset) {
   }
   try {
     writeIpv6(ip, out, offset)
-  } catch {
-    badRdata('Invalid IPv6 address')
+  } catch (err) {
+    badRdata('Invalid IPv6 address', 0, err)
   }
 }
 
@@ -118,7 +119,7 @@ export function resolveRecordType(type) {
   if (typeof type === 'number') {
     return assertUint(type, 0xffff, 'record type')
   }
-  throw new DnsError('invalid-packet', 'Unknown record type')
+  throw new DnsError('ERR_DNS_INVALID_PACKET', 'Unknown record type')
 }
 
 /**
@@ -128,7 +129,13 @@ export function resolveRecordType(type) {
  * @returns {number}
  */
 function resolveSvcParamKey(key) {
-  return resolveEnum(SVCB_PARAM, key, 0xffff, 'invalid-rdata', 'SVCB param key')
+  return resolveEnum(
+    SVCB_PARAM,
+    key,
+    0xffff,
+    'ERR_DNS_INVALID_RDATA',
+    'SVCB param key'
+  )
 }
 
 /**
@@ -192,8 +199,8 @@ function readUtf8Fast(bytes, start, end) {
     if (b >= 0x80) {
       try {
         return textDecoderStrict.decode(bytes.subarray(start, end))
-      } catch {
-        badRdata('Invalid UTF-8 in RDATA', start)
+      } catch (err) {
+        badRdata('Invalid UTF-8 in RDATA', start, err)
       }
     }
     s += String.fromCharCode(b)
@@ -253,9 +260,9 @@ function encodeBoundedUtf8(writer, value) {
   // UTF-8 byte length is always >= UTF-16 length; fail before allocating
   if (value.length > 0xffff || value.length > writer.maxBytes - writer.pos) {
     throw new DnsError(
-      'packet-too-large',
+      'ERR_DNS_PACKET_TOO_LARGE',
       'Encoded DNS packet exceeds maximum byte length',
-      writer.pos
+      { offset: writer.pos }
     )
   }
   return textEncoder.encode(value)
@@ -507,8 +514,8 @@ function decodeSvcParams(bytes, pos, end, priority) {
             key: 'dohpath',
             value: textDecoderStrict.decode(bytes.subarray(pos, valEnd)),
           })
-        } catch {
-          badRdata('Invalid UTF-8 in SVCB dohpath', pos)
+        } catch (err) {
+          badRdata('Invalid UTF-8 in SVCB dohpath', pos, err)
         }
         break
       }

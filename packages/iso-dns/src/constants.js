@@ -60,7 +60,7 @@ function toDenseTable(map, size) {
  */
 export function assertUint(v, max, label) {
   if (typeof v !== 'number' || !Number.isInteger(v) || v < 0 || v > max) {
-    throw new DnsError('invalid-rdata', `Invalid ${label}`)
+    throw new DnsError('ERR_DNS_INVALID_RDATA', `Invalid ${label}`)
   }
   return v
 }

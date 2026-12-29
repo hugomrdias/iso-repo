@@ -8,6 +8,8 @@
  * @import { DnsErrorCode } from './types.js'
  */
 
+const symbol = Symbol.for('iso-repo/dns-error')
+
 /**
  * Error thrown on malformed, truncated, or limit-exceeding DNS wire packets.
  *
@@ -24,12 +26,30 @@ export class DnsError extends Error {
   /**
    * @param {DnsErrorCode} code
    * @param {string} message
-   * @param {number} [offset]
+   * @param {{ offset?: number, cause?: unknown }} [details]
    */
-  constructor(code, message, offset = 0) {
-    super(message)
+  constructor(code, message, details) {
+    super(
+      message,
+      details?.cause === undefined ? undefined : { cause: details.cause }
+    )
     this.name = 'DnsError'
     this.code = code
-    this.offset = offset
+    this.offset = details?.offset ?? 0
+  }
+
+  /**
+   * Cross-realm and dual-package-safe type guard for {@link DnsError}.
+   *
+   * @param {unknown} value
+   * @returns {value is DnsError}
+   */
+  static is(value) {
+    return (
+      value instanceof DnsError ||
+      (typeof value === 'object' && value !== null && symbol in value)
+    )
   }
 }
+
+Object.defineProperty(DnsError.prototype, symbol, { value: true })

@@ -60,9 +60,9 @@ export class ByteWriter {
     const needed = this.pos + extra
     if (needed > this.maxBytes) {
       throw new DnsError(
-        'packet-too-large',
+        'ERR_DNS_PACKET_TOO_LARGE',
         'Encoded DNS packet exceeds maximum byte length',
-        this.pos
+        { offset: this.pos }
       )
     }
     if (needed <= this.buf.byteLength) {
