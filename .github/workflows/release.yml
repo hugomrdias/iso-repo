@@ -52,18 +52,7 @@ jobs:
           restore-keys: |
             turbo-${{ runner.os }}-${{ runner.arch }}-
       - run: pnpm run build
-      - name: Publish released packages
-        env:
-          RELEASE_PATHS: ${{ needs.release.outputs.paths_released }}
-        run: |
-          mapfile -t paths < <(jq -r '.[]' <<< "$RELEASE_PATHS")
-          filters=()
-          for dir in "${paths[@]}"; do
-            [[ "$dir" =~ ^packages/[a-z0-9-]+$ && -f "$dir/package.json" ]] || exit 1
-            filters+=(--filter "./$dir")
-          done
-          (( ${#filters[@]} > 0 )) || exit 1
-          pnpm -r "${filters[@]}" --fail-if-no-match publish --access=public --publish-wait-timeout=300000 --report-summary
+      - run: pnpm -r publish --access=public --publish-wait-timeout=300000 --report-summary
 
   docs:
     needs: release
