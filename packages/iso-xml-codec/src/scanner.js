@@ -334,7 +334,7 @@ export class XmlScanner {
     this.#nodeCount++
     if (this.#nodeCount > this.#cfg.maxNodes) {
       throw xmlErrorAt(
-        'max-nodes',
+        'ERR_XML_MAX_NODES',
         'XML document exceeds maximum node count',
         buf,
         offset
@@ -370,7 +370,7 @@ export class XmlScanner {
         return this.#decoder.decode(data, { stream: !isFinal })
       } catch (cause) {
         throw new XmlError(
-          enc === 'utf-8' ? 'invalid-utf8' : 'invalid-encoding',
+          enc === 'utf-8' ? 'ERR_XML_INVALID_UTF8' : 'ERR_XML_INVALID_ENCODING',
           enc === 'utf-8'
             ? 'XML input is not valid UTF-8'
             : `Invalid ${enc.toUpperCase()} XML input`,
@@ -381,10 +381,14 @@ export class XmlScanner {
     try {
       return this.#decoder.decode(chunk, { stream: !isFinal })
     } catch (cause) {
-      throw new XmlError('invalid-utf8', 'XML input is not valid UTF-8', {
-        ...this.#baseLoc,
-        cause,
-      })
+      throw new XmlError(
+        'ERR_XML_INVALID_UTF8',
+        'XML input is not valid UTF-8',
+        {
+          ...this.#baseLoc,
+          cause,
+        }
+      )
     }
   }
 
@@ -396,7 +400,7 @@ export class XmlScanner {
   write(chunk) {
     if (this.#ended) {
       throw new XmlError(
-        'unexpected-content',
+        'ERR_XML_UNEXPECTED_CONTENT',
         'Cannot write to XmlScanner after end()',
         this.#baseLoc
       )
@@ -407,7 +411,7 @@ export class XmlScanner {
     if (typeof chunk === 'string') {
       if (this.#inputKind === 2) {
         throw new XmlError(
-          'invalid-options',
+          'ERR_XML_INVALID_OPTIONS',
           'Cannot mix string and Uint8Array chunks in the same XmlScanner stream'
         )
       }
@@ -417,7 +421,7 @@ export class XmlScanner {
         this.#totalBytes += utf8Length(chunk)
         if (this.#totalBytes > this.#cfg.maxBytes) {
           throw new XmlError(
-            'max-bytes',
+            'ERR_XML_MAX_BYTES',
             'XML input exceeds maximum byte length',
             this.#baseLoc
           )
@@ -433,7 +437,7 @@ export class XmlScanner {
     } else if (chunk instanceof Uint8Array) {
       if (this.#inputKind === 1) {
         throw new XmlError(
-          'invalid-options',
+          'ERR_XML_INVALID_OPTIONS',
           'Cannot mix string and Uint8Array chunks in the same XmlScanner stream'
         )
       }
@@ -442,7 +446,7 @@ export class XmlScanner {
       this.#totalBytes += chunk.byteLength
       if (this.#totalBytes > this.#cfg.maxBytes) {
         throw new XmlError(
-          'max-bytes',
+          'ERR_XML_MAX_BYTES',
           'XML input exceeds maximum byte length',
           this.#baseLoc
         )
@@ -451,7 +455,7 @@ export class XmlScanner {
       if (str.length === 0) return
     } else {
       throw new XmlError(
-        'invalid-options',
+        'ERR_XML_INVALID_OPTIONS',
         'XML chunk must be a string or Uint8Array'
       )
     }
@@ -476,24 +480,28 @@ export class XmlScanner {
 
     if (this.#mode === MODE_COMMENT) {
       throw new XmlError(
-        'invalid-comment',
+        'ERR_XML_INVALID_COMMENT',
         'Unterminated XML comment',
         this.#baseLoc
       )
     }
     if (this.#mode === MODE_CDATA) {
       throw new XmlError(
-        'invalid-cdata',
+        'ERR_XML_INVALID_CDATA',
         'Unterminated CDATA section',
         this.#baseLoc
       )
     }
     if (this.#stack.length > 0) {
-      throw new XmlError('unclosed-tag', 'Unclosed XML element', this.#baseLoc)
+      throw new XmlError(
+        'ERR_XML_UNCLOSED_TAG',
+        'Unclosed XML element',
+        this.#baseLoc
+      )
     }
     if (!this.#seenRoot) {
       throw new XmlError(
-        'missing-root',
+        'ERR_XML_MISSING_ROOT',
         'XML document has no root element',
         this.#baseLoc
       )
@@ -511,7 +519,7 @@ export class XmlScanner {
     try {
       this.#processInner(buf, eof)
     } catch (err) {
-      if (err instanceof XmlError && this.#baseLoc.offset > 0) {
+      if (XmlError.is(err) && this.#baseLoc.offset > 0) {
         const globalLoc = advanceStreamLoc(buf, err.offset, this.#baseLoc)
         throw new XmlError(err.code, err.message, {
           ...globalLoc,
@@ -548,7 +556,7 @@ export class XmlScanner {
         if (endDecl === -1) {
           if (eof) {
             throw xmlErrorAt(
-              'invalid-xml-decl',
+              'ERR_XML_INVALID_XML_DECL',
               'Unterminated XML declaration',
               buf,
               0
@@ -574,7 +582,7 @@ export class XmlScanner {
           const dd = buf.indexOf('--', pos)
           if (dd !== -1 && dd < end) {
             throw xmlErrorAt(
-              'invalid-comment',
+              'ERR_XML_INVALID_COMMENT',
               'Double hyphen "--" is not permitted inside an XML comment',
               buf,
               dd
@@ -594,7 +602,7 @@ export class XmlScanner {
         const dd = buf.indexOf('--', pos)
         if (dd !== -1 && dd + 2 < len) {
           throw xmlErrorAt(
-            'invalid-comment',
+            'ERR_XML_INVALID_COMMENT',
             'Double hyphen "--" is not permitted inside an XML comment',
             buf,
             dd
@@ -602,7 +610,7 @@ export class XmlScanner {
         }
         if (eof) {
           throw xmlErrorAt(
-            'invalid-comment',
+            'ERR_XML_INVALID_COMMENT',
             'Unterminated XML comment',
             buf,
             pos
@@ -635,7 +643,7 @@ export class XmlScanner {
         }
         if (eof) {
           throw xmlErrorAt(
-            'invalid-cdata',
+            'ERR_XML_INVALID_CDATA',
             'Unterminated CDATA section',
             buf,
             pos
@@ -659,7 +667,7 @@ export class XmlScanner {
         if (this.#stack.length === 0) {
           if (!isAllXmlWhitespace(buf, pos, len)) {
             throw xmlErrorAt(
-              'unexpected-content',
+              'ERR_XML_UNEXPECTED_CONTENT',
               'Unexpected character data outside root element',
               buf,
               pos
@@ -681,7 +689,7 @@ export class XmlScanner {
         if (this.#stack.length === 0) {
           if (!isAllXmlWhitespace(buf, pos, lt)) {
             throw xmlErrorAt(
-              'unexpected-content',
+              'ERR_XML_UNEXPECTED_CONTENT',
               'Unexpected character data outside root element',
               buf,
               pos
@@ -699,7 +707,7 @@ export class XmlScanner {
       if (pos + 1 >= len) {
         if (eof) {
           throw xmlErrorAt(
-            'unexpected-eof',
+            'ERR_XML_UNEXPECTED_EOF',
             'Unexpected end of XML input',
             buf,
             pos
@@ -715,7 +723,7 @@ export class XmlScanner {
         if (gt === -1) {
           if (eof) {
             throw xmlErrorAt(
-              'unclosed-tag',
+              'ERR_XML_UNCLOSED_TAG',
               'Unterminated closing tag',
               buf,
               pos
@@ -727,7 +735,7 @@ export class XmlScanner {
         this.#tagScanPos = 0
         if (this.#stack.length === 0) {
           throw xmlErrorAt(
-            'unexpected-close-tag',
+            'ERR_XML_UNEXPECTED_CLOSE_TAG',
             'Unexpected closing tag',
             buf,
             pos
@@ -756,7 +764,7 @@ export class XmlScanner {
         if (rem >= 9 && buf.startsWith('<![CDATA[', pos)) {
           if (this.#stack.length === 0) {
             throw xmlErrorAt(
-              'invalid-cdata',
+              'ERR_XML_INVALID_CDATA',
               'CDATA section is not permitted outside root element',
               buf,
               pos
@@ -773,7 +781,7 @@ export class XmlScanner {
         if (rem >= 9 && buf.startsWith('<!DOCTYPE', pos)) {
           if (!cfg.allowDoctype) {
             throw xmlErrorAt(
-              'doctype-disallowed',
+              'ERR_XML_DOCTYPE_DISALLOWED',
               'DOCTYPE declarations are not allowed',
               buf,
               pos
@@ -781,7 +789,7 @@ export class XmlScanner {
           }
           if (this.#stack.length > 0 || this.#seenDoctype || this.#seenRoot) {
             throw xmlErrorAt(
-              'unexpected-content',
+              'ERR_XML_UNEXPECTED_CONTENT',
               'Unexpected DOCTYPE declaration',
               buf,
               pos
@@ -828,7 +836,7 @@ export class XmlScanner {
 
         if (rem >= 8 && buf.startsWith('<!ENTITY', pos)) {
           throw xmlErrorAt(
-            'doctype-disallowed',
+            'ERR_XML_DOCTYPE_DISALLOWED',
             'ENTITY declarations are not allowed',
             buf,
             pos
@@ -837,7 +845,7 @@ export class XmlScanner {
         if (!eof && rem < 8 && '<!ENTITY'.startsWith(buf.slice(pos))) break
 
         throw xmlErrorAt(
-          'unexpected-content',
+          'ERR_XML_UNEXPECTED_CONTENT',
           'Invalid markup declaration',
           buf,
           pos
@@ -850,7 +858,7 @@ export class XmlScanner {
         if (piEnd === -1) {
           if (eof) {
             throw xmlErrorAt(
-              'invalid-pi',
+              'ERR_XML_INVALID_PI',
               'Unterminated processing instruction',
               buf,
               pos
@@ -903,7 +911,12 @@ export class XmlScanner {
         )
         if (gt === -1) {
           if (eof) {
-            throw xmlErrorAt('unclosed-tag', 'Unterminated start tag', buf, pos)
+            throw xmlErrorAt(
+              'ERR_XML_UNCLOSED_TAG',
+              'Unterminated start tag',
+              buf,
+              pos
+            )
           }
           this.#tagScanPos = len - pos
           break
@@ -915,7 +928,7 @@ export class XmlScanner {
 
       if (this.#stack.length === 0 && this.#seenRoot) {
         throw xmlErrorAt(
-          'multiple-roots',
+          'ERR_XML_MULTIPLE_ROOTS',
           'XML document must not contain multiple root elements',
           buf,
           pos
@@ -923,7 +936,7 @@ export class XmlScanner {
       }
       if (nameEnd === nameStart) {
         throw xmlErrorAt(
-          'invalid-name',
+          'ERR_XML_INVALID_NAME',
           'Invalid element tag name',
           buf,
           nameStart
@@ -946,7 +959,7 @@ export class XmlScanner {
       }
       if (this.#stack.length + 1 > cfg.maxDepth) {
         throw xmlErrorAt(
-          'max-depth',
+          'ERR_XML_MAX_DEPTH',
           'XML nesting exceeds maximum depth',
           buf,
           pos
@@ -1040,7 +1053,7 @@ function compileElementMatcher(match) {
     }
   }
   throw new XmlError(
-    'invalid-options',
+    'ERR_XML_INVALID_OPTIONS',
     'match must be a tag name string, path array, or predicate function'
   )
 }

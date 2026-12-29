@@ -218,9 +218,13 @@ export function unescapeXml(text, options) {
     const semi = text.indexOf(';', pos + 1)
     if (semi === -1) {
       if (strict) {
-        throw new XmlError('invalid-entity', 'Unterminated entity reference', {
-          offset: pos,
-        })
+        throw new XmlError(
+          'ERR_XML_INVALID_ENTITY',
+          'Unterminated entity reference',
+          {
+            offset: pos,
+          }
+        )
       }
       out += text.slice(pos)
       break
@@ -230,9 +234,13 @@ export function unescapeXml(text, options) {
     // Reject nested '&' inside an unterminated entity (e.g. "a & b &amp;")
     if (body.indexOf('&') !== -1) {
       if (strict) {
-        throw new XmlError('invalid-entity', 'Unterminated entity reference', {
-          offset: pos,
-        })
+        throw new XmlError(
+          'ERR_XML_INVALID_ENTITY',
+          'Unterminated entity reference',
+          {
+            offset: pos,
+          }
+        )
       }
       const nextAmp = text.indexOf('&', pos + 1)
       out += text.slice(pos, nextAmp)
@@ -245,7 +253,7 @@ export function unescapeXml(text, options) {
       if (strict) {
         const isNumeric = body.length > 0 && body.charCodeAt(0) === 35
         throw new XmlError(
-          isNumeric ? 'invalid-entity' : 'unknown-entity',
+          isNumeric ? 'ERR_XML_INVALID_ENTITY' : 'ERR_XML_UNKNOWN_ENTITY',
           isNumeric
             ? 'Invalid numeric character reference'
             : 'Unknown named entity',
@@ -259,7 +267,7 @@ export function unescapeXml(text, options) {
         expandedChars += resolved.value.length
         if (expansions > maxExpansions || expandedChars > maxExpandedChars) {
           throw new XmlError(
-            'entity-expansion-limit',
+            'ERR_XML_ENTITY_EXPANSION_LIMIT',
             'Entity expansion limit exceeded',
             { offset: pos }
           )

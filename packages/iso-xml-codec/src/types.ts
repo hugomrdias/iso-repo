@@ -8,34 +8,34 @@
  * Structured error codes thrown by {@link XmlError}.
  */
 export type XmlErrorCode =
-  | 'invalid-utf8'
-  | 'invalid-encoding'
-  | 'invalid-char'
-  | 'invalid-name'
-  | 'invalid-xml-decl'
-  | 'invalid-pi'
-  | 'invalid-comment'
-  | 'invalid-cdata'
-  | 'invalid-attribute'
-  | 'duplicate-attribute'
-  | 'invalid-entity'
-  | 'unknown-entity'
-  | 'unclosed-tag'
-  | 'mismatched-tag'
-  | 'unexpected-close-tag'
-  | 'unexpected-eof'
-  | 'unexpected-content'
-  | 'missing-root'
-  | 'multiple-roots'
-  | 'invalid-namespace'
-  | 'doctype-disallowed'
-  | 'entity-expansion-limit'
-  | 'max-bytes'
-  | 'max-depth'
-  | 'max-nodes'
-  | 'max-attributes'
-  | 'invalid-options'
-  | 'serialization-error'
+  | 'ERR_XML_INVALID_UTF8'
+  | 'ERR_XML_INVALID_ENCODING'
+  | 'ERR_XML_INVALID_CHAR'
+  | 'ERR_XML_INVALID_NAME'
+  | 'ERR_XML_INVALID_XML_DECL'
+  | 'ERR_XML_INVALID_PI'
+  | 'ERR_XML_INVALID_COMMENT'
+  | 'ERR_XML_INVALID_CDATA'
+  | 'ERR_XML_INVALID_ATTRIBUTE'
+  | 'ERR_XML_DUPLICATE_ATTRIBUTE'
+  | 'ERR_XML_INVALID_ENTITY'
+  | 'ERR_XML_UNKNOWN_ENTITY'
+  | 'ERR_XML_UNCLOSED_TAG'
+  | 'ERR_XML_MISMATCHED_TAG'
+  | 'ERR_XML_UNEXPECTED_CLOSE_TAG'
+  | 'ERR_XML_UNEXPECTED_EOF'
+  | 'ERR_XML_UNEXPECTED_CONTENT'
+  | 'ERR_XML_MISSING_ROOT'
+  | 'ERR_XML_MULTIPLE_ROOTS'
+  | 'ERR_XML_INVALID_NAMESPACE'
+  | 'ERR_XML_DOCTYPE_DISALLOWED'
+  | 'ERR_XML_ENTITY_EXPANSION_LIMIT'
+  | 'ERR_XML_MAX_BYTES'
+  | 'ERR_XML_MAX_DEPTH'
+  | 'ERR_XML_MAX_NODES'
+  | 'ERR_XML_MAX_ATTRIBUTES'
+  | 'ERR_XML_INVALID_OPTIONS'
+  | 'ERR_XML_SERIALIZATION_ERROR'
 
 /**
  * Source location within an XML document.
@@ -156,13 +156,13 @@ export interface XmlInputOptions {
    */
   maxBytes?: number
   /**
-   * Maximum element nesting depth before throwing `max-depth`.
+   * Maximum element nesting depth before throwing `ERR_XML_MAX_DEPTH`.
    *
    * @default 128
    */
   maxDepth?: number
   /**
-   * Maximum total nodes/elements processed before throwing `max-nodes`.
+   * Maximum total nodes/elements processed before throwing `ERR_XML_MAX_NODES`.
    *
    * @default Infinity
    */
@@ -428,7 +428,7 @@ export interface StringifyOptions {
    */
   sortAttributes?: boolean
   /**
-   * Validate XML 1.0 names and characters, throwing `XmlError('serialization-error')`
+   * Validate XML 1.0 names and characters, throwing `XmlError('ERR_XML_SERIALIZATION_ERROR')`
    * if input cannot be represented as well-formed XML 1.0.
    *
    * @default true

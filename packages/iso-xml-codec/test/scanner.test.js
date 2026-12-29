@@ -130,7 +130,10 @@ describe('Streaming scanner, pull iterator, and streamElements', () => {
     s1.write('<a>\n  hello]')
     assert.throws(
       () => s1.write(']></a>'),
-      (e) => e instanceof XmlError && e.code === 'invalid-cdata' && e.line === 2
+      (e) =>
+        e instanceof XmlError &&
+        e.code === 'ERR_XML_INVALID_CDATA' &&
+        e.line === 2
     )
 
     // '--' split across chunks inside comment
@@ -138,7 +141,7 @@ describe('Streaming scanner, pull iterator, and streamElements', () => {
     s2.write('<a><!-- ok -')
     assert.throws(
       () => s2.write('- bad --></a>'),
-      (e) => e instanceof XmlError && e.code === 'invalid-comment'
+      (e) => e instanceof XmlError && e.code === 'ERR_XML_INVALID_COMMENT'
     )
 
     // Truncated UTF-8 multi-byte sequence at EOF
@@ -146,7 +149,7 @@ describe('Streaming scanner, pull iterator, and streamElements', () => {
     s3.write(new Uint8Array([0x3c, 0x61, 0x3e, 0xe2, 0x82])) // incomplete €
     assert.throws(
       () => s3.end(),
-      (e) => e instanceof XmlError && e.code === 'invalid-utf8'
+      (e) => e instanceof XmlError && e.code === 'ERR_XML_INVALID_UTF8'
     )
 
     // Exact global offset, line, and column across many consumed chunks
@@ -159,7 +162,7 @@ describe('Streaming scanner, pull iterator, and streamElements', () => {
       expectedErr = /** @type {XmlError} */ (e)
     }
     assert.ok(expectedErr instanceof XmlError)
-    assert.equal(expectedErr.code, 'mismatched-tag')
+    assert.equal(expectedErr.code, 'ERR_XML_MISMATCHED_TAG')
     assert.equal(expectedErr.line, 1002)
 
     for (const chunkSize of [17, 100, 1000]) {

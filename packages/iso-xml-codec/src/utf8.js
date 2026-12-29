@@ -64,11 +64,17 @@ export function assertStringMaxBytes(str, maxBytes) {
   if (maxBytes === Number.POSITIVE_INFINITY) return
   const len = str.length
   if (len > maxBytes) {
-    throw new XmlError('max-bytes', 'XML input exceeds maximum byte length')
+    throw new XmlError(
+      'ERR_XML_MAX_BYTES',
+      'XML input exceeds maximum byte length'
+    )
   }
   if (len * 3 <= maxBytes) return
   if (utf8Length(str) > maxBytes) {
-    throw new XmlError('max-bytes', 'XML input exceeds maximum byte length')
+    throw new XmlError(
+      'ERR_XML_MAX_BYTES',
+      'XML input exceeds maximum byte length'
+    )
   }
 }
 
@@ -93,13 +99,16 @@ export function decodeXmlInput(input, maxBytes) {
 
   if (!(input instanceof Uint8Array)) {
     throw new XmlError(
-      'invalid-options',
+      'ERR_XML_INVALID_OPTIONS',
       'XML input must be a string or Uint8Array'
     )
   }
 
   if (input.byteLength > maxBytes) {
-    throw new XmlError('max-bytes', 'XML input exceeds maximum byte length')
+    throw new XmlError(
+      'ERR_XML_MAX_BYTES',
+      'XML input exceeds maximum byte length'
+    )
   }
 
   const len = input.byteLength
@@ -114,9 +123,13 @@ export function decodeXmlInput(input, maxBytes) {
           detectedEncoding: 'utf-16',
         }
       } catch (cause) {
-        throw new XmlError('invalid-encoding', 'Invalid UTF-16BE XML input', {
-          cause,
-        })
+        throw new XmlError(
+          'ERR_XML_INVALID_ENCODING',
+          'Invalid UTF-16BE XML input',
+          {
+            cause,
+          }
+        )
       }
     }
     if (b0 === 0xff && b1 === 0xfe) {
@@ -126,9 +139,13 @@ export function decodeXmlInput(input, maxBytes) {
           detectedEncoding: 'utf-16',
         }
       } catch (cause) {
-        throw new XmlError('invalid-encoding', 'Invalid UTF-16LE XML input', {
-          cause,
-        })
+        throw new XmlError(
+          'ERR_XML_INVALID_ENCODING',
+          'Invalid UTF-16LE XML input',
+          {
+            cause,
+          }
+        )
       }
     }
   }
@@ -139,7 +156,7 @@ export function decodeXmlInput(input, maxBytes) {
       detectedEncoding: 'utf-8',
     }
   } catch (cause) {
-    throw new XmlError('invalid-utf8', 'XML input is not valid UTF-8', {
+    throw new XmlError('ERR_XML_INVALID_UTF8', 'XML input is not valid UTF-8', {
       cause,
     })
   }

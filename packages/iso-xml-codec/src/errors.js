@@ -8,6 +8,8 @@
  * @import { XmlErrorCode, XmlLocation } from './types.js'
  */
 
+const symbol = Symbol.for('iso-repo/xml-error')
+
 /**
  * Mutable running cursor for O(n) monotonic location tracking when
  * `includeLocations: true`.
@@ -101,7 +103,22 @@ export class XmlError extends Error {
     this.line = details?.line ?? 1
     this.column = details?.column ?? 1
   }
+
+  /**
+   * Cross-realm and dual-package-safe check for {@link XmlError} instances.
+   *
+   * @param {unknown} value
+   * @returns {value is XmlError}
+   */
+  static is(value) {
+    return (
+      value instanceof XmlError ||
+      (typeof value === 'object' && value !== null && symbol in value)
+    )
+  }
 }
+
+Object.defineProperty(XmlError.prototype, symbol, { value: true })
 
 /**
  * Create an {@link XmlError} computing 1-based line/column lazily from `source`.
