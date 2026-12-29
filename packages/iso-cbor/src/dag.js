@@ -17,15 +17,14 @@
  * @module
  */
 
-import {
-  decode as coreDecode,
-  decodeFirst as coreDecodeFirst,
-} from './decode.js'
-import { encode as coreEncode } from './encode.js'
+import { decodeResolved } from './decode.js'
+import { encodeResolved } from './encode.js'
 import { CborError } from './errors.js'
 
 /**
- * @import { CidLike, DagCborDecodeOptions, DagCborEncodeOptions, DecodeOptions, EncodeOptions } from './types.js'
+ * @import { CidLike, DagCborDecodeOptions, DagCborEncodeOptions } from './types.js'
+ * @import { ResolvedDecodeConfig } from './decode.js'
+ * @import { ResolvedEncodeConfig } from './encode.js'
  */
 
 /** Multicodec name for DAG-CBOR. */
@@ -68,7 +67,7 @@ export function isCidLink(value) {
 
 /**
  * Default CID extractor accepting {@link CidLink} and `multiformats`-compatible
- * `CID` objects (`'asCID' in value && value.bytes instanceof Uint8Array`).
+ * `CID` objects (`asCID != null && bytes instanceof Uint8Array`).
  *
  * @param {unknown} value
  * @returns {Uint8Array | undefined}
@@ -77,28 +76,34 @@ function defaultEncodeCid(value) {
   if (value instanceof CidLink) {
     return value.bytes
   }
+  const candidate = /** @type {{ asCID?: unknown, bytes?: unknown }} */ (value)
   if (
-    typeof value === 'object' &&
-    value !== null &&
-    'asCID' in value &&
-    /** @type {{ asCID?: unknown }} */ (value).asCID !== null &&
-    /** @type {{ asCID?: unknown }} */ (value).asCID !== undefined &&
-    'bytes' in value &&
-    /** @type {{ bytes?: unknown }} */ (value).bytes instanceof Uint8Array
+    candidate.asCID !== undefined &&
+    candidate.asCID !== null &&
+    candidate.bytes instanceof Uint8Array
   ) {
-    return /** @type {CidLike} */ (value).bytes
+    return /** @type {CidLike} */ (candidate).bytes
   }
   return undefined
 }
 
 /**
- * Build core `EncodeOptions` for DAG-CBOR.
+ * Default CID factory returning a {@link CidLink}.
+ *
+ * @param {Uint8Array} bytes
+ * @returns {CidLink}
+ */
+function defaultDecodeCid(bytes) {
+  return new CidLink(bytes)
+}
+
+/**
+ * Build a resolved core encoder config for DAG-CBOR.
  *
  * @param {DagCborEncodeOptions | undefined} options
- * @returns {EncodeOptions}
+ * @returns {ResolvedEncodeConfig}
  */
-function makeDagEncodeOptions(options) {
-  const extractCid = options?.encodeCid ?? defaultEncodeCid
+function makeDagEncodeConfig(options) {
   return {
     sortKeys: 'bytewise',
     floatEncoding: 'float64',
@@ -106,41 +111,27 @@ function makeDagEncodeOptions(options) {
     allowNaN: false,
     allowInfinity: false,
     allowUndefined: false,
+    rejectFloats: false,
     allowBigInt: true,
     allowBignumTags: false,
     allowMaps: false,
     allowTags: false,
     allowSimpleValues: false,
     maxDepth: options?.maxDepth ?? 128,
-    encodeTag: (val) => {
-      const cidBytes = extractCid(val)
-      if (cidBytes === undefined) return undefined
-      if (cidBytes.length === 0) {
-        throw new CborError('invalid-tag', 'CID link bytes must be non-empty')
-      }
-      const tagged = new Uint8Array(cidBytes.length + 1)
-      tagged[0] = 0x00
-      tagged.set(cidBytes, 1)
-      return { tag: CID_TAG, value: tagged }
-    },
+    encodeTag: undefined,
+    encodeCid: options?.encodeCid ?? defaultEncodeCid,
   }
 }
 
 /**
- * Build core `DecodeOptions` for DAG-CBOR.
+ * Build a resolved core decoder config for DAG-CBOR.
  *
  * @template [TCid=CidLink]
  * @param {DagCborDecodeOptions<TCid> | undefined} options
- * @returns {DecodeOptions}
+ * @returns {ResolvedDecodeConfig}
  */
-function makeDagDecodeOptions(options) {
+function makeDagDecodeConfig(options) {
   const strict = options?.strict ?? true
-  const decodeCid =
-    options?.decodeCid ??
-    /** @type {(bytes: Uint8Array) => TCid} */ (
-      (bytes) => /** @type {unknown} */ (new CidLink(bytes))
-    )
-
   return {
     useMaps: false,
     strictIntegers: strict,
@@ -158,38 +149,54 @@ function makeDagDecodeOptions(options) {
     allowInfinity: false,
     allowBigInt: options?.allowBigInt ?? true,
     decodeBignumTags: false,
-    allowUnknownTags: false,
     maxDepth: options?.maxDepth ?? 128,
-    tags: {
-      [CID_TAG]: (val) => {
-        if (!(val instanceof Uint8Array) || val.length < 2) {
-          throw new CborError(
-            'invalid-tag',
-            'DAG-CBOR tag 42 must wrap a non-empty byte string with 0x00 prefix'
-          )
-        }
-        if (val[0] !== 0x00) {
-          throw new CborError(
-            'invalid-tag',
-            'DAG-CBOR tag 42 byte string must begin with 0x00 identity multibase prefix'
-          )
-        }
-        const cidBytes = new Uint8Array(val.length - 1)
-        cidBytes.set(val.subarray(1))
-        return decodeCid(cidBytes)
-      },
-    },
+    tags: undefined,
+    decodeCid: options?.decodeCid ?? defaultDecodeCid,
+    allowUnknownTags: false,
+    maxRetainedBufferRatio: 8,
   }
 }
 
-/** @type {Readonly<EncodeOptions>} */
-const DEFAULT_DAG_ENCODE_OPTIONS = Object.freeze(
-  makeDagEncodeOptions(undefined)
-)
-/** @type {Readonly<DecodeOptions>} */
-const DEFAULT_DAG_DECODE_OPTIONS = Object.freeze(
-  makeDagDecodeOptions(undefined)
-)
+/** @type {ResolvedEncodeConfig} */
+const DEFAULT_DAG_ENCODE_CONFIG = Object.freeze(makeDagEncodeConfig(undefined))
+/** @type {ResolvedDecodeConfig} */
+const DEFAULT_DAG_DECODE_CONFIG = Object.freeze(makeDagDecodeConfig(undefined))
+
+/** @type {WeakMap<DagCborEncodeOptions, ResolvedEncodeConfig>} */
+const encodeConfigCache = new WeakMap()
+/** @type {WeakMap<DagCborDecodeOptions<any>, ResolvedDecodeConfig>} */
+const decodeConfigCache = new WeakMap()
+
+/**
+ * @param {DagCborEncodeOptions | undefined} options
+ * @returns {ResolvedEncodeConfig}
+ */
+function resolveDagEncodeConfig(options) {
+  if (options === undefined) return DEFAULT_DAG_ENCODE_CONFIG
+  const cached = encodeConfigCache.get(options)
+  if (cached !== undefined) return cached
+  const cfg = makeDagEncodeConfig(options)
+  if (Object.isFrozen(options)) {
+    encodeConfigCache.set(options, cfg)
+  }
+  return cfg
+}
+
+/**
+ * @template [TCid=CidLink]
+ * @param {DagCborDecodeOptions<TCid> | undefined} options
+ * @returns {ResolvedDecodeConfig}
+ */
+function resolveDagDecodeConfig(options) {
+  if (options === undefined) return DEFAULT_DAG_DECODE_CONFIG
+  const cached = decodeConfigCache.get(options)
+  if (cached !== undefined) return cached
+  const cfg = makeDagDecodeConfig(options)
+  if (Object.isFrozen(options)) {
+    decodeConfigCache.set(options, cfg)
+  }
+  return cfg
+}
 
 /**
  * Encode a value as canonical IPLD DAG-CBOR.
@@ -199,12 +206,7 @@ const DEFAULT_DAG_DECODE_OPTIONS = Object.freeze(
  * @returns {Uint8Array}
  */
 export function encode(value, options) {
-  return coreEncode(
-    value,
-    options === undefined
-      ? DEFAULT_DAG_ENCODE_OPTIONS
-      : makeDagEncodeOptions(options)
-  )
+  return encodeResolved(value, resolveDagEncodeConfig(options))
 }
 
 /**
@@ -217,12 +219,7 @@ export function encode(value, options) {
  * @returns {T}
  */
 export function decode(bytes, options) {
-  return coreDecode(
-    bytes,
-    options === undefined
-      ? DEFAULT_DAG_DECODE_OPTIONS
-      : makeDagDecodeOptions(options)
-  )
+  return decodeResolved(bytes, resolveDagDecodeConfig(options), true)
 }
 
 /**
@@ -236,10 +233,5 @@ export function decode(bytes, options) {
  * @returns {[T, number]}
  */
 export function decodeFirst(bytes, options) {
-  return coreDecodeFirst(
-    bytes,
-    options === undefined
-      ? DEFAULT_DAG_DECODE_OPTIONS
-      : makeDagDecodeOptions(options)
-  )
+  return decodeResolved(bytes, resolveDagDecodeConfig(options), false)
 }

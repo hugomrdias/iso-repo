@@ -218,4 +218,67 @@ describe('iso-cbor/dag (IPLD DAG-CBOR 0x71)', () => {
     const notCid = { asCID: undefined, bytes: new Uint8Array([1, 2, 3]) }
     assertCborError(() => dagCbor.encode(notCid), 'unsupported-type')
   })
+
+  it('handles large CIDs, detached decoded bytes, maxDepth on tag 42, and option caching safely', () => {
+    // Large identity CID (>= 4096 bytes) exercises chunked zero-copy CID path
+    const bigCidBytes = new Uint8Array(5000)
+    for (let i = 0; i < bigCidBytes.length; i++) bigCidBytes[i] = i & 0xff
+    const bigEncoded = dagCbor.encode({ cid: new dagCbor.CidLink(bigCidBytes) })
+    const bigDecoded = /** @type {{ cid: dagCbor.CidLink }} */ (
+      dagCbor.decode(bigEncoded)
+    )
+    assert.deepEqual(bigDecoded.cid.bytes, bigCidBytes)
+    assert.equal(bigDecoded.cid.bytes.constructor, Uint8Array)
+
+    // Decoded CID bytes are detached from input buffer (including Node Buffer)
+    const cidBytes = new Uint8Array([0x01, 0x55, 0x12, 0x20, 1, 2, 3, 4])
+    const encoded = dagCbor.encode(new dagCbor.CidLink(cidBytes))
+    const mutable = encoded.slice()
+    const decU8 = /** @type {dagCbor.CidLink} */ (dagCbor.decode(mutable))
+    mutable.fill(0xff)
+    assert.deepEqual(decU8.bytes, cidBytes)
+
+    if (typeof Buffer !== 'undefined') {
+      const mutableBuf = Buffer.from(encoded)
+      const decBuf = /** @type {dagCbor.CidLink} */ (dagCbor.decode(mutableBuf))
+      mutableBuf.fill(0xff)
+      assert.equal(decBuf.bytes.constructor, Uint8Array)
+      assert.deepEqual(decBuf.bytes, cidBytes)
+    }
+
+    // maxDepth enforced on Tag 42 both on encode and decode
+    const nested = [new dagCbor.CidLink(cidBytes)]
+    assertCborError(() => dagCbor.encode(nested, { maxDepth: 1 }), 'max-depth')
+    const nestedBytes = dagCbor.encode(nested, { maxDepth: 2 })
+    assertCborError(
+      () => dagCbor.decode(nestedBytes, { maxDepth: 1 }),
+      'max-depth'
+    )
+    assert.ok(dagCbor.decode(nestedBytes, { maxDepth: 2 }))
+
+    // Empty CID bytes from custom encodeCid rejected
+    assertCborError(
+      () =>
+        dagCbor.encode({ empty: true }, { encodeCid: () => new Uint8Array(0) }),
+      'invalid-tag'
+    )
+
+    // Mutating an unfrozen options object is never stale-cached
+    /** @type {import('../src/types.js').DagCborDecodeOptions<unknown>} */
+    const decOpts = { strict: true }
+    const unsorted = coreEncode({ version: 1, roots: [] }, { sortKeys: false })
+    assertCborError(() => dagCbor.decode(unsorted, decOpts), 'non-canonical')
+    decOpts.strict = false
+    assert.deepEqual(dagCbor.decode(unsorted, decOpts), {
+      version: 1,
+      roots: [],
+    })
+
+    // Frozen options reuse cached config cleanly
+    const frozenOpts = Object.freeze({
+      decodeCid: (/** @type {Uint8Array} */ b) => ({ len: b.length }),
+    })
+    assert.deepEqual(dagCbor.decode(encoded, frozenOpts), { len: 8 })
+    assert.deepEqual(dagCbor.decode(encoded, frozenOpts), { len: 8 })
+  })
 })

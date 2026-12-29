@@ -53,6 +53,7 @@ const FRAME_TAG = 4
  * @property {boolean} decodeBignumTags
  * @property {number} maxDepth
  * @property {Record<number, TagDecoder> | undefined} tags
+ * @property {((bytes: Uint8Array) => unknown) | undefined} [decodeCid]
  * @property {boolean} allowUnknownTags
  * @property {number} maxRetainedBufferRatio
  */
@@ -77,6 +78,7 @@ const DEFAULT_CONFIG = {
   decodeBignumTags: true,
   maxDepth: 128,
   tags: undefined,
+  decodeCid: undefined,
   allowUnknownTags: true,
   maxRetainedBufferRatio: 8,
 }
@@ -112,6 +114,7 @@ function resolveConfig(options) {
     decodeBignumTags: options.decodeBignumTags ?? true,
     maxDepth: options.maxDepth ?? 128,
     tags: options.tags,
+    decodeCid: undefined,
     allowUnknownTags: options.allowUnknownTags ?? true,
     maxRetainedBufferRatio: options.maxRetainedBufferRatio ?? 8,
   }
@@ -472,6 +475,23 @@ function sliceBareUint8Array(buf, start, end, maxRatio) {
  * @returns {unknown}
  */
 function finalizeTag(tagNum, value, cfg) {
+  if (tagNum === 42 && cfg.decodeCid !== undefined) {
+    if (!(value instanceof Uint8Array) || value.length < 2) {
+      throw new CborError(
+        'invalid-tag',
+        'DAG-CBOR tag 42 must wrap a non-empty byte string with 0x00 prefix'
+      )
+    }
+    if (value[0] !== 0x00) {
+      throw new CborError(
+        'invalid-tag',
+        'DAG-CBOR tag 42 byte string must begin with 0x00 identity multibase prefix'
+      )
+    }
+    const cidBytes = new Uint8Array(value.length - 1)
+    cidBytes.set(value.subarray(1))
+    return cfg.decodeCid(cidBytes)
+  }
   if (typeof tagNum === 'number' && cfg.tags !== undefined) {
     const handler = cfg.tags[tagNum]
     if (handler !== undefined) {
@@ -729,11 +749,11 @@ function readMajor7Slow(buf, len, info, cfg) {
  * When `exact` is `false`, returns `[value, bytesRead]`.
  *
  * @param {Uint8Array} input
- * @param {DecodeOptions | undefined} options
+ * @param {ResolvedDecodeConfig} cfg
  * @param {boolean} exact
  * @returns {any}
  */
-function decodeCore(input, options, exact) {
+function decodeCore(input, cfg, exact) {
   if (!(input instanceof Uint8Array)) {
     throw new TypeError('CBOR input must be a Uint8Array')
   }
@@ -741,7 +761,6 @@ function decodeCore(input, options, exact) {
   if (len === 0) {
     throw new CborError('truncated', 'Empty CBOR input')
   }
-  const cfg = resolveConfig(options)
   const strictInts = cfg.strictIntegers
   const rejectUtf8 = cfg.rejectInvalidUtf8
   const canonicalOrder = cfg.checkCanonicalOrder
@@ -954,6 +973,20 @@ function decodeCore(input, options, exact) {
               let byteLen
               if (info < 24) {
                 byteLen = info
+              } else if (info === 24) {
+                if (pos >= len) {
+                  throw new CborError(
+                    'truncated',
+                    'Unexpected end of CBOR input'
+                  )
+                }
+                byteLen = input[pos++]
+                if (strictInts && byteLen < 24) {
+                  throw new CborError(
+                    'non-canonical',
+                    'Non-minimal CBOR uint8 encoding'
+                  )
+                }
               } else {
                 slowPos.pos = pos
                 byteLen = readLengthSlow(input, len, info, strictInts)
@@ -1238,6 +1271,17 @@ function decodeCore(input, options, exact) {
             let tagNum
             if (info < 24) {
               tagNum = info
+            } else if (info === 24) {
+              if (pos >= len) {
+                throw new CborError('truncated', 'Unexpected end of CBOR input')
+              }
+              tagNum = input[pos++]
+              if (strictInts && tagNum < 24) {
+                throw new CborError(
+                  'non-canonical',
+                  'Non-minimal CBOR uint8 encoding'
+                )
+              }
             } else {
               slowPos.pos = pos
               tagNum = readArgSlow(input, len, info, strictInts)
@@ -1248,6 +1292,70 @@ function decodeCore(input, options, exact) {
                 'max-depth',
                 `CBOR nesting exceeds maximum depth of ${maxDepth}`
               )
+            }
+            if (tagNum === 42 && cfg.decodeCid !== undefined) {
+              if (pos >= len) {
+                throw new CborError('truncated', 'Unexpected end of CBOR input')
+              }
+              const bHead = input[pos]
+              if (bHead >>> 5 === 2) {
+                const bInfo = bHead & 0x1f
+                if (bInfo !== 31) {
+                  let bLen
+                  let nextPos = pos + 1
+                  if (bInfo < 24) {
+                    bLen = bInfo
+                  } else if (bInfo === 24) {
+                    if (nextPos >= len) {
+                      throw new CborError(
+                        'truncated',
+                        'Unexpected end of CBOR input'
+                      )
+                    }
+                    bLen = input[nextPos++]
+                    if (strictInts && bLen < 24) {
+                      throw new CborError(
+                        'non-canonical',
+                        'Non-minimal CBOR uint8 encoding'
+                      )
+                    }
+                  } else {
+                    slowPos.pos = nextPos
+                    bLen = readLengthSlow(input, len, bInfo, strictInts)
+                    nextPos = slowPos.pos
+                  }
+                  if (bLen > len - nextPos) {
+                    throw new CborError(
+                      'truncated',
+                      'CBOR byte string exceeds input'
+                    )
+                  }
+                  if (bLen < 2) {
+                    throw new CborError(
+                      'invalid-tag',
+                      'DAG-CBOR tag 42 must wrap a non-empty byte string with 0x00 prefix'
+                    )
+                  }
+                  if (input[nextPos] !== 0x00) {
+                    throw new CborError(
+                      'invalid-tag',
+                      'DAG-CBOR tag 42 byte string must begin with 0x00 identity multibase prefix'
+                    )
+                  }
+                  const cidStart = nextPos + 1
+                  const cidEnd = nextPos + bLen
+                  let cidBytes
+                  if (input.constructor === Uint8Array) {
+                    cidBytes = input.slice(cidStart, cidEnd)
+                  } else {
+                    cidBytes = new Uint8Array(bLen - 1)
+                    cidBytes.set(input.subarray(cidStart, cidEnd))
+                  }
+                  pos = cidEnd
+                  value = cfg.decodeCid(cidBytes)
+                  break
+                }
+              }
             }
             top++
             if (top >= sKind.length) {
@@ -1565,14 +1673,28 @@ function decodeCore(input, options, exact) {
   } finally {
     slowPos.view = null
     if (acquiredPool) {
-      for (let i = 0; i <= maxTopUsed; i++) {
-        sContainer[i] = undefined
-        sPendingKey[i] = undefined
-        sComplexKeys[i] = null
+      if (top >= 0) {
+        for (let i = 0; i <= maxTopUsed; i++) {
+          sContainer[i] = undefined
+          sPendingKey[i] = undefined
+          sComplexKeys[i] = null
+        }
       }
       poolInUse = false
     }
   }
+}
+
+/**
+ * Internal entry point for pre-resolved configs (e.g. `iso-cbor/dag`).
+ *
+ * @param {Uint8Array} input
+ * @param {ResolvedDecodeConfig} cfg
+ * @param {boolean} exact
+ * @returns {any}
+ */
+export function decodeResolved(input, cfg, exact) {
+  return decodeCore(input, cfg, exact)
 }
 
 /**
@@ -1587,7 +1709,7 @@ function decodeCore(input, options, exact) {
  * @returns {[T, number]}
  */
 export function decodeFirst(input, options) {
-  return decodeCore(input, options, false)
+  return decodeCore(input, resolveConfig(options), false)
 }
 
 /**
@@ -1601,7 +1723,7 @@ export function decodeFirst(input, options) {
  * @returns {T}
  */
 export function decode(input, options) {
-  return decodeCore(input, options, true)
+  return decodeCore(input, resolveConfig(options), true)
 }
 
 /**
