@@ -28,10 +28,12 @@ const SLICE = /^(-?\d+)?:(-?\d+)?$/
  * @param {string} selector
  * @param {number} pos
  * @param {string} reason
+ * @param {unknown} [cause]
  */
-function selectorError(selector, pos, reason) {
+function selectorError(selector, pos, reason, cause) {
   return new TypeError(
-    `Invalid selector ${JSON.stringify(selector)} at position ${pos}: ${reason}`
+    `Invalid selector ${JSON.stringify(selector)} at position ${pos}: ${reason}`,
+    cause === undefined ? undefined : { cause }
   )
 }
 
@@ -76,7 +78,8 @@ function parseBracket(selector, start) {
       throw selectorError(
         selector,
         pos,
-        `invalid string literal (${/** @type {Error} */ (error).message})`
+        `invalid string literal (${/** @type {Error} */ (error).message})`,
+        error
       )
     }
     pos = end + 1

@@ -1,4 +1,5 @@
 import { SchemaError } from '@standard-schema/utils'
+import { UcanError } from '../errors.js'
 
 /**
  * @import {
@@ -31,7 +32,10 @@ export function defineClient(commands, options) {
     request: async ({ cmd, args }) => {
       const command = commandMap[cmd]
       if (!command) {
-        throw new Error(`Command not found: ${cmd}`)
+        throw new UcanError(
+          'ERR_UCAN_COMMAND_NOT_FOUND',
+          `Command not found: ${cmd}`
+        )
       }
 
       const inv = await command.capability.invoke({
@@ -54,7 +58,8 @@ export function defineClient(commands, options) {
         data === null ||
         (!('result' in data) && !('error' in data))
       ) {
-        throw new Error(
+        throw new UcanError(
+          'ERR_UCAN_INVALID_RECEIPT',
           'Invalid receipt: response must include a `result` or `error` field'
         )
       }
@@ -69,7 +74,10 @@ export function defineClient(commands, options) {
     invoke: async ({ cmd, args }) => {
       const command = commandMap[cmd]
       if (!command) {
-        throw new Error(`Command not found: ${cmd}`)
+        throw new UcanError(
+          'ERR_UCAN_COMMAND_NOT_FOUND',
+          `Command not found: ${cmd}`
+        )
       }
 
       return await command.capability.invoke({

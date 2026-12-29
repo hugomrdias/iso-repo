@@ -56,6 +56,10 @@
       "types": "./dist/src/rpc/index.d.ts",
       "default": "./src/rpc/index.js"
     },
+    "./errors": {
+      "types": "./dist/src/errors.d.ts",
+      "default": "./src/errors.js"
+    },
     "./types": {
       "types": "./dist/src/types.d.ts"
     }
@@ -90,6 +94,9 @@
       ],
       "rpc": [
         "dist/src/rpc/index"
+      ],
+      "errors": [
+        "dist/src/errors"
       ],
       "types": [
         "dist/src/types"

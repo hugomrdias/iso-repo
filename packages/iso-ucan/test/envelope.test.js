@@ -344,7 +344,7 @@ describe('envelope', () => {
 
     assert.throws(() => Envelope.decode({ envelope: bytes }), {
       name: 'CborError',
-      code: 'non-canonical',
+      code: 'ERR_CBOR_NON_CANONICAL',
     })
   })
 

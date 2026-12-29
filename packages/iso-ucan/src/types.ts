@@ -18,6 +18,26 @@ export * from './types/envelope'
 export * from './types/policy'
 export * from './types/varsig'
 
+export type UcanErrorCode =
+  | 'ERR_UCAN_INVALID_ENVELOPE'
+  | 'ERR_UCAN_EXPIRED'
+  | 'ERR_UCAN_NOT_BEFORE'
+  | 'ERR_UCAN_REVOKED'
+  | 'ERR_UCAN_REPLAY'
+  | 'ERR_UCAN_MAX_TTL'
+  | 'ERR_UCAN_INVALID_SIGNATURE'
+  | 'ERR_UCAN_ISSUER_MISMATCH'
+  | 'ERR_UCAN_AUDIENCE_MISMATCH'
+  | 'ERR_UCAN_INVALID_PROOF'
+  | 'ERR_UCAN_POLICY_VIOLATION'
+  | 'ERR_UCAN_PRINCIPAL_MISMATCH'
+  | 'ERR_UCAN_SUBJECT_MISMATCH'
+  | 'ERR_UCAN_COMMAND_MISMATCH'
+  | 'ERR_UCAN_DELEGATION_NOT_FOUND'
+  | 'ERR_UCAN_MISSING_AUDIENCE'
+  | 'ERR_UCAN_COMMAND_NOT_FOUND'
+  | 'ERR_UCAN_INVALID_RECEIPT'
+
 export type ResolveProof = (proof: CID) => Promise<Delegation>
 export type IsRevoked = (cid: CID) => Promise<boolean>
 export type VerifierResolver = Resolver

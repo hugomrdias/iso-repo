@@ -2,6 +2,7 @@ import { parse as didParse } from 'iso-did'
 import { KV } from 'iso-kv'
 import merge from 'it-merge'
 import { Delegation } from './delegation.js'
+import { UcanError } from './errors.js'
 import { validate } from './policy.js'
 
 /**
@@ -87,7 +88,10 @@ export class Store {
   async resolveProof(cid) {
     const delegation = await this.get(cid.toString())
     if (!delegation) {
-      throw new Error(`Delegation not found: ${cid.toString()}`)
+      throw new UcanError(
+        'ERR_UCAN_DELEGATION_NOT_FOUND',
+        `Delegation not found: ${cid.toString()}`
+      )
     }
     return delegation
   }
@@ -104,7 +108,10 @@ export class Store {
     let aud = options.aud ? options.aud.toString() : undefined
 
     if (!aud && !sub) {
-      throw new Error('No audience or subject provided')
+      throw new UcanError(
+        'ERR_UCAN_MISSING_AUDIENCE',
+        'No audience or subject provided'
+      )
     }
     if (!aud && sub) {
       aud = sub
@@ -113,7 +120,7 @@ export class Store {
       sub = POWERLINE
     }
     if (!aud) {
-      throw new Error('No audience provided')
+      throw new UcanError('ERR_UCAN_MISSING_AUDIENCE', 'No audience provided')
     }
 
     for await (const element of this.kv.list({

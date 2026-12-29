@@ -6,6 +6,7 @@ import { sha256 } from 'multiformats/hashes/sha2'
 import { z } from 'zod/v4'
 
 import * as Envelope from './envelope.js'
+import { UcanError } from './errors.js'
 import { parseSelector } from './policy.js'
 import * as varsig from './varsig.js'
 
@@ -123,7 +124,8 @@ export function assertExpiration(exp, now = nowInSeconds()) {
   }
 
   if (exp !== null && exp < now) {
-    throw new TypeError(
+    throw new UcanError(
+      'ERR_UCAN_EXPIRED',
       `UCAN expiration must be in the future. Received: ${exp} but current time is ${now}`
     )
   }
@@ -152,7 +154,7 @@ export function assertTimestamp(value, name) {
  */
 export function assertNotBefore(nbf, now = nowInSeconds()) {
   if (nbf !== undefined && nbf > now) {
-    throw new Error('UCAN not valid yet')
+    throw new UcanError('ERR_UCAN_NOT_BEFORE', 'UCAN not valid yet')
   }
 }
 
@@ -166,7 +168,8 @@ export async function validateIssuerAndSignature(envelope, didResolver) {
   const issuer = await DID.fromString(envelope.payload.iss, didResolver)
 
   if (!isSigAndDidCompatible(issuer, envelope.alg)) {
-    throw new Error(
+    throw new UcanError(
+      'ERR_UCAN_ISSUER_MISMATCH',
       `UCAN issuer type mismatch: DID ${issuer.verifiableDid.type} and Signature ${envelope.alg} are not compatible`
     )
   }
@@ -187,8 +190,10 @@ export async function verifySignature(
   didResolver
 ) {
   const issuer = await validateIssuerAndSignature(envelope, didResolver)
+  /** @type {boolean} */
+  let isVerified
   try {
-    const isVerified = await signatureVerifierResolver.verify({
+    isVerified = await signatureVerifierResolver.verify({
       signature: envelope.signature,
       message: dagCbor.encode(signaturePayload(envelope)),
       did: issuer,
@@ -197,12 +202,19 @@ export async function verifySignature(
       // has one CID for replay and revocation checks
       strict: true,
     })
-
-    if (!isVerified) {
-      throw new Error('UCAN signature verification failed')
-    }
   } catch (error) {
-    throw new Error('UCAN signature verification failed', { cause: error })
+    throw new UcanError(
+      'ERR_UCAN_INVALID_SIGNATURE',
+      'UCAN signature verification failed',
+      { cause: error }
+    )
+  }
+
+  if (!isVerified) {
+    throw new UcanError(
+      'ERR_UCAN_INVALID_SIGNATURE',
+      'UCAN signature verification failed'
+    )
   }
 
   return true
@@ -341,7 +353,7 @@ export function assertMeta(meta) {
  */
 export async function assertNotRevoked(cid, isRevokedFn) {
   if (isRevokedFn && (await isRevokedFn(cid))) {
-    throw new Error('UCAN revoked')
+    throw new UcanError('ERR_UCAN_REVOKED', 'UCAN revoked')
   }
 }
 

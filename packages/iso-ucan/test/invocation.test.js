@@ -31,7 +31,8 @@ describe('invocation', () => {
         resolveProof: (cid) => mocks.defaultStore.resolveProof(cid),
       }),
       {
-        name: 'TypeError',
+        name: 'UcanError',
+        code: 'ERR_UCAN_INVALID_ENVELOPE',
         message: 'Invalid envelope type. Expected "inv" but got "dlg"',
       }
     )
@@ -69,7 +70,11 @@ describe('invocation', () => {
         verifierResolver: mocks.verifierResolver,
         resolveProof: (cid) => store.resolveProof(cid),
       }),
-      /UCAN Invocation audience does not match receiver/
+      {
+        name: 'UcanError',
+        code: 'ERR_UCAN_AUDIENCE_MISMATCH',
+        message: /UCAN Invocation audience does not match receiver/,
+      }
     )
   })
 
@@ -146,7 +151,8 @@ describe('invocation', () => {
         resolveProof: (cid) => store.resolveProof(cid),
       }),
       {
-        name: 'TypeError',
+        name: 'UcanError',
+        code: 'ERR_UCAN_AUDIENCE_MISMATCH',
         message: `UCAN Invocation audience does not match receiver. Expected: ${mocks.bob.did} but got: ${mocks.carol.did}`,
       }
     )
@@ -844,10 +850,16 @@ describe('invocation', () => {
     await from(500)
     await from(1000)
     await assert.rejects(from(1001), {
+      name: 'UcanError',
+      code: 'ERR_UCAN_EXPIRED',
       message:
         'UCAN expiration must be in the future. Received: 1000 but current time is 1001',
     })
-    await assert.rejects(from(), /UCAN expiration must be in the future/)
+    await assert.rejects(from(), {
+      name: 'UcanError',
+      code: 'ERR_UCAN_EXPIRED',
+      message: /UCAN expiration must be in the future/,
+    })
     await assert.rejects(
       Invocation.create({
         iss: mocks.alice,
@@ -859,17 +871,22 @@ describe('invocation', () => {
         now: 1001,
         verifierResolver: mocks.verifierResolver,
       }),
-      /UCAN expiration must be in the future/
+      {
+        name: 'UcanError',
+        code: 'ERR_UCAN_EXPIRED',
+        message: /UCAN expiration must be in the future/,
+      }
     )
   })
 
   it('should reject an invocation expired at now when the wall clock is earlier', async () => {
     const exp = nowInSeconds() + 60
     await fromSelfIssued({ exp })
-    await assert.rejects(
-      fromSelfIssued({ exp }, exp + 1),
-      /UCAN expiration must be in the future/
-    )
+    await assert.rejects(fromSelfIssued({ exp }, exp + 1), {
+      name: 'UcanError',
+      code: 'ERR_UCAN_EXPIRED',
+      message: /UCAN expiration must be in the future/,
+    })
   })
 
   it('should omit empty meta', async () => {
