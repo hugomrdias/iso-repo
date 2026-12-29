@@ -100,7 +100,7 @@ export function compareSlices(a, aOff, aLen, b, bOff, bLen) {
  */
 export function tagLength(tagNumber) {
   if (!Number.isInteger(tagNumber) || tagNumber < 0 || tagNumber > MAX_U31) {
-    throw new Asn1Error('INVALID_TAG', 'Tag number out of range')
+    throw new Asn1Error('ERR_ASN1_INVALID_TAG', 'Tag number out of range')
   }
   if (tagNumber < 31) {
     return 1
@@ -122,7 +122,7 @@ export function tagLength(tagNumber) {
  */
 export function lengthByteLength(length) {
   if (!Number.isInteger(length) || length < 0 || length > MAX_U31) {
-    throw new Asn1Error('INVALID_LENGTH', 'Length out of range')
+    throw new Asn1Error('ERR_ASN1_INVALID_LENGTH', 'Length out of range')
   }
   if (length < 0x80) {
     return 1
@@ -158,7 +158,11 @@ export function tlvLength(tagNumber, contentLength) {
  */
 export function readTag(bytes, offset = 0, end = bytes.length, strict = true) {
   if (offset >= end) {
-    throw new Asn1Error('TRUNCATED', 'Unexpected end while reading tag', offset)
+    throw new Asn1Error(
+      'ERR_ASN1_TRUNCATED',
+      'Unexpected end while reading tag',
+      { offset }
+    )
   }
 
   const first = bytes[offset]
@@ -178,20 +182,32 @@ export function readTag(bytes, offset = 0, end = bytes.length, strict = true) {
 
   let pos = offset + 1
   if (pos >= end) {
-    throw new Asn1Error('TRUNCATED', 'Truncated high-tag-number', offset)
+    throw new Asn1Error('ERR_ASN1_TRUNCATED', 'Truncated high-tag-number', {
+      offset,
+    })
   }
   if (strict && bytes[pos] === 0x80) {
-    throw new Asn1Error('NON_CANONICAL_TAG', 'Non-canonical tag', offset)
+    throw new Asn1Error('ERR_ASN1_NON_CANONICAL_TAG', 'Non-canonical tag', {
+      offset,
+    })
   }
 
   let tagNumber = 0
   while (true) {
     if (pos >= end) {
-      throw new Asn1Error('TRUNCATED', 'Unterminated high-tag-number', offset)
+      throw new Asn1Error(
+        'ERR_ASN1_TRUNCATED',
+        'Unterminated high-tag-number',
+        {
+          offset,
+        }
+      )
     }
     const octet = bytes[pos++]
     if (tagNumber > 0x00ffffff) {
-      throw new Asn1Error('TAG_OVERFLOW', 'Tag number overflow', offset)
+      throw new Asn1Error('ERR_ASN1_TAG_OVERFLOW', 'Tag number overflow', {
+        offset,
+      })
     }
     tagNumber = (tagNumber << 7) | (octet & 0x7f)
     if ((octet & 0x80) === 0) {
@@ -200,7 +216,9 @@ export function readTag(bytes, offset = 0, end = bytes.length, strict = true) {
   }
 
   if (strict && tagNumber < 31) {
-    throw new Asn1Error('NON_CANONICAL_TAG', 'Non-canonical tag', offset)
+    throw new Asn1Error('ERR_ASN1_NON_CANONICAL_TAG', 'Non-canonical tag', {
+      offset,
+    })
   }
 
   return {
@@ -224,12 +242,14 @@ export function readTag(bytes, offset = 0, end = bytes.length, strict = true) {
  */
 export function writeTag(out, offset, tagClass, constructed, tagNumber) {
   if (tagClass < 0 || tagClass > 3 || (tagClass | 0) !== tagClass) {
-    throw new Asn1Error('INVALID_TAG', 'Invalid tag class', offset)
+    throw new Asn1Error('ERR_ASN1_INVALID_TAG', 'Invalid tag class', { offset })
   }
   const lead = (tagClass << 6) | (constructed ? CONSTRUCTED_BIT : 0)
   if (tagNumber < 31) {
     if (tagNumber < 0 || !Number.isInteger(tagNumber)) {
-      throw new Asn1Error('INVALID_TAG', 'Invalid tag number', offset)
+      throw new Asn1Error('ERR_ASN1_INVALID_TAG', 'Invalid tag number', {
+        offset,
+      })
     }
     out[offset] = lead | tagNumber
     return offset + 1
@@ -265,9 +285,9 @@ export function readLength(
 
   if (offset >= end) {
     throw new Asn1Error(
-      'TRUNCATED',
+      'ERR_ASN1_TRUNCATED',
       'Unexpected end while reading length',
-      offset
+      { offset }
     )
   }
 
@@ -276,9 +296,9 @@ export function readLength(
     const nextOffset = offset + 1
     if (first > (options?.maxLength ?? end - nextOffset)) {
       throw new Asn1Error(
-        'LENGTH_EXCEEDS_PARENT',
+        'ERR_ASN1_LENGTH_EXCEEDS_PARENT',
         'Length exceeds bounds',
-        offset
+        { offset }
       )
     }
     return { length: first, indefinite: false, byteLength: 1, nextOffset }
@@ -287,9 +307,9 @@ export function readLength(
   if (first === 0x80) {
     if (!allowIndefinite) {
       throw new Asn1Error(
-        'INDEFINITE_LENGTH',
+        'ERR_ASN1_INDEFINITE_LENGTH',
         'Indefinite length in DER',
-        offset
+        { offset }
       )
     }
     return {
@@ -301,16 +321,24 @@ export function readLength(
   }
 
   if (first === 0xff) {
-    throw new Asn1Error('INVALID_LENGTH', 'Reserved length 0xff', offset)
+    throw new Asn1Error('ERR_ASN1_INVALID_LENGTH', 'Reserved length 0xff', {
+      offset,
+    })
   }
 
   const count = first & 0x7f
   const nextOffset = offset + 1 + count
   if (nextOffset > end) {
-    throw new Asn1Error('TRUNCATED', 'Truncated long-form length', offset)
+    throw new Asn1Error('ERR_ASN1_TRUNCATED', 'Truncated long-form length', {
+      offset,
+    })
   }
   if (strict && bytes[offset + 1] === 0x00) {
-    throw new Asn1Error('NON_CANONICAL_LENGTH', 'Non-canonical length', offset)
+    throw new Asn1Error(
+      'ERR_ASN1_NON_CANONICAL_LENGTH',
+      'Non-canonical length',
+      { offset }
+    )
   }
 
   let start = offset + 1
@@ -321,9 +349,9 @@ export function readLength(
   }
   if (nextOffset - start > 4) {
     throw new Asn1Error(
-      'LENGTH_OVERFLOW',
+      'ERR_ASN1_LENGTH_OVERFLOW',
       'Length exceeds 31-bit limit',
-      offset
+      { offset }
     )
   }
 
@@ -333,19 +361,23 @@ export function readLength(
   }
   if (length > MAX_U31) {
     throw new Asn1Error(
-      'LENGTH_OVERFLOW',
+      'ERR_ASN1_LENGTH_OVERFLOW',
       'Length exceeds 31-bit limit',
-      offset
+      { offset }
     )
   }
   if (strict && length < 0x80) {
-    throw new Asn1Error('NON_CANONICAL_LENGTH', 'Non-canonical length', offset)
+    throw new Asn1Error(
+      'ERR_ASN1_NON_CANONICAL_LENGTH',
+      'Non-canonical length',
+      { offset }
+    )
   }
   if (length > (options?.maxLength ?? end - nextOffset)) {
     throw new Asn1Error(
-      'LENGTH_EXCEEDS_PARENT',
+      'ERR_ASN1_LENGTH_EXCEEDS_PARENT',
       'Length exceeds bounds',
-      offset
+      { offset }
     )
   }
 
@@ -362,7 +394,9 @@ export function readLength(
  */
 export function writeLength(out, offset, length) {
   if (!Number.isInteger(length) || length < 0 || length > MAX_U31) {
-    throw new Asn1Error('INVALID_LENGTH', 'Length out of range', offset)
+    throw new Asn1Error('ERR_ASN1_INVALID_LENGTH', 'Length out of range', {
+      offset,
+    })
   }
   if (length < 0x80) {
     out[offset] = length
@@ -386,16 +420,16 @@ export function writeLength(out, offset, length) {
 function parseOidArc(oid, start, end) {
   const len = end - start
   if (len === 0 || len > MAX_OID_ARC_DIGITS) {
-    throw new Asn1Error('INVALID_OID', 'Invalid OID arc')
+    throw new Asn1Error('ERR_ASN1_INVALID_OID', 'Invalid OID arc')
   }
   if (len > 1 && oid.charCodeAt(start) === 48) {
-    throw new Asn1Error('INVALID_OID', 'Leading zero in OID arc')
+    throw new Asn1Error('ERR_ASN1_INVALID_OID', 'Leading zero in OID arc')
   }
   let n = 0
   for (let i = start; i < end; i++) {
     const d = oid.charCodeAt(i) - 48
     if (d < 0 || d > 9) {
-      throw new Asn1Error('INVALID_OID', 'Non-digit in OID')
+      throw new Asn1Error('ERR_ASN1_INVALID_OID', 'Non-digit in OID')
     }
     if (len <= 15) {
       n = n * 10 + d
@@ -430,7 +464,7 @@ function pushBase128(out, value) {
   let v = value >> 7n
   while (v > 0n) {
     if (tmp.length >= MAX_OID_SUBID_BYTES) {
-      throw new Asn1Error('INVALID_OID', 'OID subidentifier too long')
+      throw new Asn1Error('ERR_ASN1_INVALID_OID', 'OID subidentifier too long')
     }
     tmp.push(Number(v & 0x7fn) | 0x80)
     v >>= 7n
@@ -448,7 +482,7 @@ function pushBase128(out, value) {
  */
 export function encodeOid(oid) {
   if (typeof oid !== 'string' || oid.length < 3) {
-    throw new Asn1Error('INVALID_OID', 'Invalid OID string')
+    throw new Asn1Error('ERR_ASN1_INVALID_OID', 'Invalid OID string')
   }
 
   /** @type {(number | bigint)[]} */
@@ -461,20 +495,26 @@ export function encodeOid(oid) {
     }
   }
   if (arcs.length < 2) {
-    throw new Asn1Error('INVALID_OID', 'OID requires at least two arcs')
+    throw new Asn1Error(
+      'ERR_ASN1_INVALID_OID',
+      'OID requires at least two arcs'
+    )
   }
 
   const first = arcs[0]
   const second = arcs[1]
   if (typeof first !== 'number' || first > 2) {
-    throw new Asn1Error('INVALID_OID', 'First OID arc must be 0, 1, or 2')
+    throw new Asn1Error(
+      'ERR_ASN1_INVALID_OID',
+      'First OID arc must be 0, 1, or 2'
+    )
   }
 
   /** @type {number | bigint} */
   let combined
   if (first < 2) {
     if (typeof second !== 'number' || second >= 40) {
-      throw new Asn1Error('INVALID_OID', 'Second OID arc out of range')
+      throw new Asn1Error('ERR_ASN1_INVALID_OID', 'Second OID arc out of range')
     }
     combined = first * 40 + second
   } else if (
@@ -511,13 +551,21 @@ export function decodeOid(bytes, offset = 0, end = bytes.length) {
     offset < 0 ||
     end > bytes.length
   ) {
-    throw new Asn1Error('INVALID_INPUT', 'Invalid OID input or bounds', 0)
+    throw new Asn1Error(
+      'ERR_ASN1_INVALID_INPUT',
+      'Invalid OID input or bounds',
+      {
+        offset: 0,
+      }
+    )
   }
   if (offset >= end) {
-    throw new Asn1Error('INVALID_OID', 'Empty OID', offset)
+    throw new Asn1Error('ERR_ASN1_INVALID_OID', 'Empty OID', { offset })
   }
   if ((bytes[end - 1] & 0x80) !== 0) {
-    throw new Asn1Error('INVALID_OID', 'Unterminated OID', end - 1)
+    throw new Asn1Error('ERR_ASN1_INVALID_OID', 'Unterminated OID', {
+      offset: end - 1,
+    })
   }
 
   let pos = offset
@@ -528,7 +576,9 @@ export function decodeOid(bytes, offset = 0, end = bytes.length) {
     const startPos = pos
     const firstByte = bytes[pos]
     if (firstByte === 0x80) {
-      throw new Asn1Error('NON_CANONICAL_OID', 'Non-canonical OID', startPos)
+      throw new Asn1Error('ERR_ASN1_NON_CANONICAL_OID', 'Non-canonical OID', {
+        offset: startPos,
+      })
     }
 
     /** @type {number | bigint} */
@@ -544,9 +594,9 @@ export function decodeOid(bytes, offset = 0, end = bytes.length) {
       while (pos < end) {
         if (pos - startPos >= MAX_OID_SUBID_BYTES) {
           throw new Asn1Error(
-            'INVALID_OID',
+            'ERR_ASN1_INVALID_OID',
             'OID subidentifier too long',
-            startPos
+            { offset: startPos }
           )
         }
         const b = bytes[pos++]

@@ -97,24 +97,39 @@ function isAsciiWhitespaceOnly(str, start, end) {
 function normalizePemInput(input, maxBytes) {
   if (typeof input === 'string') {
     if (input.length > maxBytes) {
-      throw new Asn1Error('MAX_BYTES_EXCEEDED', 'PEM input exceeds maxBytes', 0)
+      throw new Asn1Error(
+        'ERR_ASN1_MAX_BYTES_EXCEEDED',
+        'PEM input exceeds maxBytes',
+        { offset: 0 }
+      )
     }
     return input
   }
   if (input instanceof Uint8Array) {
     if (input.byteLength > maxBytes) {
-      throw new Asn1Error('MAX_BYTES_EXCEEDED', 'PEM input exceeds maxBytes', 0)
+      throw new Asn1Error(
+        'ERR_ASN1_MAX_BYTES_EXCEEDED',
+        'PEM input exceeds maxBytes',
+        { offset: 0 }
+      )
     }
     if (utf8Decoder === undefined) {
       utf8Decoder = new TextDecoder('utf-8', { fatal: true })
     }
     try {
       return utf8Decoder.decode(input)
-    } catch {
-      throw new Asn1Error('INVALID_PEM', 'Invalid UTF-8 in PEM', 0)
+    } catch (err) {
+      throw new Asn1Error('ERR_ASN1_INVALID_PEM', 'Invalid UTF-8 in PEM', {
+        offset: 0,
+        cause: err,
+      })
     }
   }
-  throw new Asn1Error('INVALID_INPUT', 'Expected string or Uint8Array', 0)
+  throw new Asn1Error(
+    'ERR_ASN1_INVALID_INPUT',
+    'Expected string or Uint8Array',
+    { offset: 0 }
+  )
 }
 
 /**
@@ -131,11 +146,15 @@ function parseBoundaryLabel(str, start, end, prefix) {
     end - start <= prefix.length + BOUNDARY_SUFFIX.length ||
     !str.startsWith(BOUNDARY_SUFFIX, end - BOUNDARY_SUFFIX.length)
   ) {
-    throw new Asn1Error('INVALID_PEM', 'Malformed PEM boundary', start)
+    throw new Asn1Error('ERR_ASN1_INVALID_PEM', 'Malformed PEM boundary', {
+      offset: start,
+    })
   }
   const label = str.slice(start + prefix.length, end - BOUNDARY_SUFFIX.length)
   if (!isValidPemLabel(label)) {
-    throw new Asn1Error('INVALID_PEM', 'Invalid PEM label', start)
+    throw new Asn1Error('ERR_ASN1_INVALID_PEM', 'Invalid PEM label', {
+      offset: start,
+    })
   }
   return label
 }
@@ -152,7 +171,13 @@ function decodeStrictBase64(str, start, end) {
   if (HAS_NATIVE_FROM_BASE64) {
     const body = str.slice(start, end)
     if (body.includes(' ') || body.includes('\t') || body.includes('\f')) {
-      throw new Asn1Error('INVALID_BASE64', 'Invalid base64 character', start)
+      throw new Asn1Error(
+        'ERR_ASN1_INVALID_BASE64',
+        'Invalid base64 character',
+        {
+          offset: start,
+        }
+      )
     }
     try {
       return /** @type {Uint8Array<ArrayBuffer>} */ (
@@ -160,8 +185,12 @@ function decodeStrictBase64(str, start, end) {
           lastChunkHandling: 'strict',
         })
       )
-    } catch {
-      throw new Asn1Error('INVALID_BASE64', 'Invalid base64 in PEM body', start)
+    } catch (err) {
+      throw new Asn1Error(
+        'ERR_ASN1_INVALID_BASE64',
+        'Invalid base64 in PEM body',
+        { offset: start, cause: err }
+      )
     }
   }
 
@@ -180,7 +209,11 @@ function decodeStrictBase64(str, start, end) {
     }
     if (c === 61 /* '=' */) {
       if (qCount < 2 || padCount >= 2) {
-        throw new Asn1Error('INVALID_BASE64', 'Invalid base64 padding', i)
+        throw new Asn1Error(
+          'ERR_ASN1_INVALID_BASE64',
+          'Invalid base64 padding',
+          { offset: i }
+        )
       }
       sawPad = true
       padCount++
@@ -188,12 +221,20 @@ function decodeStrictBase64(str, start, end) {
       if (qCount === 4) {
         if (padCount === 2) {
           if ((acc & 0x0f) !== 0) {
-            throw new Asn1Error('INVALID_BASE64', 'Non-zero padding bits', i)
+            throw new Asn1Error(
+              'ERR_ASN1_INVALID_BASE64',
+              'Non-zero padding bits',
+              { offset: i }
+            )
           }
           out[outPos++] = acc >>> 4
         } else {
           if ((acc & 0x03) !== 0) {
-            throw new Asn1Error('INVALID_BASE64', 'Non-zero padding bits', i)
+            throw new Asn1Error(
+              'ERR_ASN1_INVALID_BASE64',
+              'Non-zero padding bits',
+              { offset: i }
+            )
           }
           out[outPos++] = acc >>> 10
           out[outPos++] = (acc >>> 2) & 0xff
@@ -204,11 +245,19 @@ function decodeStrictBase64(str, start, end) {
       continue
     }
     if (sawPad) {
-      throw new Asn1Error('INVALID_BASE64', 'Data after base64 padding', i)
+      throw new Asn1Error(
+        'ERR_ASN1_INVALID_BASE64',
+        'Data after base64 padding',
+        { offset: i }
+      )
     }
     const val = c < 128 ? lut[c] : -1
     if (val < 0) {
-      throw new Asn1Error('INVALID_BASE64', 'Invalid base64 character', i)
+      throw new Asn1Error(
+        'ERR_ASN1_INVALID_BASE64',
+        'Invalid base64 character',
+        { offset: i }
+      )
     }
     acc = (acc << 6) | val
     qCount++
@@ -222,7 +271,9 @@ function decodeStrictBase64(str, start, end) {
   }
 
   if (qCount !== 0) {
-    throw new Asn1Error('INVALID_BASE64', 'Truncated base64', end)
+    throw new Asn1Error('ERR_ASN1_INVALID_BASE64', 'Truncated base64', {
+      offset: end,
+    })
   }
   return outPos === out.length ? out : out.subarray(0, outPos)
 }
@@ -253,9 +304,9 @@ function findNextPemBlock(str, searchFrom, allowExplanatoryText) {
         !isAsciiWhitespaceOnly(str, searchFrom, pos)
       ) {
         throw new Asn1Error(
-          'INVALID_PEM',
+          'ERR_ASN1_INVALID_PEM',
           'Unexpected text before PEM boundary',
-          searchFrom
+          { offset: searchFrom }
         )
       }
 
@@ -273,7 +324,11 @@ function findNextPemBlock(str, searchFrom, allowExplanatoryText) {
         if (str.startsWith(END_PREFIX, cur)) {
           const endLabel = parseBoundaryLabel(str, cur, curEnd, END_PREFIX)
           if (endLabel !== label) {
-            throw new Asn1Error('PEM_LABEL_MISMATCH', 'PEM label mismatch', cur)
+            throw new Asn1Error(
+              'ERR_ASN1_PEM_LABEL_MISMATCH',
+              'PEM label mismatch',
+              { offset: cur }
+            )
           }
           return {
             block: { label, bytes: decodeStrictBase64(str, bodyStart, cur) },
@@ -283,14 +338,24 @@ function findNextPemBlock(str, searchFrom, allowExplanatoryText) {
         cur = afterEnd
       }
 
-      throw new Asn1Error('INVALID_PEM', 'Missing PEM END boundary', pos)
+      throw new Asn1Error('ERR_ASN1_INVALID_PEM', 'Missing PEM END boundary', {
+        offset: pos,
+      })
     }
 
     if (str.startsWith(END_PREFIX, pos)) {
-      throw new Asn1Error('INVALID_PEM', 'Unexpected PEM END boundary', pos)
+      throw new Asn1Error(
+        'ERR_ASN1_INVALID_PEM',
+        'Unexpected PEM END boundary',
+        { offset: pos }
+      )
     }
     if (!allowExplanatoryText && !isAsciiWhitespaceOnly(str, pos, lineEnd)) {
-      throw new Asn1Error('INVALID_PEM', 'Unexpected text outside PEM', pos)
+      throw new Asn1Error(
+        'ERR_ASN1_INVALID_PEM',
+        'Unexpected text outside PEM',
+        { offset: pos }
+      )
     }
     pos = nextLine
   }
@@ -310,7 +375,11 @@ function assertExpectedLabel(label, expected, offset) {
   const ok =
     typeof expected === 'string' ? label === expected : expected.includes(label)
   if (!ok) {
-    throw new Asn1Error('PEM_UNEXPECTED_LABEL', 'Unexpected PEM label', offset)
+    throw new Asn1Error(
+      'ERR_ASN1_PEM_UNEXPECTED_LABEL',
+      'Unexpected PEM label',
+      { offset }
+    )
   }
 }
 
@@ -326,24 +395,24 @@ export function decodePem(input, options) {
   const str = normalizePemInput(input, options?.maxBytes ?? DEFAULT_MAX_BYTES)
   const found = findNextPemBlock(str, 0, allowText)
   if (found === undefined) {
-    throw new Asn1Error('INVALID_PEM', 'No PEM block found', 0)
+    throw new Asn1Error('ERR_ASN1_INVALID_PEM', 'No PEM block found', {
+      offset: 0,
+    })
   }
 
   if (found.nextPos < str.length) {
     if (!allowText) {
       if (!isAsciiWhitespaceOnly(str, found.nextPos, str.length)) {
         throw new Asn1Error(
-          'INVALID_PEM',
+          'ERR_ASN1_INVALID_PEM',
           'Unexpected trailing data after PEM',
-          found.nextPos
+          { offset: found.nextPos }
         )
       }
     } else if (findNextPemBlock(str, found.nextPos, true) !== undefined) {
-      throw new Asn1Error(
-        'INVALID_PEM',
-        'Multiple PEM blocks found',
-        found.nextPos
-      )
+      throw new Asn1Error('ERR_ASN1_INVALID_PEM', 'Multiple PEM blocks found', {
+        offset: found.nextPos,
+      })
     }
   }
 
@@ -372,7 +441,9 @@ export function decodePemAll(input, options) {
       break
     }
     if (blocks.length >= maxBlocks) {
-      throw new Asn1Error('MAX_NODES_EXCEEDED', 'Exceeded maxBlocks', pos)
+      throw new Asn1Error('ERR_ASN1_MAX_NODES_EXCEEDED', 'Exceeded maxBlocks', {
+        offset: pos,
+      })
     }
     assertExpectedLabel(found.block.label, options?.expectedLabel, pos)
     blocks.push(found.block)
@@ -391,10 +462,14 @@ export function decodePemAll(input, options) {
  */
 export function encodePem(label, bytes, options) {
   if (typeof label !== 'string' || !isValidPemLabel(label)) {
-    throw new Asn1Error('INVALID_PEM', 'Invalid PEM label', 0)
+    throw new Asn1Error('ERR_ASN1_INVALID_PEM', 'Invalid PEM label', {
+      offset: 0,
+    })
   }
   if (!(bytes instanceof Uint8Array)) {
-    throw new Asn1Error('INVALID_INPUT', 'Expected Uint8Array', 0)
+    throw new Asn1Error('ERR_ASN1_INVALID_INPUT', 'Expected Uint8Array', {
+      offset: 0,
+    })
   }
 
   const lineLength = options?.lineLength ?? 64
@@ -404,12 +479,16 @@ export function encodePem(label, bytes, options) {
     lineLength > 1_048_576 ||
     lineLength % 4 !== 0
   ) {
-    throw new Asn1Error('INVALID_INPUT', 'Invalid PEM lineLength', 0)
+    throw new Asn1Error('ERR_ASN1_INVALID_INPUT', 'Invalid PEM lineLength', {
+      offset: 0,
+    })
   }
 
   const eol = options?.eol ?? '\n'
   if (eol !== '\n' && eol !== '\r\n') {
-    throw new Asn1Error('INVALID_INPUT', 'Invalid PEM eol', 0)
+    throw new Asn1Error('ERR_ASN1_INVALID_INPUT', 'Invalid PEM eol', {
+      offset: 0,
+    })
   }
 
   const header = `${BEGIN_PREFIX}${label}${BOUNDARY_SUFFIX}${eol}`

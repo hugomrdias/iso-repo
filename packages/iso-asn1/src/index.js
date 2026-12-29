@@ -62,9 +62,9 @@ export function decodeOid(input, offset, end) {
     input.tagNumber !== Tag.OBJECT_IDENTIFIER
   ) {
     throw new Asn1Error(
-      'UNEXPECTED_TAG',
+      'ERR_ASN1_UNEXPECTED_TAG',
       'Expected universal primitive OBJECT IDENTIFIER',
-      input.offset
+      { offset: input.offset }
     )
   }
   return decodeOidBytes(input.value)

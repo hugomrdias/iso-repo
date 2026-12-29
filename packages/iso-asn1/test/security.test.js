@@ -39,67 +39,76 @@ function assertAsn1Error(fn, code) {
 describe('Strict DER security & canonicalization invariants', () => {
   it('rejects non-canonical lengths, reserved 0xff, and indefinite lengths in DER', () => {
     // Length < 128 in long form
-    assertAsn1Error(() => decode(fromHex('048101aa')), 'NON_CANONICAL_LENGTH')
+    assertAsn1Error(
+      () => decode(fromHex('048101aa')),
+      'ERR_ASN1_NON_CANONICAL_LENGTH'
+    )
     // Leading 0x00 in long-form length
     assertAsn1Error(
       () => decode(fromHex(`04820080${'aa'.repeat(128)}`)),
-      'NON_CANONICAL_LENGTH'
+      'ERR_ASN1_NON_CANONICAL_LENGTH'
     )
     // Reserved 0xff length octet
-    assertAsn1Error(() => decode(fromHex('04ff01')), 'INVALID_LENGTH')
+    assertAsn1Error(() => decode(fromHex('04ff01')), 'ERR_ASN1_INVALID_LENGTH')
     // Indefinite length in DER
-    assertAsn1Error(() => decode(fromHex('30800000')), 'INDEFINITE_LENGTH')
+    assertAsn1Error(
+      () => decode(fromHex('30800000')),
+      'ERR_ASN1_INDEFINITE_LENGTH'
+    )
     // Indefinite length on primitive even in BER
     assertAsn1Error(
       () => decode(fromHex('04800000'), berDecodeOptions),
-      'INVALID_CONSTRUCTED'
+      'ERR_ASN1_INVALID_CONSTRUCTED'
     )
     // Stray EOC outside indefinite container
     assertAsn1Error(
       () => decode(fromHex('30020000'), berDecodeOptions),
-      'UNEXPECTED_EOC'
+      'ERR_ASN1_UNEXPECTED_EOC'
     )
     // Unclosed indefinite container
     assertAsn1Error(
       () => decode(fromHex('30800500'), berDecodeOptions),
-      'TRUNCATED'
+      'ERR_ASN1_TRUNCATED'
     )
     // Indefinite BER frame cannot escape outer definite SEQUENCE parent bounds
     assertAsn1Error(
       () => decode(fromHex('300230800000'), berDecodeOptions),
-      'TRUNCATED'
+      'ERR_ASN1_TRUNCATED'
     )
     // Exact 2-byte EOC required: reject long-form EOC (00 81 00)
     assertAsn1Error(
       () => decode(fromHex('3080008100'), berDecodeOptions),
-      'INVALID_LENGTH'
+      'ERR_ASN1_INVALID_LENGTH'
     )
     // Constructed universal tag 0 (20 00) rejected in both DER and BER
-    assertAsn1Error(() => decode(fromHex('2000')), 'INVALID_CONSTRUCTED')
+    assertAsn1Error(
+      () => decode(fromHex('2000')),
+      'ERR_ASN1_INVALID_CONSTRUCTED'
+    )
     assertAsn1Error(
       () => decode(fromHex('2000'), berDecodeOptions),
-      'INVALID_CONSTRUCTED'
+      'ERR_ASN1_INVALID_CONSTRUCTED'
     )
     // Mandatory structural checks on universal primitives enforced even in BER
     assertAsn1Error(
       () => decode(fromHex('0100'), berDecodeOptions),
-      'INVALID_BOOLEAN'
+      'ERR_ASN1_INVALID_BOOLEAN'
     )
     assertAsn1Error(
       () => decode(fromHex('0200'), berDecodeOptions),
-      'INVALID_INTEGER'
+      'ERR_ASN1_INVALID_INTEGER'
     )
     assertAsn1Error(
       () => decode(fromHex('0300'), berDecodeOptions),
-      'INVALID_BIT_STRING'
+      'ERR_ASN1_INVALID_BIT_STRING'
     )
     assertAsn1Error(
       () => decode(fromHex('030108'), berDecodeOptions),
-      'INVALID_BIT_STRING'
+      'ERR_ASN1_INVALID_BIT_STRING'
     )
     assertAsn1Error(
       () => decode(fromHex('050100'), berDecodeOptions),
-      'INVALID_NULL'
+      'ERR_ASN1_INVALID_NULL'
     )
   })
 
@@ -111,19 +120,28 @@ describe('Strict DER security & canonicalization invariants', () => {
     oidBomb[2] = 0x2a
     oidBomb.fill(0x81, 3, 66)
     oidBomb[66] = 0x01
-    assertAsn1Error(() => decode(oidBomb), 'INVALID_OID')
-    assertAsn1Error(() => decode(oidBomb, berDecodeOptions), 'INVALID_OID')
-    assertAsn1Error(() => decodeOid(oidBomb.subarray(2)), 'INVALID_OID')
+    assertAsn1Error(() => decode(oidBomb), 'ERR_ASN1_INVALID_OID')
+    assertAsn1Error(
+      () => decode(oidBomb, berDecodeOptions),
+      'ERR_ASN1_INVALID_OID'
+    )
+    assertAsn1Error(
+      () => decodeOid(oidBomb.subarray(2)),
+      'ERR_ASN1_INVALID_OID'
+    )
 
     // Overlong OID arc string rejected by encodeOid (including exact 2^224 boundary & combined 80+arc1)
-    assertAsn1Error(() => encodeOid(`2.25.${'9'.repeat(100)}`), 'INVALID_OID')
+    assertAsn1Error(
+      () => encodeOid(`2.25.${'9'.repeat(100)}`),
+      'ERR_ASN1_INVALID_OID'
+    )
     assertAsn1Error(
       () => encodeOid(`2.25.${(1n << 224n).toString()}`),
-      'INVALID_OID'
+      'ERR_ASN1_INVALID_OID'
     )
     assertAsn1Error(
       () => encodeOid(`2.${((1n << 224n) - 80n).toString()}`),
-      'INVALID_OID'
+      'ERR_ASN1_INVALID_OID'
     )
     // Max valid 224-bit subidentifier (32 base-128 bytes) roundtrips cleanly
     const maxArc = ((1n << 224n) - 1n).toString()
@@ -136,43 +154,58 @@ describe('Strict DER security & canonicalization invariants', () => {
           ...berDecodeOptions,
           checkSetOrder: true,
         }),
-      'NON_CANONICAL_SET_ORDER'
+      'ERR_ASN1_NON_CANONICAL_SET_ORDER'
     )
 
     // Out-of-range slice bounds in decodeOid rejected cleanly
     const validOid = fromHex('2a8648ce3d0201')
-    assertAsn1Error(() => decodeOid(validOid, -1, 3), 'INVALID_INPUT')
-    assertAsn1Error(() => decodeOid(validOid, 0, 99), 'INVALID_INPUT')
-    assertAsn1Error(() => decodeOid(validOid, 1.5, 3), 'INVALID_INPUT')
-    assertAsn1Error(() => decodeOid(validOid, 3, 3), 'INVALID_OID')
+    assertAsn1Error(() => decodeOid(validOid, -1, 3), 'ERR_ASN1_INVALID_INPUT')
+    assertAsn1Error(() => decodeOid(validOid, 0, 99), 'ERR_ASN1_INVALID_INPUT')
+    assertAsn1Error(() => decodeOid(validOid, 1.5, 3), 'ERR_ASN1_INVALID_INPUT')
+    assertAsn1Error(() => decodeOid(validOid, 3, 3), 'ERR_ASN1_INVALID_OID')
   })
 
   it('rejects non-canonical high-tag-number encodings and tag overflows', () => {
     // Tag < 31 encoded in high-tag-number form
-    assertAsn1Error(() => decode(fromHex('1f020100')), 'NON_CANONICAL_TAG')
+    assertAsn1Error(
+      () => decode(fromHex('1f020100')),
+      'ERR_ASN1_NON_CANONICAL_TAG'
+    )
     // Leading 0x80 continuation byte
-    assertAsn1Error(() => decode(fromHex('1f801f00')), 'NON_CANONICAL_TAG')
+    assertAsn1Error(
+      () => decode(fromHex('1f801f00')),
+      'ERR_ASN1_NON_CANONICAL_TAG'
+    )
     // Tag number > 31-bit limit
-    assertAsn1Error(() => decode(fromHex('1f888080800000')), 'TAG_OVERFLOW')
+    assertAsn1Error(
+      () => decode(fromHex('1f888080800000')),
+      'ERR_ASN1_TAG_OVERFLOW'
+    )
     // Truncated high-tag-number
-    assertAsn1Error(() => decode(fromHex('1f81')), 'TRUNCATED')
+    assertAsn1Error(() => decode(fromHex('1f81')), 'ERR_ASN1_TRUNCATED')
   })
 
   it('blocks length bombs upfront without allocating', () => {
     // Declared length exceeds buffer
-    assertAsn1Error(() => decode(fromHex('047f0102')), 'LENGTH_EXCEEDS_PARENT')
+    assertAsn1Error(
+      () => decode(fromHex('047f0102')),
+      'ERR_ASN1_LENGTH_EXCEEDS_PARENT'
+    )
     // Declared length exceeds parent container even though outer buffer has bytes
     assertAsn1Error(
       () => decode(fromHex('30040405aabbccdd')),
-      'LENGTH_EXCEEDS_PARENT'
+      'ERR_ASN1_LENGTH_EXCEEDS_PARENT'
     )
     // 8-byte huge length bomb (> 31-bit)
     assertAsn1Error(
       () => decode(fromHex('0488ffffffffffffffff')),
-      'LENGTH_OVERFLOW'
+      'ERR_ASN1_LENGTH_OVERFLOW'
     )
     // 4-byte >= 2 GiB length bomb
-    assertAsn1Error(() => decode(fromHex('048480000000')), 'LENGTH_OVERFLOW')
+    assertAsn1Error(
+      () => decode(fromHex('048480000000')),
+      'ERR_ASN1_LENGTH_OVERFLOW'
+    )
   })
 
   it('blocks depth bombs iteratively without JS stack overflow', () => {
@@ -186,7 +219,7 @@ describe('Strict DER security & canonicalization invariants', () => {
     }
     assertAsn1Error(
       () => decode(bomb, { ...berDecodeOptions, maxDepth: 64 }),
-      'MAX_DEPTH_EXCEEDED'
+      'ERR_ASN1_MAX_DEPTH_EXCEEDED'
     )
 
     // Definite-length DER nested 70 levels deep exceeds default maxDepth (64)
@@ -199,7 +232,7 @@ describe('Strict DER security & canonicalization invariants', () => {
         value: der,
       })
     }
-    assertAsn1Error(() => decode(der), 'MAX_DEPTH_EXCEEDED')
+    assertAsn1Error(() => decode(der), 'ERR_ASN1_MAX_DEPTH_EXCEEDED')
     // Succeeds when maxDepth explicitly raised
     assert.equal(decode(der, { maxDepth: 80 }).tagNumber, 16)
   })
@@ -216,48 +249,87 @@ describe('Strict DER security & canonicalization invariants', () => {
     seq[1] = 100
     seq.set(body, 2)
 
-    assertAsn1Error(() => decode(seq, { maxNodes: 20 }), 'MAX_NODES_EXCEEDED')
-    assertAsn1Error(() => decode(seq, { maxBytes: 50 }), 'MAX_BYTES_EXCEEDED')
+    assertAsn1Error(
+      () => decode(seq, { maxNodes: 20 }),
+      'ERR_ASN1_MAX_NODES_EXCEEDED'
+    )
+    assertAsn1Error(
+      () => decode(seq, { maxBytes: 50 }),
+      'ERR_ASN1_MAX_BYTES_EXCEEDED'
+    )
   })
 
   it('enforces canonical DER universal values (Bleichenbacher / malleability protection)', () => {
     // BOOLEAN: non-0x00/0xff and wrong length
-    assertAsn1Error(() => decode(fromHex('010101')), 'NON_CANONICAL_BOOLEAN')
-    assertAsn1Error(() => decode(fromHex('0100')), 'INVALID_BOOLEAN')
-    assertAsn1Error(() => decode(fromHex('0102ffff')), 'INVALID_BOOLEAN')
+    assertAsn1Error(
+      () => decode(fromHex('010101')),
+      'ERR_ASN1_NON_CANONICAL_BOOLEAN'
+    )
+    assertAsn1Error(() => decode(fromHex('0100')), 'ERR_ASN1_INVALID_BOOLEAN')
+    assertAsn1Error(
+      () => decode(fromHex('0102ffff')),
+      'ERR_ASN1_INVALID_BOOLEAN'
+    )
 
     // INTEGER: empty, redundant leading 0x00, redundant leading 0xff
-    assertAsn1Error(() => decode(fromHex('0200')), 'INVALID_INTEGER')
-    assertAsn1Error(() => decode(fromHex('02020001')), 'NON_CANONICAL_INTEGER')
-    assertAsn1Error(() => decode(fromHex('0202007f')), 'NON_CANONICAL_INTEGER')
-    assertAsn1Error(() => decode(fromHex('0202ff80')), 'NON_CANONICAL_INTEGER')
-    assertAsn1Error(() => decode(fromHex('0202ffff')), 'NON_CANONICAL_INTEGER')
+    assertAsn1Error(() => decode(fromHex('0200')), 'ERR_ASN1_INVALID_INTEGER')
+    assertAsn1Error(
+      () => decode(fromHex('02020001')),
+      'ERR_ASN1_NON_CANONICAL_INTEGER'
+    )
+    assertAsn1Error(
+      () => decode(fromHex('0202007f')),
+      'ERR_ASN1_NON_CANONICAL_INTEGER'
+    )
+    assertAsn1Error(
+      () => decode(fromHex('0202ff80')),
+      'ERR_ASN1_NON_CANONICAL_INTEGER'
+    )
+    assertAsn1Error(
+      () => decode(fromHex('0202ffff')),
+      'ERR_ASN1_NON_CANONICAL_INTEGER'
+    )
 
     // BIT STRING: empty, unused > 7, empty with unused > 0, non-zero trailing bits
-    assertAsn1Error(() => decode(fromHex('0300')), 'INVALID_BIT_STRING')
-    assertAsn1Error(() => decode(fromHex('03020800')), 'INVALID_BIT_STRING')
-    assertAsn1Error(() => decode(fromHex('030101')), 'INVALID_BIT_STRING')
+    assertAsn1Error(
+      () => decode(fromHex('0300')),
+      'ERR_ASN1_INVALID_BIT_STRING'
+    )
+    assertAsn1Error(
+      () => decode(fromHex('03020800')),
+      'ERR_ASN1_INVALID_BIT_STRING'
+    )
+    assertAsn1Error(
+      () => decode(fromHex('030101')),
+      'ERR_ASN1_INVALID_BIT_STRING'
+    )
     assertAsn1Error(
       () => decode(fromHex('03020101')),
-      'NON_CANONICAL_BIT_STRING'
+      'ERR_ASN1_NON_CANONICAL_BIT_STRING'
     )
     assertAsn1Error(
       () => decode(fromHex('0302040f')),
-      'NON_CANONICAL_BIT_STRING'
+      'ERR_ASN1_NON_CANONICAL_BIT_STRING'
     )
 
     // NULL: non-zero length
-    assertAsn1Error(() => decode(fromHex('050100')), 'INVALID_NULL')
+    assertAsn1Error(() => decode(fromHex('050100')), 'ERR_ASN1_INVALID_NULL')
 
     // OID: empty, unterminated, leading 0x80 subidentifier
-    assertAsn1Error(() => decode(fromHex('0600')), 'INVALID_OID')
-    assertAsn1Error(() => decode(fromHex('06022a86')), 'INVALID_OID')
-    assertAsn1Error(() => decode(fromHex('06032a8001')), 'NON_CANONICAL_OID')
+    assertAsn1Error(() => decode(fromHex('0600')), 'ERR_ASN1_INVALID_OID')
+    assertAsn1Error(() => decode(fromHex('06022a86')), 'ERR_ASN1_INVALID_OID')
+    assertAsn1Error(
+      () => decode(fromHex('06032a8001')),
+      'ERR_ASN1_NON_CANONICAL_OID'
+    )
 
     // UTF8String: invalid overlong / surrogate / truncated UTF-8
-    assertAsn1Error(() => decode(fromHex('0c02c0af')), 'INVALID_UTF8')
-    assertAsn1Error(() => decode(fromHex('0c03eda080')), 'INVALID_UTF8')
-    assertAsn1Error(() => decode(fromHex('0c01e2')), 'INVALID_UTF8')
+    assertAsn1Error(() => decode(fromHex('0c02c0af')), 'ERR_ASN1_INVALID_UTF8')
+    assertAsn1Error(
+      () => decode(fromHex('0c03eda080')),
+      'ERR_ASN1_INVALID_UTF8'
+    )
+    assertAsn1Error(() => decode(fromHex('0c01e2')), 'ERR_ASN1_INVALID_UTF8')
 
     // UTCTime / GeneralizedTime: non-Z, invalid calendar date, trailing zero
     /**
@@ -270,37 +342,49 @@ describe('Strict DER security & canonicalization invariants', () => {
     }
     assertAsn1Error(
       () => decode(enc(0x17, '2607201430Z')),
-      'NON_CANONICAL_TIME'
+      'ERR_ASN1_NON_CANONICAL_TIME'
     )
     assertAsn1Error(
       () => decode(enc(0x17, '260720143000+0000')),
-      'NON_CANONICAL_TIME'
+      'ERR_ASN1_NON_CANONICAL_TIME'
     )
-    assertAsn1Error(() => decode(enc(0x17, '250229000000Z')), 'INVALID_TIME') // 2025 not leap
+    assertAsn1Error(
+      () => decode(enc(0x17, '250229000000Z')),
+      'ERR_ASN1_INVALID_TIME'
+    ) // 2025 not leap
     assertAsn1Error(
       () => decode(enc(0x18, '20260720143000.50Z')),
-      'NON_CANONICAL_TIME'
+      'ERR_ASN1_NON_CANONICAL_TIME'
     )
-    assertAsn1Error(() => decode(enc(0x18, '20261301000000Z')), 'INVALID_TIME')
+    assertAsn1Error(
+      () => decode(enc(0x18, '20261301000000Z')),
+      'ERR_ASN1_INVALID_TIME'
+    )
 
     // Constructed string types forbidden in DER
     assertAsn1Error(
       () => decode(fromHex('24030401aa')),
-      'CONSTRUCTED_STRING_IN_DER'
+      'ERR_ASN1_CONSTRUCTED_STRING_IN_DER'
     )
     assertAsn1Error(
       () => decode(fromHex('2304030200ff')),
-      'CONSTRUCTED_STRING_IN_DER'
+      'ERR_ASN1_CONSTRUCTED_STRING_IN_DER'
     )
 
     // Primitive SEQUENCE/SET forbidden
-    assertAsn1Error(() => decode(fromHex('1000')), 'INVALID_CONSTRUCTED')
-    assertAsn1Error(() => decode(fromHex('1100')), 'INVALID_CONSTRUCTED')
+    assertAsn1Error(
+      () => decode(fromHex('1000')),
+      'ERR_ASN1_INVALID_CONSTRUCTED'
+    )
+    assertAsn1Error(
+      () => decode(fromHex('1100')),
+      'ERR_ASN1_INVALID_CONSTRUCTED'
+    )
 
     // Unsorted SET rejected in DER
     assertAsn1Error(
       () => decode(fromHex('3106020102020101')),
-      'NON_CANONICAL_SET_ORDER'
+      'ERR_ASN1_NON_CANONICAL_SET_ORDER'
     )
     // Accepted when checkSetOrder: false
     assert.equal(
@@ -310,7 +394,7 @@ describe('Strict DER security & canonicalization invariants', () => {
     )
 
     // Trailing data rejected by decode()
-    assertAsn1Error(() => decode(fromHex('050000')), 'TRAILING_DATA')
+    assertAsn1Error(() => decode(fromHex('050000')), 'ERR_ASN1_TRAILING_DATA')
   })
 
   it('produces privacy-safe Asn1Error messages that never leak secret bytes', () => {
@@ -351,7 +435,7 @@ describe('Strict DER security & canonicalization invariants', () => {
       assert.fail('Expected decodePkcs8 to throw')
     } catch (err) {
       assert.ok(err instanceof Asn1Error)
-      assert.equal(err.code, 'INVALID_PKCS8')
+      assert.equal(err.code, 'ERR_ASN1_INVALID_PKCS8')
       assert.ok(!err.message.includes(secretMarker))
       assert.ok(!err.message.includes('5355504552'))
     }
@@ -363,29 +447,83 @@ describe('Strict DER security & canonicalization invariants', () => {
       assert.fail('Expected decodePem to throw')
     } catch (err) {
       assert.ok(err instanceof Asn1Error)
-      assert.equal(err.code, 'INVALID_BASE64')
+      assert.equal(err.code, 'ERR_ASN1_INVALID_BASE64')
       assert.ok(!err.message.includes(secretMarker))
     }
 
     // Malleated ECDSA DER signature (redundant 0x00 on r)
     assertAsn1Error(
       () => ecdsaDerToRaw(fromHex('3007 02020001 020101'), 32),
-      'NON_CANONICAL_INTEGER'
+      'ERR_ASN1_NON_CANONICAL_INTEGER'
     )
     // Negative r
     assertAsn1Error(
       () => ecdsaDerToRaw(fromHex('3006 0201ff 020101'), 32),
-      'INVALID_SIGNATURE'
+      'ERR_ASN1_INVALID_SIGNATURE'
     )
     // Zero r
     assertAsn1Error(
       () => ecdsaDerToRaw(fromHex('3006 020100 020101'), 32),
-      'INVALID_SIGNATURE'
+      'ERR_ASN1_INVALID_SIGNATURE'
     )
     // Trailing bytes in ECDSA DER
     assertAsn1Error(
       () => ecdsaDerToRaw(fromHex('3006 020101 020101 00'), 32),
-      'TRAILING_DATA'
+      'ERR_ASN1_TRAILING_DATA'
     )
+  })
+})
+
+describe('Asn1Error', () => {
+  it('supports Asn1Error.is() for instances, cross-realm markers, and rejects non-matching values', () => {
+    const err = new Asn1Error('ERR_ASN1_TRUNCATED', 'Unexpected end', {
+      offset: 4,
+    })
+    assert.equal(err.name, 'Asn1Error')
+    assert.equal(err.code, 'ERR_ASN1_TRUNCATED')
+    assert.equal(err.offset, 4)
+    assert.equal(Asn1Error.is(err), true)
+
+    const marker = Symbol.for('iso-repo/asn1-error')
+    assert.equal(
+      Object.getOwnPropertyDescriptor(Asn1Error.prototype, marker)?.enumerable,
+      false
+    )
+    assert.equal(Asn1Error.is({ [marker]: true }), true)
+    assert.equal(Asn1Error.is(Object.create({ [marker]: true })), true)
+
+    assert.equal(Asn1Error.is(new Error('plain')), false)
+    assert.equal(Asn1Error.is({}), false)
+    assert.equal(Asn1Error.is(null), false)
+    assert.equal(Asn1Error.is(undefined), false)
+    assert.equal(Asn1Error.is('ERR_ASN1_TRUNCATED'), false)
+    assert.equal(Asn1Error.is(42), false)
+    assert.equal(Asn1Error.is(true), false)
+  })
+
+  it('handles cause option and default offset cleanly', () => {
+    const withoutCause = new Asn1Error('ERR_ASN1_INVALID_TAG', 'Bad tag')
+    assert.equal(withoutCause.offset, 0)
+    assert.equal('cause' in withoutCause, false)
+
+    const withUndefinedCause = new Asn1Error(
+      'ERR_ASN1_INVALID_TAG',
+      'Bad tag',
+      {
+        offset: 7,
+        cause: undefined,
+      }
+    )
+    assert.equal(withUndefinedCause.offset, 7)
+    assert.equal('cause' in withUndefinedCause, false)
+
+    const rootCause = new TypeError('underlying')
+    const withCause = new Asn1Error('ERR_ASN1_INVALID_PEM', 'Bad PEM', {
+      offset: 12,
+      cause: rootCause,
+    })
+    assert.equal(withCause.offset, 12)
+    assert.equal('cause' in withCause, true)
+    assert.equal(withCause.cause, rootCause)
   })
 })

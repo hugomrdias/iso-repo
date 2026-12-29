@@ -72,7 +72,7 @@ function sortSetRegionInPlace(out, contentStart, contentEnd, items) {
  */
 export function encode(root, options) {
   if (root === null || typeof root !== 'object') {
-    throw new Asn1Error('INVALID_INPUT', 'Expected ASN.1 node')
+    throw new Asn1Error('ERR_ASN1_INVALID_INPUT', 'Expected ASN.1 node')
   }
 
   const sortSets = options?.sortSets ?? true
@@ -102,14 +102,14 @@ export function encode(root, options) {
         visitStack.pop()
       )
     if (records.length >= maxNodes) {
-      throw new Asn1Error('MAX_NODES_EXCEEDED', 'Exceeded maxNodes')
+      throw new Asn1Error('ERR_ASN1_MAX_NODES_EXCEEDED', 'Exceeded maxNodes')
     }
 
     const tagClass = /** @type {TagClassValue} */ (
       node.tagClass ?? TagClass.UNIVERSAL
     )
     if (tagClass < 0 || tagClass > 3 || (tagClass | 0) !== tagClass) {
-      throw new Asn1Error('INVALID_TAG', 'Invalid tag class')
+      throw new Asn1Error('ERR_ASN1_INVALID_TAG', 'Invalid tag class')
     }
 
     const tagNumber = node.tagNumber
@@ -122,14 +122,14 @@ export function encode(root, options) {
       (tagNumber === Tag.SEQUENCE || tagNumber === Tag.SET)
     ) {
       throw new Asn1Error(
-        'INVALID_CONSTRUCTED',
+        'ERR_ASN1_INVALID_CONSTRUCTED',
         'SEQUENCE/SET must be constructed'
       )
     }
 
     if (constructed && hasChildren) {
       if (depth >= maxDepth) {
-        throw new Asn1Error('MAX_DEPTH_EXCEEDED', 'Exceeded maxDepth')
+        throw new Asn1Error('ERR_ASN1_MAX_DEPTH_EXCEEDED', 'Exceeded maxDepth')
       }
       const children = /** @type {readonly Asn1NodeInput[]} */ (node.children)
       const recIndex = records.length
@@ -146,7 +146,10 @@ export function encode(root, options) {
       for (let i = children.length - 1; i >= 0; i--) {
         const child = children[i]
         if (child === null || typeof child !== 'object') {
-          throw new Asn1Error('INVALID_INPUT', 'Expected ASN.1 child node')
+          throw new Asn1Error(
+            'ERR_ASN1_INVALID_INPUT',
+            'Expected ASN.1 child node'
+          )
         }
         visitStack.push({
           node: child,
@@ -157,7 +160,10 @@ export function encode(root, options) {
     } else {
       const value = node.value
       if (value !== undefined && !(value instanceof Uint8Array)) {
-        throw new Asn1Error('INVALID_INPUT', 'Node value must be Uint8Array')
+        throw new Asn1Error(
+          'ERR_ASN1_INVALID_INPUT',
+          'Node value must be Uint8Array'
+        )
       }
       const contentLength = value === undefined ? 0 : value.length
       records.push({
@@ -188,14 +194,20 @@ export function encode(root, options) {
       const parent = records[rec.parentIndex]
       parent.contentLength += rec.byteLength
       if (parent.contentLength > maxBytes) {
-        throw new Asn1Error('MAX_BYTES_EXCEEDED', 'Output exceeds maxBytes')
+        throw new Asn1Error(
+          'ERR_ASN1_MAX_BYTES_EXCEEDED',
+          'Output exceeds maxBytes'
+        )
       }
     }
   }
 
   const totalBytes = records[0].byteLength
   if (totalBytes > maxBytes) {
-    throw new Asn1Error('MAX_BYTES_EXCEEDED', 'Output exceeds maxBytes')
+    throw new Asn1Error(
+      'ERR_ASN1_MAX_BYTES_EXCEEDED',
+      'Output exceeds maxBytes'
+    )
   }
 
   const out = new Uint8Array(totalBytes)

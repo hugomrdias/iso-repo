@@ -8,6 +8,8 @@
  * @import { Asn1ErrorCode } from './types.js'
  */
 
+const symbol = Symbol.for('iso-repo/asn1-error')
+
 /**
  * Error thrown on malformed, non-canonical, or resource-exceeding ASN.1, PEM,
  * or PKI inputs/outputs.
@@ -25,13 +27,30 @@ export class Asn1Error extends Error {
   /**
    * @param {Asn1ErrorCode} code
    * @param {string} message
-   * @param {number} [offset]
-   * @param {ErrorOptions} [options]
+   * @param {{ offset?: number, cause?: unknown }} [details]
    */
-  constructor(code, message, offset = 0, options = undefined) {
-    super(message, options)
+  constructor(code, message, details) {
+    super(
+      message,
+      details?.cause === undefined ? undefined : { cause: details.cause }
+    )
     this.name = 'Asn1Error'
     this.code = code
-    this.offset = offset
+    this.offset = details?.offset ?? 0
+  }
+
+  /**
+   * Cross-realm and dual-package-safe check for {@link Asn1Error}.
+   *
+   * @param {unknown} value
+   * @returns {value is Asn1Error}
+   */
+  static is(value) {
+    return (
+      value instanceof Asn1Error ||
+      (typeof value === 'object' && value !== null && symbol in value)
+    )
   }
 }
+
+Object.defineProperty(Asn1Error.prototype, symbol, { value: true })
