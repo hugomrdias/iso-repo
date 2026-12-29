@@ -5,6 +5,7 @@ import { hex } from 'iso-base/rfc4648'
 import { utf8 } from 'iso-base/utf8'
 import { DIDPkh } from 'iso-did/pkh'
 import { privateKeyToAccount } from 'viem/accounts'
+import { SignatureError } from '../src/errors.js'
 import { EIP191Signer, normalizeSignature } from '../src/signers/eip191.js'
 import { ES256KSigner } from '../src/signers/es256k.js'
 import * as EIP191 from '../src/verifiers/eip191.js'
@@ -294,12 +295,27 @@ describe('Verifier eip191', () => {
     it('should reject invalid signatures when normalizing', () => {
       assert.throws(
         () => normalizeSignature(new Uint8Array(64)),
-        /Invalid signature length/
+        (err) => {
+          assert.ok(SignatureError.is(err))
+          assert.equal(err.code, 'ERR_SIGNATURE_INVALID_LENGTH')
+          assert.equal('cause' in err, false)
+          return true
+        }
       )
       assert.throws(
         () => normalizeSignature(new Uint8Array(65).fill(37, 64)),
-        /Invalid signature recovery byte/
+        (err) => {
+          assert.ok(SignatureError.is(err))
+          assert.equal(err.code, 'ERR_SIGNATURE_INVALID_RECOVERY_BYTE')
+          return true
+        }
       )
+      assert.equal(
+        SignatureError.is({ [Symbol.for('iso-repo/signature-error')]: true }),
+        true
+      )
+      assert.equal(SignatureError.is(new Error('nope')), false)
+      assert.equal(SignatureError.is(null), false)
     })
 
     it('EIP191Signer emits strict signatures from a wallet returning v 0/1', async () => {

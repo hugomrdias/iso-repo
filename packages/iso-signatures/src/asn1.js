@@ -68,11 +68,11 @@ function decodeUniversal(
     node.tagNumber !== expectedTagNumber
   ) {
     throw new Asn1Error(
-      'UNEXPECTED_TAG',
+      'ERR_ASN1_UNEXPECTED_TAG',
       `ASN parsing error: Expected tag 0x${expectedTagByte.toString(
         16
       )} at position ${offset}, but got 0x${bytes[offset].toString(16)}.`,
-      offset
+      { offset }
     )
   }
   return result
@@ -97,7 +97,9 @@ export const readDERLength = (bytes, offset = 0) => {
     !Number.isInteger(offset) ||
     offset < 0
   ) {
-    throw new Asn1Error('INVALID_INPUT', 'Invalid input or offset', 0)
+    throw new Asn1Error('ERR_ASN1_INVALID_INPUT', 'Invalid input or offset', {
+      offset: 0,
+    })
   }
   const { length, byteLength } = readLength(bytes, offset, bytes.length, {
     strict: true,
@@ -127,17 +129,19 @@ export const into = (input, expectedTag, offset) => {
     !Number.isInteger(offset) ||
     offset < 0
   ) {
-    throw new Asn1Error('INVALID_INPUT', 'Invalid input or offset', 0)
+    throw new Asn1Error('ERR_ASN1_INVALID_INPUT', 'Invalid input or offset', {
+      offset: 0,
+    })
   }
   const tag = readTag(input, offset, input.length, true)
   const actualTag = input[offset]
   if (tag.byteLength !== 1 || actualTag !== expectedTag) {
     throw new Asn1Error(
-      'UNEXPECTED_TAG',
+      'ERR_ASN1_UNEXPECTED_TAG',
       `ASN parsing error: Expected tag 0x${expectedTag.toString(
         16
       )} at position ${offset}, but got 0x${actualTag.toString(16)}.`,
-      offset
+      { offset }
     )
   }
 
@@ -233,9 +237,9 @@ export const readBitString = (bytes, offset = 0) => {
   const { bytes: content, unusedBits } = decodeBitString(node, { strict: true })
   if (unusedBits !== UNUSED_BIT_PAD) {
     throw new Asn1Error(
-      'INVALID_BIT_STRING',
+      'ERR_ASN1_INVALID_BIT_STRING',
       `Can not read bitstring, expected length to be multiple of 8, but got ${unusedBits} unused bits in last byte.`,
-      offset
+      { offset }
     )
   }
   return content

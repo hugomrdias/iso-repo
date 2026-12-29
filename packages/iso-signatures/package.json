@@ -34,6 +34,10 @@
     "./types": {
       "types": "./dist/src/types.d.ts"
     },
+    "./errors": {
+      "types": "./dist/src/errors.d.ts",
+      "import": "./src/errors.js"
+    },
     "./signers/*": {
       "types": "./dist/src/signers/*",
       "default": "./src/signers/*"
@@ -60,6 +64,9 @@
       ],
       "types": [
         "dist/src/types"
+      ],
+      "errors": [
+        "dist/src/errors"
       ],
       "signers/*": [
         "dist/src/signers/*"

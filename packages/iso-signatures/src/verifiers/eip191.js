@@ -4,6 +4,7 @@ import { hex } from 'iso-base/rfc4648'
 import { utf8 } from 'iso-base/utf8'
 import { concat } from 'iso-base/utils'
 import { DIDPkh } from 'iso-did/pkh'
+import { SignatureError } from '../errors.js'
 
 const PREFIX = '\x19Ethereum Signed Message:\n'
 
@@ -27,14 +28,20 @@ export function getSignPayload(data) {
 /** @type {import('../types.js').Verify} */
 export async function verify({ signature, message, did, strict }) {
   if (signature.length !== 65) {
-    throw new Error('Invalid signature length')
+    throw new SignatureError(
+      'ERR_SIGNATURE_INVALID_LENGTH',
+      'Invalid signature length'
+    )
   }
 
   // personal_sign signatures carry v as 27/28, or 0/1 from some signers.
   // EIP-155 values (v >= 35) only apply to transactions.
   const v = signature[64]
   if (v !== 0 && v !== 1 && v !== 27 && v !== 28) {
-    throw new Error('Invalid signature recovery byte')
+    throw new SignatureError(
+      'ERR_SIGNATURE_INVALID_RECOVERY_BYTE',
+      'Invalid signature recovery byte'
+    )
   }
 
   const didPkh = DIDPkh.fromString(did.did)
