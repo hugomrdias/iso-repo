@@ -152,59 +152,100 @@ function writeBigIntRaw(value, buf, offset) {
  * @returns {number}
  */
 export function write(value, buf, offset = 0) {
-  if (!Number.isInteger(offset) || offset < 0) {
+  if (offset >>> 0 !== offset && (!Number.isInteger(offset) || offset < 0)) {
     throw new RangeError('Byte offset must be a non-negative integer')
+  }
+
+  if (typeof value === 'number') {
+    if (value >= 0) {
+      if (value < N1) {
+        if (offset >= buf.length) {
+          throw new RangeError('Target buffer is too small for varint')
+        }
+        buf[offset] = value
+        return offset + 1
+      }
+      if (value < N2) {
+        if (offset + 2 > buf.length) {
+          throw new RangeError('Target buffer is too small for varint')
+        }
+        buf[offset] = (value & REST) | MSB
+        buf[offset + 1] = value >>> 7
+        return offset + 2
+      }
+      if (value < N3) {
+        if (offset + 3 > buf.length) {
+          throw new RangeError('Target buffer is too small for varint')
+        }
+        buf[offset] = (value & REST) | MSB
+        buf[offset + 1] = ((value >>> 7) & REST) | MSB
+        buf[offset + 2] = value >>> 14
+        return offset + 3
+      }
+      if (value < N4) {
+        if (offset + 4 > buf.length) {
+          throw new RangeError('Target buffer is too small for varint')
+        }
+        buf[offset] = (value & REST) | MSB
+        buf[offset + 1] = ((value >>> 7) & REST) | MSB
+        buf[offset + 2] = ((value >>> 14) & REST) | MSB
+        buf[offset + 3] = value >>> 21
+        return offset + 4
+      }
+    }
+
+    const size = encodingLength(value)
+    if (offset + size > buf.length) {
+      throw new RangeError('Target buffer is too small for varint')
+    }
+
+    let v = value
+    let pos = offset
+    switch (size) {
+      case 8: {
+        buf[pos++] = (v & 0xff) | MSB
+        v /= 128
+      }
+      case 7: {
+        buf[pos++] = (v & 0xff) | MSB
+        v /= 128
+      }
+      case 6: {
+        buf[pos++] = (v & 0xff) | MSB
+        v /= 128
+      }
+      case 5: {
+        buf[pos++] = (v & 0xff) | MSB
+        v /= 128
+      }
+      case 4: {
+        buf[pos++] = (v & 0xff) | MSB
+        v >>>= 7
+      }
+      case 3: {
+        buf[pos++] = (v & 0xff) | MSB
+        v >>>= 7
+      }
+      case 2: {
+        buf[pos++] = (v & 0xff) | MSB
+        v >>>= 7
+      }
+      case 1: {
+        buf[pos++] = v & 0xff
+        break
+      }
+      default: {
+        throw new Error('unreachable')
+      }
+    }
+    return pos
   }
 
   const size = encodingLength(value)
   if (offset + size > buf.length) {
     throw new RangeError('Target buffer is too small for varint')
   }
-
-  if (typeof value === 'bigint') {
-    return writeBigIntRaw(value, buf, offset)
-  }
-
-  let v = value
-  let pos = offset
-  switch (size) {
-    case 8: {
-      buf[pos++] = (v & 0xff) | MSB
-      v /= 128
-    }
-    case 7: {
-      buf[pos++] = (v & 0xff) | MSB
-      v /= 128
-    }
-    case 6: {
-      buf[pos++] = (v & 0xff) | MSB
-      v /= 128
-    }
-    case 5: {
-      buf[pos++] = (v & 0xff) | MSB
-      v /= 128
-    }
-    case 4: {
-      buf[pos++] = (v & 0xff) | MSB
-      v >>>= 7
-    }
-    case 3: {
-      buf[pos++] = (v & 0xff) | MSB
-      v >>>= 7
-    }
-    case 2: {
-      buf[pos++] = (v & 0xff) | MSB
-      v >>>= 7
-    }
-    case 1: {
-      buf[pos++] = v & 0xff
-      break
-    }
-    default: {
-      throw new Error('unreachable')
-    }
-  }
-  return pos
+  return writeBigIntRaw(value, buf, offset)
 }
 
 /**
@@ -268,6 +309,56 @@ export function encode(value, buf, offset = 0) {
 }
 
 /**
+ * Cold continuation for `decode` beyond byte 4 (values >= 2^28).
+ *
+ * @param {Uint8Array} buf
+ * @param {number} offset
+ * @param {number} res
+ * @returns {[code: number, size: number]}
+ */
+function decodeSlow(buf, offset, res) {
+  let b = buf[offset + 4]
+  if (b < MSB) {
+    if (b === 0) {
+      throw new RangeError('Varint is not minimally encoded')
+    }
+    return [res + b * N4, 5]
+  }
+  res += (b & REST) * N4
+
+  b = buf[offset + 5]
+  if (b < MSB) {
+    if (b === 0) {
+      throw new RangeError('Varint is not minimally encoded')
+    }
+    return [res + b * N5, 6]
+  }
+  res += (b & REST) * N5
+
+  b = buf[offset + 6]
+  if (b < MSB) {
+    if (b === 0) {
+      throw new RangeError('Varint is not minimally encoded')
+    }
+    return [res + b * N6, 7]
+  }
+  res += (b & REST) * N6
+
+  b = buf[offset + 7]
+  if (b < MSB) {
+    if (b === 0) {
+      throw new RangeError('Varint is not minimally encoded')
+    }
+    if (b > 0x0f) {
+      throw new RangeError('Could not decode varint')
+    }
+    return [res + b * N7, 8]
+  }
+
+  throw new RangeError('Could not decode varint')
+}
+
+/**
  * Decodes a minimally-encoded unsigned varint (up to 8 bytes / `Number.MAX_SAFE_INTEGER`)
  * from `buf` starting at `offset`.
  *
@@ -277,80 +368,94 @@ export function encode(value, buf, offset = 0) {
  */
 export function decode(buf, offset = 0) {
   let b = buf[offset]
-  let res = 0
-
-  res += b & REST
   if (b < MSB) {
-    return [res, 1]
+    return [b, 1]
   }
+  let res = b & REST
 
   b = buf[offset + 1]
-  res += (b & REST) << 7
   if (b < MSB) {
     if (b === 0) {
       throw new RangeError('Varint is not minimally encoded')
     }
-    return [res, 2]
+    return [res | (b << 7), 2]
   }
+  res |= (b & REST) << 7
 
   b = buf[offset + 2]
-  res += (b & REST) << 14
   if (b < MSB) {
     if (b === 0) {
       throw new RangeError('Varint is not minimally encoded')
     }
-    return [res, 3]
+    return [res | (b << 14), 3]
   }
+  res |= (b & REST) << 14
 
   b = buf[offset + 3]
-  res += (b & REST) << 21
   if (b < MSB) {
     if (b === 0) {
       throw new RangeError('Varint is not minimally encoded')
     }
-    return [res, 4]
+    return [res | (b << 21), 4]
   }
+  res |= (b & REST) << 21
 
-  b = buf[offset + 4]
+  return decodeSlow(buf, offset, res)
+}
+
+/**
+ * Cold continuation for `tryDecode` beyond byte 4 (values >= 2^28).
+ *
+ * @param {Uint8Array} buf
+ * @param {number} offset
+ * @param {number} len
+ * @param {number} res
+ * @returns {[code: number, size: number] | undefined}
+ */
+function tryDecodeSlow(buf, offset, len, res) {
+  if (offset + 4 >= len) return undefined
+  let b = buf[offset + 4]
+  if (b < MSB) {
+    if (b === 0) {
+      throw new RangeError('Varint is not minimally encoded')
+    }
+    return [res + b * N4, 5]
+  }
   res += (b & REST) * N4
-  if (b < MSB) {
-    if (b === 0) {
-      throw new RangeError('Varint is not minimally encoded')
-    }
-    return [res, 5]
-  }
 
+  if (offset + 5 >= len) return undefined
   b = buf[offset + 5]
+  if (b < MSB) {
+    if (b === 0) {
+      throw new RangeError('Varint is not minimally encoded')
+    }
+    return [res + b * N5, 6]
+  }
   res += (b & REST) * N5
-  if (b < MSB) {
-    if (b === 0) {
-      throw new RangeError('Varint is not minimally encoded')
-    }
-    return [res, 6]
-  }
 
+  if (offset + 6 >= len) return undefined
   b = buf[offset + 6]
-  res += (b & REST) * N6
   if (b < MSB) {
     if (b === 0) {
       throw new RangeError('Varint is not minimally encoded')
     }
-    return [res, 7]
+    return [res + b * N6, 7]
   }
+  res += (b & REST) * N6
 
+  if (offset + 7 >= len) return undefined
   b = buf[offset + 7]
-  res += (b & REST) * N7
   if (b < MSB) {
     if (b === 0) {
       throw new RangeError('Varint is not minimally encoded')
     }
     if (b > 0x0f) {
-      throw new RangeError('Could not decode varint')
+      throw new RangeError('Varint exceeds safe integer range')
     }
-    return [res, 8]
+    return [res + b * N7, 8]
   }
 
-  throw new RangeError('Could not decode varint')
+  throw new RangeError('Varint exceeds 8 bytes')
 }
 
 /**
@@ -366,7 +471,7 @@ export function decode(buf, offset = 0) {
  * @returns {[code: number, size: number] | undefined}
  */
 export function tryDecode(buf, offset = 0) {
-  if (!Number.isInteger(offset) || offset < 0) {
+  if (offset >>> 0 !== offset && (!Number.isInteger(offset) || offset < 0)) {
     throw new RangeError('Byte offset must be a non-negative integer')
   }
 
@@ -376,128 +481,217 @@ export function tryDecode(buf, offset = 0) {
   }
 
   let b = buf[offset]
-  let res = b & REST
   if (b < MSB) {
-    return [res, 1]
+    return [b, 1]
   }
+  let res = b & REST
 
   if (offset + 1 >= len) return undefined
   b = buf[offset + 1]
-  res += (b & REST) << 7
   if (b < MSB) {
     if (b === 0) {
       throw new RangeError('Varint is not minimally encoded')
     }
-    return [res, 2]
+    return [res | (b << 7), 2]
   }
+  res |= (b & REST) << 7
 
   if (offset + 2 >= len) return undefined
   b = buf[offset + 2]
-  res += (b & REST) << 14
   if (b < MSB) {
     if (b === 0) {
       throw new RangeError('Varint is not minimally encoded')
     }
-    return [res, 3]
+    return [res | (b << 14), 3]
   }
+  res |= (b & REST) << 14
 
   if (offset + 3 >= len) return undefined
   b = buf[offset + 3]
-  res += (b & REST) << 21
   if (b < MSB) {
     if (b === 0) {
       throw new RangeError('Varint is not minimally encoded')
     }
-    return [res, 4]
+    return [res | (b << 21), 4]
   }
+  res |= (b & REST) << 21
 
-  if (offset + 4 >= len) return undefined
-  b = buf[offset + 4]
-  res += (b & REST) * N4
-  if (b < MSB) {
-    if (b === 0) {
-      throw new RangeError('Varint is not minimally encoded')
-    }
-    return [res, 5]
-  }
-
-  if (offset + 5 >= len) return undefined
-  b = buf[offset + 5]
-  res += (b & REST) * N5
-  if (b < MSB) {
-    if (b === 0) {
-      throw new RangeError('Varint is not minimally encoded')
-    }
-    return [res, 6]
-  }
-
-  if (offset + 6 >= len) return undefined
-  b = buf[offset + 6]
-  res += (b & REST) * N6
-  if (b < MSB) {
-    if (b === 0) {
-      throw new RangeError('Varint is not minimally encoded')
-    }
-    return [res, 7]
-  }
-
-  if (offset + 7 >= len) return undefined
-  b = buf[offset + 7]
-  res += (b & REST) * N7
-  if (b < MSB) {
-    if (b === 0) {
-      throw new RangeError('Varint is not minimally encoded')
-    }
-    if (b > 0x0f) {
-      throw new RangeError('Varint exceeds safe integer range')
-    }
-    return [res, 8]
-  }
-
-  throw new RangeError('Varint exceeds 8 bytes')
+  return tryDecodeSlow(buf, offset, len, res)
 }
 
 /**
- * Internal bounded/streaming decoder for unsigned BigInt varints (LEB128).
+ * @param {boolean} throwOnTruncated
+ * @returns {undefined}
+ */
+function truncatedBigInt(throwOnTruncated) {
+  if (throwOnTruncated) {
+    throw new RangeError(
+      'This is not a LEB128-encoded Uint8Array, no ending found!'
+    )
+  }
+  return undefined
+}
+
+/**
+ * Cold continuation for `decodeBigIntInternal` beyond byte 4 (values >= 2^28)
+ * when `maxBits` is `undefined` or `> 49`.
  *
  * @param {Uint8Array} buf
- * @param {number} offset
+ * @param {number} count
+ * @param {number} len
+ * @param {number} low
  * @param {boolean} throwOnTruncated
  * @param {boolean} minimal
  * @param {number | undefined} maxBits
  * @returns {[bigint, number] | undefined}
  */
-function decodeBigIntInternal(buf, offset, throwOnTruncated, minimal, maxBits) {
-  if (!Number.isInteger(offset) || offset < 0) {
-    throw new RangeError('Byte offset must be a non-negative integer')
-  }
-
-  let maxBytes = Number.POSITIVE_INFINITY
+function decodeBigIntHigh(
+  buf,
+  count,
+  len,
+  low,
+  throwOnTruncated,
+  minimal,
+  maxBits
+) {
+  let maxBytes = 0
   let maxLastByte = REST
-  if (maxBits !== undefined) {
-    if (!Number.isInteger(maxBits) || maxBits < 1) {
-      throw new RangeError('maxBits must be a positive integer')
-    }
+  if (maxBits === 64) {
+    maxBytes = 10
+    maxLastByte = 1
+  } else if (maxBits === 63) {
+    maxBytes = 9
+  } else if (maxBits !== undefined) {
     maxBytes = Math.ceil(maxBits / 7)
-    const remBits = maxBits - (maxBytes - 1) * 7
-    maxLastByte = (1 << remBits) - 1
+    maxLastByte = (1 << (maxBits - (maxBytes - 1) * 7)) - 1
   }
 
+  let b
+  // Byte 5 (index 4)
+  if (count >= len) return truncatedBigInt(throwOnTruncated)
+  b = buf[count++]
+  if (b < MSB) {
+    if (minimal && b === 0) {
+      throw new RangeError('Varint is not minimally encoded')
+    }
+    return [BigInt(low + b * N4), 5]
+  }
+  low += (b & REST) * N4
+
+  // Byte 6 (index 5)
+  if (count >= len) return truncatedBigInt(throwOnTruncated)
+  b = buf[count++]
+  if (b < MSB) {
+    if (minimal && b === 0) {
+      throw new RangeError('Varint is not minimally encoded')
+    }
+    return [BigInt(low + b * N5), 6]
+  }
+  low += (b & REST) * N5
+
+  // Byte 7 (index 6)
+  if (count >= len) return truncatedBigInt(throwOnTruncated)
+  b = buf[count++]
+  if (b < MSB) {
+    if (minimal && b === 0) {
+      throw new RangeError('Varint is not minimally encoded')
+    }
+    return [BigInt(low + b * N6), 7]
+  }
+  low += (b & REST) * N6
+
+  // Bytes 8..10 (bits 49..69) in Smi arithmetic before a single BigInt assembly
+  if (count >= len) return truncatedBigInt(throwOnTruncated)
+  b = buf[count++]
+  if (maxBytes === 8 && b > maxLastByte) {
+    throw new RangeError(`Varint overflows ${maxBits} bits`)
+  }
+  let hi = b & REST
+  if (b < MSB) {
+    if (minimal && b === 0) {
+      throw new RangeError('Varint is not minimally encoded')
+    }
+    return [hi === 0 ? BigInt(low) : (BigInt(hi) << 49n) | BigInt(low), 8]
+  }
+
+  if (count >= len) return truncatedBigInt(throwOnTruncated)
+  b = buf[count++]
+  if (maxBytes === 9 && b > maxLastByte) {
+    throw new RangeError(`Varint overflows ${maxBits} bits`)
+  }
+  hi |= (b & REST) << 7
+  if (b < MSB) {
+    if (minimal && b === 0) {
+      throw new RangeError('Varint is not minimally encoded')
+    }
+    return [hi === 0 ? BigInt(low) : (BigInt(hi) << 49n) | BigInt(low), 9]
+  }
+
+  if (count >= len) return truncatedBigInt(throwOnTruncated)
+  b = buf[count++]
+  if (maxBytes === 10 && b > maxLastByte) {
+    throw new RangeError(`Varint overflows ${maxBits} bits`)
+  }
+  hi |= (b & REST) << 14
+  if (b < MSB) {
+    if (minimal && b === 0) {
+      throw new RangeError('Varint is not minimally encoded')
+    }
+    return [hi === 0 ? BigInt(low) : (BigInt(hi) << 49n) | BigInt(low), 10]
+  }
+
+  // Continuation past 70 bits in BigInt arithmetic
+  let n = (BigInt(hi) << 49n) | BigInt(low)
+  let shiftVal = 70n
+  let byteIndex = 10
+  while (true) {
+    if (count >= len) return truncatedBigInt(throwOnTruncated)
+
+    b = buf[count++]
+    if (byteIndex + 1 === maxBytes && b > maxLastByte) {
+      throw new RangeError(`Varint overflows ${maxBits} bits`)
+    }
+
+    n |= BigInt(b & REST) << shiftVal
+    shiftVal += 7n
+    byteIndex++
+
+    if (b < MSB) {
+      if (minimal && b === 0) {
+        throw new RangeError('Varint is not minimally encoded')
+      }
+      return [n, byteIndex]
+    }
+  }
+}
+
+/**
+ * Cold path for `decodeBigIntInternal` with small `maxBits` (<= 49, i.e. `maxBytes <= 7`).
+ *
+ * @param {Uint8Array} buf
+ * @param {number} offset
+ * @param {boolean} throwOnTruncated
+ * @param {boolean} minimal
+ * @param {number} maxBits
+ * @param {number} maxBytes
+ * @param {number} maxLastByte
+ * @returns {[bigint, number] | undefined}
+ */
+function decodeBigIntSmallBound(
+  buf,
+  offset,
+  throwOnTruncated,
+  minimal,
+  maxBits,
+  maxBytes,
+  maxLastByte
+) {
   const len = buf.byteLength
   let count = offset
   let low = 0
   let byteIndex = 0
-
-  // Fast path: up to 7 bytes (49 bits) in JS number arithmetic
   while (byteIndex < 7) {
-    if (count >= len) {
-      if (throwOnTruncated) {
-        throw new RangeError(
-          'This is not a LEB128-encoded Uint8Array, no ending found!'
-        )
-      }
-      return undefined
-    }
+    if (count >= len) return truncatedBigInt(throwOnTruncated)
 
     const b = buf[count++]
     if (byteIndex + 1 === maxBytes && b > maxLastByte) {
@@ -522,36 +716,91 @@ function decodeBigIntInternal(buf, offset, throwOnTruncated, minimal, maxBits) {
       return [BigInt(low), byteIndex]
     }
   }
+  throw new RangeError(`Varint overflows ${maxBits} bits`)
+}
 
-  // Continuation past 49 bits in BigInt arithmetic
-  let n = BigInt(low)
-  let shiftVal = 49n
-  while (true) {
-    if (count >= len) {
-      if (throwOnTruncated) {
-        throw new RangeError(
-          'This is not a LEB128-encoded Uint8Array, no ending found!'
-        )
-      }
-      return undefined
+/**
+ * Internal bounded/streaming decoder for unsigned BigInt varints (LEB128).
+ *
+ * @param {Uint8Array} buf
+ * @param {number} offset
+ * @param {boolean} throwOnTruncated
+ * @param {boolean} minimal
+ * @param {number | undefined} maxBits
+ * @returns {[bigint, number] | undefined}
+ */
+function decodeBigIntInternal(buf, offset, throwOnTruncated, minimal, maxBits) {
+  if (offset >>> 0 !== offset && (!Number.isInteger(offset) || offset < 0)) {
+    throw new RangeError('Byte offset must be a non-negative integer')
+  }
+
+  if (maxBits !== undefined && maxBits !== 64 && maxBits !== 63) {
+    if (!Number.isInteger(maxBits) || maxBits < 1) {
+      throw new RangeError('maxBits must be a positive integer')
     }
-
-    const b = buf[count++]
-    if (byteIndex + 1 === maxBytes && b > maxLastByte) {
-      throw new RangeError(`Varint overflows ${maxBits} bits`)
-    }
-
-    n |= BigInt(b & REST) << shiftVal
-    shiftVal += 7n
-    byteIndex++
-
-    if (b < MSB) {
-      if (minimal && b === 0) {
-        throw new RangeError('Varint is not minimally encoded')
-      }
-      return [n, byteIndex]
+    if (maxBits <= 49) {
+      const maxBytes = Math.ceil(maxBits / 7)
+      const maxLastByte = (1 << (maxBits - (maxBytes - 1) * 7)) - 1
+      return decodeBigIntSmallBound(
+        buf,
+        offset,
+        throwOnTruncated,
+        minimal,
+        maxBits,
+        maxBytes,
+        maxLastByte
+      )
     }
   }
+
+  const len = buf.byteLength
+  if (offset >= len) return truncatedBigInt(throwOnTruncated)
+
+  let b = buf[offset]
+  if (b < MSB) {
+    return [BigInt(b), 1]
+  }
+  let low = b & REST
+
+  if (offset + 1 >= len) return truncatedBigInt(throwOnTruncated)
+  b = buf[offset + 1]
+  if (b < MSB) {
+    if (minimal && b === 0) {
+      throw new RangeError('Varint is not minimally encoded')
+    }
+    return [BigInt(low | (b << 7)), 2]
+  }
+  low |= (b & REST) << 7
+
+  if (offset + 2 >= len) return truncatedBigInt(throwOnTruncated)
+  b = buf[offset + 2]
+  if (b < MSB) {
+    if (minimal && b === 0) {
+      throw new RangeError('Varint is not minimally encoded')
+    }
+    return [BigInt(low | (b << 14)), 3]
+  }
+  low |= (b & REST) << 14
+
+  if (offset + 3 >= len) return truncatedBigInt(throwOnTruncated)
+  b = buf[offset + 3]
+  if (b < MSB) {
+    if (minimal && b === 0) {
+      throw new RangeError('Varint is not minimally encoded')
+    }
+    return [BigInt(low | (b << 21)), 4]
+  }
+  low |= (b & REST) << 21
+
+  return decodeBigIntHigh(
+    buf,
+    offset + 4,
+    len,
+    low,
+    throwOnTruncated,
+    minimal,
+    maxBits
+  )
 }
 
 /**
@@ -564,113 +813,20 @@ function decodeBigIntInternal(buf, offset, throwOnTruncated, minimal, maxBits) {
  */
 export function decodeBigInt(buf, offset, options) {
   const start = offset ?? 0
-  if (options !== undefined) {
+  if (options === undefined) {
     return /** @type {[bigint, number]} */ (
-      decodeBigIntInternal(
-        buf,
-        start,
-        true,
-        options.minimal === true,
-        options.maxBits
-      )
+      decodeBigIntInternal(buf, start, true, false, undefined)
     )
   }
-
-  const len = buf.byteLength
-  let count = start
-
-  if (count >= len) {
-    throw new RangeError(
-      'This is not a LEB128-encoded Uint8Array, no ending found!'
+  return /** @type {[bigint, number]} */ (
+    decodeBigIntInternal(
+      buf,
+      start,
+      true,
+      options.minimal === true,
+      options.maxBits
     )
-  }
-
-  let b = buf[count++]
-  let low = b & REST
-  if (b < MSB) {
-    return [BigInt(low), 1]
-  }
-
-  if (count >= len) {
-    throw new RangeError(
-      'This is not a LEB128-encoded Uint8Array, no ending found!'
-    )
-  }
-  b = buf[count++]
-  low |= (b & REST) << 7
-  if (b < MSB) {
-    return [BigInt(low), 2]
-  }
-
-  if (count >= len) {
-    throw new RangeError(
-      'This is not a LEB128-encoded Uint8Array, no ending found!'
-    )
-  }
-  b = buf[count++]
-  low |= (b & REST) << 14
-  if (b < MSB) {
-    return [BigInt(low), 3]
-  }
-
-  if (count >= len) {
-    throw new RangeError(
-      'This is not a LEB128-encoded Uint8Array, no ending found!'
-    )
-  }
-  b = buf[count++]
-  low |= (b & REST) << 21
-  if (b < MSB) {
-    return [BigInt(low), 4]
-  }
-
-  if (count >= len) {
-    throw new RangeError(
-      'This is not a LEB128-encoded Uint8Array, no ending found!'
-    )
-  }
-  b = buf[count++]
-  low += (b & REST) * N4
-  if (b < MSB) {
-    return [BigInt(low), 5]
-  }
-
-  if (count >= len) {
-    throw new RangeError(
-      'This is not a LEB128-encoded Uint8Array, no ending found!'
-    )
-  }
-  b = buf[count++]
-  low += (b & REST) * N5
-  if (b < MSB) {
-    return [BigInt(low), 6]
-  }
-
-  if (count >= len) {
-    throw new RangeError(
-      'This is not a LEB128-encoded Uint8Array, no ending found!'
-    )
-  }
-  b = buf[count++]
-  low += (b & REST) * N6
-  if (b < MSB) {
-    return [BigInt(low), 7]
-  }
-
-  let n = BigInt(low)
-  let shiftVal = 49n
-  do {
-    if (count >= len) {
-      throw new RangeError(
-        'This is not a LEB128-encoded Uint8Array, no ending found!'
-      )
-    }
-    b = buf[count++]
-    n |= BigInt(b & REST) << shiftVal
-    shiftVal += 7n
-  } while (b & MSB)
-
-  return [n, count - start]
+  )
 }
 
 /**
