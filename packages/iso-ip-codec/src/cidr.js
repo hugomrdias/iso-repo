@@ -141,7 +141,7 @@ function resolveCidr(cidr) {
     return parseCidr(cidr)
   }
   if (!isCidrObject(cidr)) {
-    throw new IpError('invalid-cidr', 'Invalid CIDR value')
+    throw new IpError('ERR_IP_INVALID_CIDR', 'Invalid CIDR value')
   }
   return cidr
 }
@@ -156,11 +156,11 @@ function resolveCidr(cidr) {
  */
 export function parseCidr(cidr, options) {
   if (typeof cidr !== 'string') {
-    throw new IpError('invalid-cidr', 'Invalid CIDR notation')
+    throw new IpError('ERR_IP_INVALID_CIDR', 'Invalid CIDR notation')
   }
   const slash = cidr.indexOf('/')
   if (slash <= 0 || cidr.indexOf('/', slash + 1) !== -1) {
-    throw new IpError('invalid-cidr', 'Invalid CIDR notation')
+    throw new IpError('ERR_IP_INVALID_CIDR', 'Invalid CIDR notation')
   }
 
   const strict = options?.strict === true
@@ -169,13 +169,16 @@ export function parseCidr(cidr, options) {
   if (colon !== -1 && colon < slash) {
     const prefix = parsePrefixRaw(cidr, slash + 1, cidr.length, 128)
     if (prefix === -1 || !parseIpv6Raw(cidr, 0, slash, SCRATCH_GROUPS)) {
-      throw new IpError('invalid-cidr', 'Invalid IPv6 CIDR')
+      throw new IpError('ERR_IP_INVALID_CIDR', 'Invalid IPv6 CIDR')
     }
     const ip = groupsToBigInt(SCRATCH_GROUPS)
     const mask = IPV6_MASKS[prefix]
     const network = ip & mask
     if (strict && network !== ip) {
-      throw new IpError('invalid-cidr', 'CIDR contains non-zero host bits')
+      throw new IpError(
+        'ERR_IP_INVALID_CIDR',
+        'CIDR contains non-zero host bits'
+      )
     }
     return {
       version: 6,
@@ -192,12 +195,12 @@ export function parseCidr(cidr, options) {
   const prefix = parsePrefixRaw(cidr, slash + 1, cidr.length, 32)
   const ip = parseIpv4Raw(cidr, 0, slash)
   if (prefix === -1 || ip === -1) {
-    throw new IpError('invalid-cidr', 'Invalid IPv4 CIDR')
+    throw new IpError('ERR_IP_INVALID_CIDR', 'Invalid IPv4 CIDR')
   }
   const mask = ipv4Mask(prefix)
   const network = (ip & mask) >>> 0
   if (strict && network !== ip) {
-    throw new IpError('invalid-cidr', 'CIDR contains non-zero host bits')
+    throw new IpError('ERR_IP_INVALID_CIDR', 'CIDR contains non-zero host bits')
   }
   const broadcast = (network | ~mask) >>> 0
   return {
@@ -290,7 +293,7 @@ export function cidrContains(cidr, target) {
   if (typeof cidr === 'string' && typeof target === 'string') {
     const slash = cidr.indexOf('/')
     if (slash <= 0 || cidr.indexOf('/', slash + 1) !== -1) {
-      throw new IpError('invalid-cidr', 'Invalid CIDR notation')
+      throw new IpError('ERR_IP_INVALID_CIDR', 'Invalid CIDR notation')
     }
     if (!target.includes('/')) {
       const colon = cidr.indexOf(':')
@@ -301,24 +304,24 @@ export function cidrContains(cidr, target) {
         const prefix = parsePrefixRaw(cidr, slash + 1, cidr.length, 32)
         const netIp = parseIpv4Raw(cidr, 0, slash)
         if (prefix === -1 || netIp === -1) {
-          throw new IpError('invalid-cidr', 'Invalid IPv4 CIDR')
+          throw new IpError('ERR_IP_INVALID_CIDR', 'Invalid IPv4 CIDR')
         }
         if (targetIsV6) {
           if (!parseIpv6Raw(target, 0, target.length, SCRATCH_GROUPS)) {
-            throw new IpError('invalid-ip', 'Invalid IP address')
+            throw new IpError('ERR_IP_INVALID_IP', 'Invalid IP address')
           }
           return false
         }
         const tIp = parseIpv4Raw(target, 0, target.length)
         if (tIp === -1) {
-          throw new IpError('invalid-ip', 'Invalid IP address')
+          throw new IpError('ERR_IP_INVALID_IP', 'Invalid IP address')
         }
         return ((tIp ^ netIp) & ipv4Mask(prefix)) === 0
       }
 
       const prefix = parsePrefixRaw(cidr, slash + 1, cidr.length, 128)
       if (prefix === -1 || !parseIpv6Raw(cidr, 0, slash, SCRATCH_GROUPS)) {
-        throw new IpError('invalid-cidr', 'Invalid IPv6 CIDR')
+        throw new IpError('ERR_IP_INVALID_CIDR', 'Invalid IPv6 CIDR')
       }
       const c0 = ((SCRATCH_GROUPS[0] << 16) | SCRATCH_GROUPS[1]) >>> 0
       const c1 = ((SCRATCH_GROUPS[2] << 16) | SCRATCH_GROUPS[3]) >>> 0
@@ -327,12 +330,12 @@ export function cidrContains(cidr, target) {
 
       if (!targetIsV6) {
         if (parseIpv4Raw(target, 0, target.length) === -1) {
-          throw new IpError('invalid-ip', 'Invalid IP address')
+          throw new IpError('ERR_IP_INVALID_IP', 'Invalid IP address')
         }
         return false
       }
       if (!parseIpv6Raw(target, 0, target.length, SCRATCH_GROUPS)) {
-        throw new IpError('invalid-ip', 'Invalid IP address')
+        throw new IpError('ERR_IP_INVALID_IP', 'Invalid IP address')
       }
       return ipv6PrefixEquals(
         c0,
@@ -366,7 +369,7 @@ export function cidrContains(cidr, target) {
   if (typeof target === 'string') {
     if (target.includes(':')) {
       if (!parseIpv6Raw(target, 0, target.length, SCRATCH_GROUPS)) {
-        throw new IpError('invalid-ip', 'Invalid IP address')
+        throw new IpError('ERR_IP_INVALID_IP', 'Invalid IP address')
       }
       return (
         outer.version === 6 &&
@@ -375,14 +378,14 @@ export function cidrContains(cidr, target) {
     }
     const v4 = parseIpv4Raw(target, 0, target.length)
     if (v4 === -1) {
-      throw new IpError('invalid-ip', 'Invalid IP address')
+      throw new IpError('ERR_IP_INVALID_IP', 'Invalid IP address')
     }
     return outer.version === 4 && ((v4 ^ outer.network) & outer.mask) === 0
   }
 
   if (typeof target === 'number') {
     if (!Number.isInteger(target) || target < 0 || target > 0xffffffff) {
-      throw new IpError('invalid-ipv4', 'Invalid IPv4 integer value')
+      throw new IpError('ERR_IP_INVALID_IPV4', 'Invalid IPv4 integer value')
     }
     return (
       outer.version === 4 &&
@@ -392,7 +395,7 @@ export function cidrContains(cidr, target) {
 
   if (typeof target === 'bigint') {
     if (target < 0n || target > MAX_UINT128) {
-      throw new IpError('invalid-ipv6', 'Invalid IPv6 bigint value')
+      throw new IpError('ERR_IP_INVALID_IPV6', 'Invalid IPv6 bigint value')
     }
     return outer.version === 6 && (target & outer.mask) === outer.network
   }
@@ -411,10 +414,10 @@ export function cidrContains(cidr, target) {
       bytesToGroups(target, 0, SCRATCH_GROUPS)
       return (groupsToBigInt(SCRATCH_GROUPS) & outer.mask) === outer.network
     }
-    throw new IpError('invalid-length', 'IP byte length must be 4 or 16')
+    throw new IpError('ERR_IP_INVALID_LENGTH', 'IP byte length must be 4 or 16')
   }
 
-  throw new IpError('invalid-ip', 'Invalid IP address')
+  throw new IpError('ERR_IP_INVALID_IP', 'Invalid IP address')
 }
 
 /**
@@ -571,7 +574,7 @@ export function ipToReverseDns(ip) {
   if (typeof ip === 'string') {
     if (ip.includes(':')) {
       if (!parseIpv6Raw(ip, 0, ip.length, SCRATCH_GROUPS)) {
-        throw new IpError('invalid-ipv6', 'Invalid IPv6 address')
+        throw new IpError('ERR_IP_INVALID_IPV6', 'Invalid IPv6 address')
       }
       return groupsToIp6Arpa(SCRATCH_GROUPS)
     }
@@ -582,12 +585,15 @@ export function ipToReverseDns(ip) {
       return groupsToIp6Arpa(SCRATCH_GROUPS)
     }
     if (ip.length !== 4) {
-      throw new IpError('invalid-length', 'IP byte length must be 4 or 16')
+      throw new IpError(
+        'ERR_IP_INVALID_LENGTH',
+        'IP byte length must be 4 or 16'
+      )
     }
     v4 = bytesToUint32(ip, 0)
   }
   if (v4 === -1) {
-    throw new IpError('invalid-ip', 'Invalid IP address')
+    throw new IpError('ERR_IP_INVALID_IP', 'Invalid IP address')
   }
   return `${OCTET_STR[v4 & 0xff]}.${OCTET_STR[(v4 >>> 8) & 0xff]}.${OCTET_STR[(v4 >>> 16) & 0xff]}.${OCTET_STR[(v4 >>> 24) & 0xff]}.in-addr.arpa`
 }
@@ -602,7 +608,10 @@ export function ipToReverseDns(ip) {
  */
 export function reverseDnsToIp(domain) {
   if (typeof domain !== 'string' || domain.length === 0) {
-    throw new IpError('invalid-reverse-dns', 'Invalid reverse DNS domain')
+    throw new IpError(
+      'ERR_IP_INVALID_REVERSE_DNS',
+      'Invalid reverse DNS domain'
+    )
   }
   const normalized = (
     domain.endsWith('.') ? domain.slice(0, -1) : domain
@@ -612,7 +621,7 @@ export function reverseDnsToIp(domain) {
     const v4 = parseIpv4Raw(normalized, 0, normalized.length - 13)
     if (v4 === -1) {
       throw new IpError(
-        'invalid-reverse-dns',
+        'ERR_IP_INVALID_REVERSE_DNS',
         'Invalid in-addr.arpa reverse DNS domain'
       )
     }
@@ -623,7 +632,7 @@ export function reverseDnsToIp(domain) {
     const prefixLen = normalized.length - 9
     if (prefixLen !== 63) {
       throw new IpError(
-        'invalid-reverse-dns',
+        'ERR_IP_INVALID_REVERSE_DNS',
         'Invalid ip6.arpa reverse DNS domain'
       )
     }
@@ -639,7 +648,7 @@ export function reverseDnsToIp(domain) {
           (idx + 1 < 63 && normalized.charCodeAt(idx + 1) !== 0x2e)
         ) {
           throw new IpError(
-            'invalid-reverse-dns',
+            'ERR_IP_INVALID_REVERSE_DNS',
             'Invalid ip6.arpa reverse DNS domain'
           )
         }
@@ -650,5 +659,5 @@ export function reverseDnsToIp(domain) {
     return formatGroupsToIpv6(SCRATCH_GROUPS, true)
   }
 
-  throw new IpError('invalid-reverse-dns', 'Invalid reverse DNS domain')
+  throw new IpError('ERR_IP_INVALID_REVERSE_DNS', 'Invalid reverse DNS domain')
 }

@@ -63,11 +63,11 @@ export {
  */
 export function parseIpv4(ip) {
   if (typeof ip !== 'string') {
-    throw new IpError('invalid-ipv4', 'Invalid IPv4 address')
+    throw new IpError('ERR_IP_INVALID_IPV4', 'Invalid IPv4 address')
   }
   const v4 = parseIpv4Raw(ip, 0, ip.length)
   if (v4 === -1) {
-    throw new IpError('invalid-ipv4', 'Invalid IPv4 address')
+    throw new IpError('ERR_IP_INVALID_IPV4', 'Invalid IPv4 address')
   }
   return v4
 }
@@ -82,7 +82,7 @@ export function parseIpv4(ip) {
  */
 export function parseIpv6(ip, options) {
   if (typeof ip !== 'string') {
-    throw new IpError('invalid-ipv6', 'Invalid IPv6 address')
+    throw new IpError('ERR_IP_INVALID_IPV6', 'Invalid IPv6 address')
   }
   parseIpv6WithZone(ip, options?.allowZoneId === true, SCRATCH_GROUPS)
   return groupsToBigInt(SCRATCH_GROUPS)
@@ -97,7 +97,7 @@ export function parseIpv6(ip, options) {
  */
 export function parseIp(ip, options) {
   if (typeof ip !== 'string') {
-    throw new IpError('invalid-ip', 'Invalid IP address')
+    throw new IpError('ERR_IP_INVALID_IP', 'Invalid IP address')
   }
   if (ip.includes(':')) {
     const end = parseIpv6WithZone(
@@ -112,7 +112,7 @@ export function parseIp(ip, options) {
   }
   const v4 = parseIpv4Raw(ip, 0, ip.length)
   if (v4 === -1) {
-    throw new IpError('invalid-ip', 'Invalid IP address')
+    throw new IpError('ERR_IP_INVALID_IP', 'Invalid IP address')
   }
   return { version: 4, value: v4 }
 }
@@ -178,7 +178,7 @@ export function isIp(ip, options) {
 export function formatIpv4(ip) {
   if (typeof ip === 'number') {
     if (!Number.isInteger(ip) || ip < 0 || ip > 0xffffffff) {
-      throw new IpError('invalid-ipv4', 'Invalid IPv4 integer value')
+      throw new IpError('ERR_IP_INVALID_IPV4', 'Invalid IPv4 integer value')
     }
     return formatUint32ToIpv4(ip >>> 0)
   }
@@ -188,7 +188,7 @@ export function formatIpv4(ip) {
   if (typeof ip === 'string') {
     return formatUint32ToIpv4(parseIpv4(ip))
   }
-  throw new IpError('invalid-ipv4', 'Invalid IPv4 address')
+  throw new IpError('ERR_IP_INVALID_IPV4', 'Invalid IPv4 address')
 }
 
 /**
@@ -203,7 +203,7 @@ export function formatIpv6(ip, options) {
   const ipv4Mapped = options?.ipv4Mapped !== false
   if (typeof ip === 'bigint') {
     if (ip < 0n || ip > MAX_UINT128) {
-      throw new IpError('invalid-ipv6', 'Invalid IPv6 bigint value')
+      throw new IpError('ERR_IP_INVALID_IPV6', 'Invalid IPv6 bigint value')
     }
     bigIntToGroups(ip, SCRATCH_GROUPS)
     return formatGroupsToIpv6(SCRATCH_GROUPS, ipv4Mapped)
@@ -220,7 +220,7 @@ export function formatIpv6(ip, options) {
     const formatted = formatGroupsToIpv6(SCRATCH_GROUPS, ipv4Mapped)
     return end < ip.length ? `${formatted}%${ip.slice(end + 1)}` : formatted
   }
-  throw new IpError('invalid-ipv6', 'Invalid IPv6 address')
+  throw new IpError('ERR_IP_INVALID_IPV6', 'Invalid IPv6 address')
 }
 
 /**
@@ -247,12 +247,15 @@ export function formatIp(ip, options) {
       if (ip.zoneId !== undefined) {
         if (options?.allowZoneId !== true) {
           throw new IpError(
-            'invalid-zone-id',
+            'ERR_IP_INVALID_ZONE_ID',
             'IPv6 zone identifiers are disallowed by default'
           )
         }
         if (typeof ip.zoneId !== 'string') {
-          throw new IpError('invalid-zone-id', 'Invalid IPv6 zone identifier')
+          throw new IpError(
+            'ERR_IP_INVALID_ZONE_ID',
+            'Invalid IPv6 zone identifier'
+          )
         }
         assertValidZoneIdSlice(ip.zoneId, 0, ip.zoneId.length)
         return `${formatted}%${ip.zoneId}`
@@ -260,5 +263,5 @@ export function formatIp(ip, options) {
       return formatted
     }
   }
-  throw new IpError('invalid-ip', 'Invalid IP address')
+  throw new IpError('ERR_IP_INVALID_IP', 'Invalid IP address')
 }

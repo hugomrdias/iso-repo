@@ -95,14 +95,17 @@ describe('IPv4 parsing, formatting, and wire codec', () => {
         false,
         `Expected isIpv4(${JSON.stringify(bad)}) to be false`
       )
-      assertErrorCode(() => parseIpv4(bad), 'invalid-ipv4')
-      assertErrorCode(() => encodeIpv4(bad), 'invalid-ipv4')
+      assertErrorCode(() => parseIpv4(bad), 'ERR_IP_INVALID_IPV4')
+      assertErrorCode(() => encodeIpv4(bad), 'ERR_IP_INVALID_IPV4')
     }
 
     assert.equal(isIpv4(null), false)
     assert.equal(isIpv4(123), false)
     assert.equal(isIpv4(undefined), false)
-    assertErrorCode(() => parseIpv4(/** @type {any} */ (123)), 'invalid-ipv4')
+    assertErrorCode(
+      () => parseIpv4(/** @type {any} */ (123)),
+      'ERR_IP_INVALID_IPV4'
+    )
   })
 
   it('formats IPv4 from uint32, Uint8Array, and string', () => {
@@ -112,11 +115,14 @@ describe('IPv4 parsing, formatting, and wire codec', () => {
     assert.equal(formatIpv4(new Uint8Array([192, 0, 2, 1])), '192.0.2.1')
     assert.equal(formatIpv4('8.8.8.8'), '8.8.8.8')
 
-    assertErrorCode(() => formatIpv4(-1), 'invalid-ipv4')
-    assertErrorCode(() => formatIpv4(0x100000000), 'invalid-ipv4')
-    assertErrorCode(() => formatIpv4(1.5), 'invalid-ipv4')
-    assertErrorCode(() => formatIpv4(Number.NaN), 'invalid-ipv4')
-    assertErrorCode(() => formatIpv4(new Uint8Array(3)), 'invalid-length')
+    assertErrorCode(() => formatIpv4(-1), 'ERR_IP_INVALID_IPV4')
+    assertErrorCode(() => formatIpv4(0x100000000), 'ERR_IP_INVALID_IPV4')
+    assertErrorCode(() => formatIpv4(1.5), 'ERR_IP_INVALID_IPV4')
+    assertErrorCode(() => formatIpv4(Number.NaN), 'ERR_IP_INVALID_IPV4')
+    assertErrorCode(
+      () => formatIpv4(new Uint8Array(3)),
+      'ERR_IP_INVALID_LENGTH'
+    )
   })
 
   it('encodes, decodes, writes, and reads IPv4 wire bytes at arbitrary offsets', () => {
@@ -139,19 +145,28 @@ describe('IPv4 parsing, formatting, and wire codec', () => {
     // Bounds checks
     assertErrorCode(
       () => writeIpv4('1.2.3.4', new Uint8Array(3), 0),
-      'invalid-buffer'
+      'ERR_IP_INVALID_BUFFER'
     )
     assertErrorCode(
       () => writeIpv4('1.2.3.4', new Uint8Array(6), 3),
-      'invalid-buffer'
+      'ERR_IP_INVALID_BUFFER'
     )
     assertErrorCode(
       () => writeIpv4('1.2.3.4', new Uint8Array(6), -1),
-      'invalid-buffer'
+      'ERR_IP_INVALID_BUFFER'
     )
-    assertErrorCode(() => readIpv4(new Uint8Array(3), 0), 'invalid-buffer')
-    assertErrorCode(() => readIpv4(new Uint8Array(6), 3), 'invalid-buffer')
-    assertErrorCode(() => decodeIpv4(new Uint8Array(5)), 'invalid-length')
+    assertErrorCode(
+      () => readIpv4(new Uint8Array(3), 0),
+      'ERR_IP_INVALID_BUFFER'
+    )
+    assertErrorCode(
+      () => readIpv4(new Uint8Array(6), 3),
+      'ERR_IP_INVALID_BUFFER'
+    )
+    assertErrorCode(
+      () => decodeIpv4(new Uint8Array(5)),
+      'ERR_IP_INVALID_LENGTH'
+    )
   })
 })
 
@@ -276,16 +291,16 @@ describe('IPv6 RFC 4291 parsing, RFC 5952 canonical formatting, and wire codec',
         false,
         `Expected isIpv6(${JSON.stringify(bad)}) false`
       )
-      assertErrorCode(() => parseIpv6(bad), 'invalid-ipv6')
-      assertErrorCode(() => encodeIpv6(bad), 'invalid-ipv6')
+      assertErrorCode(() => parseIpv6(bad), 'ERR_IP_INVALID_IPV6')
+      assertErrorCode(() => encodeIpv6(bad), 'ERR_IP_INVALID_IPV6')
     }
 
     // Zone IDs rejected by default
     assert.equal(isIpv6('fe80::1%eth0'), false)
     assert.equal(isIp('fe80::1%eth0'), false)
-    assertErrorCode(() => parseIpv6('fe80::1%eth0'), 'invalid-zone-id')
-    assertErrorCode(() => parseIp('fe80::1%eth0'), 'invalid-zone-id')
-    assertErrorCode(() => encodeIpv6('fe80::1%eth0'), 'invalid-zone-id')
+    assertErrorCode(() => parseIpv6('fe80::1%eth0'), 'ERR_IP_INVALID_ZONE_ID')
+    assertErrorCode(() => parseIp('fe80::1%eth0'), 'ERR_IP_INVALID_ZONE_ID')
+    assertErrorCode(() => encodeIpv6('fe80::1%eth0'), 'ERR_IP_INVALID_ZONE_ID')
 
     // Opt-in zone ID support
     assert.equal(isIpv6('fe80::1%eth0', { allowZoneId: true }), true)
@@ -311,7 +326,7 @@ describe('IPv6 RFC 4291 parsing, RFC 5952 canonical formatting, and wire codec',
     )
     assertErrorCode(
       () => formatIp(parseIp('fe80::1%en0', { allowZoneId: true })),
-      'invalid-zone-id'
+      'ERR_IP_INVALID_ZONE_ID'
     )
 
     // Structured formatIp validates zoneId characters even when allowZoneId: true
@@ -322,7 +337,7 @@ describe('IPv6 RFC 4291 parsing, RFC 5952 canonical formatting, and wire codec',
             { version: 6, value: 1n, zoneId: badZone },
             { allowZoneId: true }
           ),
-        'invalid-zone-id'
+        'ERR_IP_INVALID_ZONE_ID'
       )
     }
     assertErrorCode(
@@ -331,7 +346,7 @@ describe('IPv6 RFC 4291 parsing, RFC 5952 canonical formatting, and wire codec',
           { version: 6, value: 1n, zoneId: /** @type {any} */ (123) },
           { allowZoneId: true }
         ),
-      'invalid-zone-id'
+      'ERR_IP_INVALID_ZONE_ID'
     )
 
     // Malformed zone IDs still rejected even with allowZoneId: true
@@ -341,7 +356,7 @@ describe('IPv6 RFC 4291 parsing, RFC 5952 canonical formatting, and wire codec',
     assert.equal(isIpv6('fe80::1%a/b', { allowZoneId: true }), false)
     assertErrorCode(
       () => parseIpv6('fe80::1%', { allowZoneId: true }),
-      'invalid-zone-id'
+      'ERR_IP_INVALID_ZONE_ID'
     )
   })
 
@@ -359,14 +374,20 @@ describe('IPv6 RFC 4291 parsing, RFC 5952 canonical formatting, and wire codec',
     assert.equal(readIpv6(buf, 16), 'ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff')
     assert.equal(decodeIpv6(encodeIpv6(1n)), '::1')
 
-    assertErrorCode(() => writeIpv6(-1n, buf, 0), 'invalid-ipv6')
-    assertErrorCode(() => writeIpv6(1n << 128n, buf, 0), 'invalid-ipv6')
+    assertErrorCode(() => writeIpv6(-1n, buf, 0), 'ERR_IP_INVALID_IPV6')
+    assertErrorCode(() => writeIpv6(1n << 128n, buf, 0), 'ERR_IP_INVALID_IPV6')
     assertErrorCode(
       () => writeIpv6('::1', new Uint8Array(15), 0),
-      'invalid-buffer'
+      'ERR_IP_INVALID_BUFFER'
     )
-    assertErrorCode(() => readIpv6(new Uint8Array(15), 0), 'invalid-buffer')
-    assertErrorCode(() => decodeIpv6(new Uint8Array(4)), 'invalid-length')
+    assertErrorCode(
+      () => readIpv6(new Uint8Array(15), 0),
+      'ERR_IP_INVALID_BUFFER'
+    )
+    assertErrorCode(
+      () => decodeIpv6(new Uint8Array(4)),
+      'ERR_IP_INVALID_LENGTH'
+    )
   })
 })
 
@@ -409,8 +430,8 @@ describe('Version-agnostic IP helpers & wire subpath', () => {
     assert.equal(wire.writeIp, writeIp)
     assert.equal(wire.readIp, readIp)
 
-    assertErrorCode(() => decodeIp(new Uint8Array(8)), 'invalid-length')
-    assertErrorCode(() => readIp(packet, 0, 8), 'invalid-length')
+    assertErrorCode(() => decodeIp(new Uint8Array(8)), 'ERR_IP_INVALID_LENGTH')
+    assertErrorCode(() => readIp(packet, 0, 8), 'ERR_IP_INVALID_LENGTH')
   })
 
   it('never leaks untrusted input strings in IpError messages', () => {
@@ -430,10 +451,49 @@ describe('Version-agnostic IP helpers & wire subpath', () => {
       () => parseIpv6(secretZone),
       (err) => {
         assert.ok(err instanceof IpError)
-        assert.equal(err.code, 'invalid-zone-id')
+        assert.equal(err.code, 'ERR_IP_INVALID_ZONE_ID')
         assert.ok(!err.message.includes('SECRET_NIC_TOKEN'))
         return true
       }
     )
+  })
+
+  it('supports IpError.is() cross-realm checks and optional cause forwarding', () => {
+    const plain = new IpError('ERR_IP_INVALID_IP', 'Invalid IP address')
+    assert.equal(plain.name, 'IpError')
+    assert.equal(plain.code, 'ERR_IP_INVALID_IP')
+    assert.equal(plain.message, 'Invalid IP address')
+    assert.equal(Object.hasOwn(plain, 'cause'), false)
+    assert.equal(IpError.is(plain), true)
+
+    const rootCause = new TypeError('underlying')
+    const withCause = new IpError('ERR_IP_INVALID_BUFFER', 'Bad buffer', {
+      cause: rootCause,
+    })
+    assert.equal(withCause.cause, rootCause)
+    assert.equal(IpError.is(withCause), true)
+
+    const withUndefinedCause = new IpError(
+      'ERR_IP_INVALID_OPTIONS',
+      'Bad options',
+      { cause: undefined }
+    )
+    assert.equal(Object.hasOwn(withUndefinedCause, 'cause'), false)
+
+    // Cross-realm / dual-package symbol-marked object
+    const crossRealm = Object.assign(new Error('cross-realm'), {
+      name: 'IpError',
+      code: 'ERR_IP_INVALID_IPV4',
+      [Symbol.for('iso-repo/ip-error')]: true,
+    })
+    assert.equal(crossRealm instanceof IpError, false)
+    assert.equal(IpError.is(crossRealm), true)
+
+    // Non-errors and unrelated errors
+    assert.equal(IpError.is(new Error('plain')), false)
+    assert.equal(IpError.is(null), false)
+    assert.equal(IpError.is(undefined), false)
+    assert.equal(IpError.is('ERR_IP_INVALID_IP'), false)
+    assert.equal(IpError.is({}), false)
   })
 })

@@ -46,7 +46,7 @@ export function writeIpv4(ip, out, offset = 0) {
   if (typeof ip === 'string') {
     v4 = parseIpv4Raw(ip, 0, ip.length)
     if (v4 === -1) {
-      throw new IpError('invalid-ipv4', 'Invalid IPv4 address')
+      throw new IpError('ERR_IP_INVALID_IPV4', 'Invalid IPv4 address')
     }
   } else if (
     typeof ip === 'number' &&
@@ -56,7 +56,7 @@ export function writeIpv4(ip, out, offset = 0) {
   ) {
     v4 = ip >>> 0
   } else {
-    throw new IpError('invalid-ipv4', 'Invalid IPv4 address')
+    throw new IpError('ERR_IP_INVALID_IPV4', 'Invalid IPv4 address')
   }
 
   out[offset] = (v4 >>> 24) & 0xff
@@ -94,7 +94,7 @@ export function encodeIpv4(ip) {
 /**
  * Decode a 4-byte `Uint8Array` into a canonical dotted-quad IPv4 string.
  *
- * Throws `IpError('invalid-length')` if `bytes.length !== 4`. Use
+ * Throws `IpError('ERR_IP_INVALID_LENGTH')` if `bytes.length !== 4`. Use
  * {@link readIpv4} to read from an arbitrary offset inside a larger buffer.
  *
  * @param {Uint8Array} bytes
@@ -125,13 +125,13 @@ export function writeIpv6(ip, out, offset = 0, options = undefined) {
     if (!parseIpv6Raw(ip, 0, ip.length, SCRATCH_GROUPS)) {
       const end = resolveIpv6End(ip, options?.allowZoneId === true)
       if (end === ip.length || !parseIpv6Raw(ip, 0, end, SCRATCH_GROUPS)) {
-        throw new IpError('invalid-ipv6', 'Invalid IPv6 address')
+        throw new IpError('ERR_IP_INVALID_IPV6', 'Invalid IPv6 address')
       }
     }
   } else if (typeof ip === 'bigint' && ip >= 0n && ip <= MAX_UINT128) {
     bigIntToGroups(ip, SCRATCH_GROUPS)
   } else {
-    throw new IpError('invalid-ipv6', 'Invalid IPv6 address')
+    throw new IpError('ERR_IP_INVALID_IPV6', 'Invalid IPv6 address')
   }
 
   out[offset] = SCRATCH_GROUPS[0] >>> 8
@@ -194,7 +194,7 @@ export function encodeIpv6(ip, options) {
 /**
  * Decode a 16-byte `Uint8Array` into an RFC 5952 canonical IPv6 string.
  *
- * Throws `IpError('invalid-length')` if `bytes.length !== 16`. Use
+ * Throws `IpError('ERR_IP_INVALID_LENGTH')` if `bytes.length !== 16`. Use
  * {@link readIpv6} to read from an arbitrary offset inside a larger buffer.
  *
  * @param {Uint8Array} bytes
@@ -220,7 +220,7 @@ export function decodeIpv6(bytes, options) {
  */
 export function writeIp(ip, out, offset = 0, options = undefined) {
   if (typeof ip !== 'string') {
-    throw new IpError('invalid-ip', 'Invalid IP address')
+    throw new IpError('ERR_IP_INVALID_IP', 'Invalid IP address')
   }
   return ip.includes(':')
     ? writeIpv6(ip, out, offset, options)
@@ -246,10 +246,10 @@ export function readIp(
   options = undefined
 ) {
   if (!(bytes instanceof Uint8Array)) {
-    throw new IpError('invalid-buffer', 'Expected a Uint8Array')
+    throw new IpError('ERR_IP_INVALID_BUFFER', 'Expected a Uint8Array')
   }
   if (offset >>> 0 !== offset || offset > bytes.length) {
-    throw new IpError('invalid-buffer', 'Buffer offset out of bounds')
+    throw new IpError('ERR_IP_INVALID_BUFFER', 'Buffer offset out of bounds')
   }
   const len = length === undefined ? bytes.length - offset : length
   if (len === 4) {
@@ -258,7 +258,7 @@ export function readIp(
   if (len === 16) {
     return readIpv6(bytes, offset, options)
   }
-  throw new IpError('invalid-length', 'IP byte length must be 4 or 16')
+  throw new IpError('ERR_IP_INVALID_LENGTH', 'IP byte length must be 4 or 16')
 }
 
 /**
@@ -270,7 +270,7 @@ export function readIp(
  */
 export function encodeIp(ip, options) {
   if (typeof ip !== 'string') {
-    throw new IpError('invalid-ip', 'Invalid IP address')
+    throw new IpError('ERR_IP_INVALID_IP', 'Invalid IP address')
   }
   return ip.includes(':') ? encodeIpv6(ip, options) : encodeIpv4(ip)
 }
@@ -285,7 +285,7 @@ export function encodeIp(ip, options) {
  */
 export function decodeIp(bytes, options) {
   if (!(bytes instanceof Uint8Array)) {
-    throw new IpError('invalid-buffer', 'Expected a Uint8Array')
+    throw new IpError('ERR_IP_INVALID_BUFFER', 'Expected a Uint8Array')
   }
   if (bytes.length === 4) {
     return decodeIpv4(bytes)
@@ -293,5 +293,5 @@ export function decodeIp(bytes, options) {
   if (bytes.length === 16) {
     return decodeIpv6(bytes, options)
   }
-  throw new IpError('invalid-length', 'IP byte length must be 4 or 16')
+  throw new IpError('ERR_IP_INVALID_LENGTH', 'IP byte length must be 4 or 16')
 }

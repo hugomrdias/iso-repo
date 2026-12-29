@@ -340,7 +340,7 @@ export function classifyIpv4(ip) {
   if (typeof ip === 'string') {
     v4 = parseIpv4Raw(ip, 0, ip.length)
     if (v4 === -1) {
-      throw new IpError('invalid-ipv4', 'Invalid IPv4 address')
+      throw new IpError('ERR_IP_INVALID_IPV4', 'Invalid IPv4 address')
     }
   } else if (
     typeof ip === 'number' &&
@@ -351,11 +351,11 @@ export function classifyIpv4(ip) {
     v4 = ip >>> 0
   } else if (ip instanceof Uint8Array) {
     if (ip.length !== 4) {
-      throw new IpError('invalid-length', 'Expected a 4-byte Uint8Array')
+      throw new IpError('ERR_IP_INVALID_LENGTH', 'Expected a 4-byte Uint8Array')
     }
     v4 = bytesToUint32(ip, 0)
   } else {
-    throw new IpError('invalid-ipv4', 'Invalid IPv4 address')
+    throw new IpError('ERR_IP_INVALID_IPV4', 'Invalid IPv4 address')
   }
   return materializeIpv4(classifyIpv4Code(v4))
 }
@@ -374,11 +374,14 @@ export function classifyIpv6(ip, options) {
     bigIntToGroups(ip, SCRATCH_GROUPS)
   } else if (ip instanceof Uint8Array) {
     if (ip.length !== 16) {
-      throw new IpError('invalid-length', 'Expected a 16-byte Uint8Array')
+      throw new IpError(
+        'ERR_IP_INVALID_LENGTH',
+        'Expected a 16-byte Uint8Array'
+      )
     }
     bytesToGroups(ip, 0, SCRATCH_GROUPS)
   } else {
-    throw new IpError('invalid-ipv6', 'Invalid IPv6 address')
+    throw new IpError('ERR_IP_INVALID_IPV6', 'Invalid IPv6 address')
   }
   return materializeIpv6(classifyScratchIpv6Code())
 }
@@ -397,7 +400,7 @@ export function classifyIp(ip, options) {
     }
     const v4 = parseIpv4Raw(ip, 0, ip.length)
     if (v4 === -1) {
-      throw new IpError('invalid-ip', 'Invalid IP address')
+      throw new IpError('ERR_IP_INVALID_IP', 'Invalid IP address')
     }
     return materializeIpv4(classifyIpv4Code(v4))
   }
@@ -409,9 +412,9 @@ export function classifyIp(ip, options) {
       bytesToGroups(ip, 0, SCRATCH_GROUPS)
       return materializeIpv6(classifyScratchIpv6Code())
     }
-    throw new IpError('invalid-length', 'IP byte length must be 4 or 16')
+    throw new IpError('ERR_IP_INVALID_LENGTH', 'IP byte length must be 4 or 16')
   }
-  throw new IpError('invalid-ip', 'Invalid IP address')
+  throw new IpError('ERR_IP_INVALID_IP', 'Invalid IP address')
 }
 
 /**
@@ -530,7 +533,7 @@ export function unwrapIpv4Mapped(ip, options) {
   if (typeof ip === 'string') {
     if (!ip.includes(':')) {
       if (parseIpv4Raw(ip, 0, ip.length) === -1) {
-        throw new IpError('invalid-ip', 'Invalid IP address')
+        throw new IpError('ERR_IP_INVALID_IP', 'Invalid IP address')
       }
       return null
     }
@@ -542,11 +545,14 @@ export function unwrapIpv4Mapped(ip, options) {
       return null
     }
     if (ip.length !== 16) {
-      throw new IpError('invalid-length', 'IP byte length must be 4 or 16')
+      throw new IpError(
+        'ERR_IP_INVALID_LENGTH',
+        'IP byte length must be 4 or 16'
+      )
     }
     bytesToGroups(ip, 0, SCRATCH_GROUPS)
   } else {
-    throw new IpError('invalid-ip', 'Invalid IP address')
+    throw new IpError('ERR_IP_INVALID_IP', 'Invalid IP address')
   }
 
   if (

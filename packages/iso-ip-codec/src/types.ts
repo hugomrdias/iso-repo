@@ -8,15 +8,15 @@
  * Structured error codes thrown by {@link IpError}.
  */
 export type IpErrorCode =
-  | 'invalid-ipv4'
-  | 'invalid-ipv6'
-  | 'invalid-ip'
-  | 'invalid-cidr'
-  | 'invalid-zone-id'
-  | 'invalid-buffer'
-  | 'invalid-length'
-  | 'invalid-reverse-dns'
-  | 'invalid-options'
+  | 'ERR_IP_INVALID_IPV4'
+  | 'ERR_IP_INVALID_IPV6'
+  | 'ERR_IP_INVALID_IP'
+  | 'ERR_IP_INVALID_CIDR'
+  | 'ERR_IP_INVALID_ZONE_ID'
+  | 'ERR_IP_INVALID_BUFFER'
+  | 'ERR_IP_INVALID_LENGTH'
+  | 'ERR_IP_INVALID_REVERSE_DNS'
+  | 'ERR_IP_INVALID_OPTIONS'
 
 /**
  * IP address version.
