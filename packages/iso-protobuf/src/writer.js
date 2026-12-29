@@ -37,7 +37,7 @@ const DEFAULT_INITIAL_CAPACITY = 256
  */
 function assertIntRange(value, min, max, label, pos) {
   if (!Number.isInteger(value) || value < min || value > max) {
-    fail('invalid-value', `${label} value out of valid range`, pos)
+    fail('ERR_PROTOBUF_INVALID_VALUE', `${label} value out of valid range`, pos)
   }
 }
 
@@ -51,7 +51,7 @@ function assertIntRange(value, min, max, label, pos) {
 function assertBigIntRange(value, min, max, label, pos) {
   if (typeof value !== 'bigint' || value < min || value > max) {
     fail(
-      'invalid-value',
+      'ERR_PROTOBUF_INVALID_VALUE',
       `${label} value must be a 64-bit bigint in valid range`,
       pos
     )
@@ -82,7 +82,7 @@ export class ProtoWriter {
     const initial = options?.initialCapacity ?? DEFAULT_INITIAL_CAPACITY
     if (!Number.isInteger(initial) || initial < 1) {
       fail(
-        'invalid-value',
+        'ERR_PROTOBUF_INVALID_VALUE',
         'ProtoWriter initialCapacity must be a positive integer'
       )
     }
@@ -93,7 +93,7 @@ export class ProtoWriter {
       maxBytes < 0
     ) {
       fail(
-        'invalid-value',
+        'ERR_PROTOBUF_INVALID_VALUE',
         'ProtoWriter maxBytes must be a non-negative number'
       )
     }
@@ -125,7 +125,7 @@ export class ProtoWriter {
     const needed = this.#pos + extra
     if (needed > this.#maxBytes) {
       fail(
-        'max-bytes',
+        'ERR_PROTOBUF_MAX_BYTES',
         `Encoded message exceeds maximum byte limit of ${this.#maxBytes}`,
         this.#pos
       )
@@ -315,7 +315,11 @@ export class ProtoWriter {
   /** @param {boolean} value @returns {this} */
   bool(value) {
     if (typeof value !== 'boolean') {
-      fail('invalid-value', 'bool value must be a boolean', this.#pos)
+      fail(
+        'ERR_PROTOBUF_INVALID_VALUE',
+        'bool value must be a boolean',
+        this.#pos
+      )
     }
     this.#ensure(1)
     this.#buf[this.#pos++] = value ? 1 : 0
@@ -353,7 +357,11 @@ export class ProtoWriter {
   /** @param {number} value @returns {this} */
   float(value) {
     if (typeof value !== 'number') {
-      fail('invalid-value', 'float value must be a number', this.#pos)
+      fail(
+        'ERR_PROTOBUF_INVALID_VALUE',
+        'float value must be a number',
+        this.#pos
+      )
     }
     this.#ensure(4)
     this.#getView().setFloat32(this.#pos, value, true)
@@ -364,7 +372,11 @@ export class ProtoWriter {
   /** @param {number} value @returns {this} */
   double(value) {
     if (typeof value !== 'number') {
-      fail('invalid-value', 'double value must be a number', this.#pos)
+      fail(
+        'ERR_PROTOBUF_INVALID_VALUE',
+        'double value must be a number',
+        this.#pos
+      )
     }
     this.#ensure(8)
     this.#getView().setFloat64(this.#pos, value, true)
@@ -380,7 +392,11 @@ export class ProtoWriter {
    */
   bytes(value) {
     if (!isUint8Array(value)) {
-      fail('invalid-value', 'bytes field value must be a Uint8Array', this.#pos)
+      fail(
+        'ERR_PROTOBUF_INVALID_VALUE',
+        'bytes field value must be a Uint8Array',
+        this.#pos
+      )
     }
     this.#writeU32(value.length)
     return this.rawBytes(value)
@@ -413,7 +429,11 @@ export class ProtoWriter {
    */
   string(value) {
     if (typeof value !== 'string') {
-      fail('invalid-value', 'string field value must be a string', this.#pos)
+      fail(
+        'ERR_PROTOBUF_INVALID_VALUE',
+        'string field value must be a string',
+        this.#pos
+      )
     }
     const strLen = value.length
     if (strLen === 0) {
@@ -554,7 +574,7 @@ export class ProtoWriter {
       const v = values[i]
       if (typeof v !== 'number') {
         fail(
-          'invalid-value',
+          'ERR_PROTOBUF_INVALID_VALUE',
           `${isDouble ? 'double' : 'float'} value must be a number`,
           p
         )
@@ -577,7 +597,7 @@ export class ProtoWriter {
     for (let i = 0; i < len; i++) {
       const v = values[i]
       if (typeof v !== 'boolean') {
-        fail('invalid-value', 'bool value must be a boolean', p)
+        fail('ERR_PROTOBUF_INVALID_VALUE', 'bool value must be a boolean', p)
       }
       buf[p++] = v ? 1 : 0
     }

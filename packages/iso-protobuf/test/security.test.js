@@ -34,7 +34,8 @@ describe('Security & malformed wire invariants', () => {
     assert.ok(Box.decode(bytes, { maxDepth: 10 }))
     assert.throws(
       () => Box.decode(bytes, { maxDepth: 5 }),
-      (err) => err instanceof ProtobufError && err.code === 'max-depth'
+      (err) =>
+        err instanceof ProtobufError && err.code === 'ERR_PROTOBUF_MAX_DEPTH'
     )
 
     // Cyclic JS object on encode throws max-depth instead of stack overflow
@@ -43,7 +44,8 @@ describe('Security & malformed wire invariants', () => {
     cyclic.inner = cyclic
     assert.throws(
       () => Box.encode(cyclic, { maxDepth: 8 }),
-      (err) => err instanceof ProtobufError && err.code === 'max-depth'
+      (err) =>
+        err instanceof ProtobufError && err.code === 'ERR_PROTOBUF_MAX_DEPTH'
     )
 
     // Deeply nested StartGroup / EndGroup
@@ -54,7 +56,8 @@ describe('Security & malformed wire invariants', () => {
 
     assert.throws(
       () => validateWire(groupBuf, { maxDepth: 5 }),
-      (err) => err instanceof ProtobufError && err.code === 'max-depth'
+      (err) =>
+        err instanceof ProtobufError && err.code === 'ERR_PROTOBUF_MAX_DEPTH'
     )
     assert.throws(
       () => {
@@ -62,7 +65,8 @@ describe('Security & malformed wire invariants', () => {
         const t = r.readTag()
         r.skip(t & 7, t >>> 3)
       },
-      (err) => err instanceof ProtobufError && err.code === 'max-depth'
+      (err) =>
+        err instanceof ProtobufError && err.code === 'ERR_PROTOBUF_MAX_DEPTH'
     )
   })
 
@@ -70,7 +74,8 @@ describe('Security & malformed wire invariants', () => {
     // 1. Oversized input buffer rejected upfront
     assert.throws(
       () => new ProtoReader(new Uint8Array(100), { maxBytes: 50 }),
-      (err) => err instanceof ProtobufError && err.code === 'max-bytes'
+      (err) =>
+        err instanceof ProtobufError && err.code === 'ERR_PROTOBUF_MAX_BYTES'
     )
 
     // 2. 4 GiB length-delimited bomb in 6 bytes (tag 0x0a + length 0xffff_ffff)
@@ -81,7 +86,8 @@ describe('Security & malformed wire invariants', () => {
         r.readTag()
         r.bytes()
       },
-      (err) => err instanceof ProtobufError && err.code === 'max-bytes'
+      (err) =>
+        err instanceof ProtobufError && err.code === 'ERR_PROTOBUF_MAX_BYTES'
     )
 
     // 3. 2^64-1 negative length bomb in 11 bytes
@@ -94,14 +100,16 @@ describe('Security & malformed wire invariants', () => {
         r.readTag()
         r.bytes()
       },
-      (err) => err instanceof ProtobufError && err.code === 'max-bytes'
+      (err) =>
+        err instanceof ProtobufError && err.code === 'ERR_PROTOBUF_MAX_BYTES'
     )
 
     // 4. DelimitedScanner rejects oversized frame length header upfront without allocating
     const scanner = new DelimitedScanner({ maxFrameBytes: 1024 })
     assert.throws(
       () => scanner.update(new Uint8Array([0x81, 0x08, 0x01])), // length = 1025
-      (err) => err instanceof ProtobufError && err.code === 'max-bytes'
+      (err) =>
+        err instanceof ProtobufError && err.code === 'ERR_PROTOBUF_MAX_BYTES'
     )
 
     // 5. Spoofed 10 MiB frame length followed by 3 bytes then EOF does NOT allocate 10 MiB
@@ -113,7 +121,8 @@ describe('Security & malformed wire invariants', () => {
     )
     assert.throws(
       () => spoofed.finish(),
-      (err) => err instanceof ProtobufError && err.code === 'truncated'
+      (err) =>
+        err instanceof ProtobufError && err.code === 'ERR_PROTOBUF_TRUNCATED'
     )
   })
 
@@ -132,7 +141,8 @@ describe('Security & malformed wire invariants', () => {
     }
     assert.throws(
       () => Msg.decode(manyFields, { maxFields: 50 }),
-      (err) => err instanceof ProtobufError && err.code === 'max-fields'
+      (err) =>
+        err instanceof ProtobufError && err.code === 'ERR_PROTOBUF_MAX_FIELDS'
     )
 
     // Packed fixed32 exceeding maxRepeatedLength (5 elements = 20 bytes)
@@ -140,7 +150,8 @@ describe('Security & malformed wire invariants', () => {
     w.tag(1, WireType.Bytes).packedFixed32([1, 2, 3, 4, 5])
     assert.throws(
       () => Msg.decode(w.finish(), { maxRepeatedLength: 4 }),
-      (err) => err instanceof ProtobufError && err.code === 'max-repeated'
+      (err) =>
+        err instanceof ProtobufError && err.code === 'ERR_PROTOBUF_MAX_REPEATED'
     )
 
     // Packed varint exceeding maxRepeatedLength
@@ -148,7 +159,8 @@ describe('Security & malformed wire invariants', () => {
     w2.tag(2, WireType.Bytes).packedInt32([1, 2, 3, 4, 5])
     assert.throws(
       () => Msg.decode(w2.finish(), { maxRepeatedLength: 4 }),
-      (err) => err instanceof ProtobufError && err.code === 'max-repeated'
+      (err) =>
+        err instanceof ProtobufError && err.code === 'ERR_PROTOBUF_MAX_REPEATED'
     )
 
     // Map entries exceeding maxRepeatedLength (even with duplicate keys!)
@@ -162,11 +174,13 @@ describe('Security & malformed wire invariants', () => {
     }
     assert.throws(
       () => Msg.decode(w3.finish(), { maxRepeatedLength: 5 }),
-      (err) => err instanceof ProtobufError && err.code === 'max-repeated'
+      (err) =>
+        err instanceof ProtobufError && err.code === 'ERR_PROTOBUF_MAX_REPEATED'
     )
     assert.throws(
       () => Msg.decode(w3.finish(), { maxRepeatedLength: 5, useMaps: true }),
-      (err) => err instanceof ProtobufError && err.code === 'max-repeated'
+      (err) =>
+        err instanceof ProtobufError && err.code === 'ERR_PROTOBUF_MAX_REPEATED'
     )
   })
 
@@ -183,33 +197,44 @@ describe('Security & malformed wire invariants', () => {
     for (const bad of [eleven, tenthOverflow]) {
       assert.throws(
         () => readVarint32(bad, 0),
-        (err) => err instanceof ProtobufError && err.code === 'varint-overflow'
+        (err) =>
+          err instanceof ProtobufError &&
+          err.code === 'ERR_PROTOBUF_VARINT_OVERFLOW'
       )
       assert.throws(
         () => readVarint64(bad, 0),
-        (err) => err instanceof ProtobufError && err.code === 'varint-overflow'
+        (err) =>
+          err instanceof ProtobufError &&
+          err.code === 'ERR_PROTOBUF_VARINT_OVERFLOW'
       )
       assert.throws(
         () => new ProtoReader(bad).uint64(),
-        (err) => err instanceof ProtobufError && err.code === 'varint-overflow'
+        (err) =>
+          err instanceof ProtobufError &&
+          err.code === 'ERR_PROTOBUF_VARINT_OVERFLOW'
       )
       assert.throws(
         () => new ProtoReader(bad).int32(),
-        (err) => err instanceof ProtobufError && err.code === 'varint-overflow'
+        (err) =>
+          err instanceof ProtobufError &&
+          err.code === 'ERR_PROTOBUF_VARINT_OVERFLOW'
       )
     }
   })
 
   it('rejects field number 0, tag uint32 overflow, and wire types 6 & 7', () => {
     const cases = [
-      { bytes: new Uint8Array([0x00, 0x01]), code: 'invalid-tag' }, // field 0, wt 0
-      { bytes: new Uint8Array([0x80, 0x00, 0x01]), code: 'invalid-tag' }, // non-minimal field 0
+      { bytes: new Uint8Array([0x00, 0x01]), code: 'ERR_PROTOBUF_INVALID_TAG' }, // field 0, wt 0
+      {
+        bytes: new Uint8Array([0x80, 0x00, 0x01]),
+        code: 'ERR_PROTOBUF_INVALID_TAG',
+      }, // non-minimal field 0
       {
         bytes: new Uint8Array([0x80, 0x80, 0x80, 0x80, 0x10]),
-        code: 'invalid-tag',
+        code: 'ERR_PROTOBUF_INVALID_TAG',
       }, // tag = 2^32 (overflows uint32)
-      { bytes: new Uint8Array([0x0e]), code: 'invalid-wire-type' }, // field 1, wt 6
-      { bytes: new Uint8Array([0x0f]), code: 'invalid-wire-type' }, // field 1, wt 7
+      { bytes: new Uint8Array([0x0e]), code: 'ERR_PROTOBUF_INVALID_WIRE_TYPE' }, // field 1, wt 6
+      { bytes: new Uint8Array([0x0f]), code: 'ERR_PROTOBUF_INVALID_WIRE_TYPE' }, // field 1, wt 7
     ]
 
     for (const c of cases) {
@@ -232,11 +257,15 @@ describe('Security & malformed wire invariants', () => {
         new ProtoReader(new Uint8Array([0x0b]), {
           allowGroups: false,
         }).readTag(),
-      (err) => err instanceof ProtobufError && err.code === 'invalid-wire-type'
+      (err) =>
+        err instanceof ProtobufError &&
+        err.code === 'ERR_PROTOBUF_INVALID_WIRE_TYPE'
     )
     assert.throws(
       () => skipField(new Uint8Array([0x00]), 0, 6),
-      (err) => err instanceof ProtobufError && err.code === 'invalid-wire-type'
+      (err) =>
+        err instanceof ProtobufError &&
+        err.code === 'ERR_PROTOBUF_INVALID_WIRE_TYPE'
     )
   })
 
@@ -254,7 +283,7 @@ describe('Security & malformed wire invariants', () => {
         () => Msg.decode(seq),
         (err) =>
           err instanceof ProtobufError &&
-          err.code === 'invalid-utf8' &&
+          err.code === 'ERR_PROTOBUF_INVALID_UTF8' &&
           err.offset === 2
       )
     }
@@ -323,7 +352,7 @@ describe('Security & malformed wire invariants', () => {
       assert.fail('Expected ProtobufError')
     } catch (err) {
       assert.ok(err instanceof ProtobufError)
-      assert.equal(err.code, 'invalid-utf8')
+      assert.equal(err.code, 'ERR_PROTOBUF_INVALID_UTF8')
       assert.equal(err.offset, 2)
       assert.equal(err.message.includes(secret), false)
     }
@@ -335,7 +364,7 @@ describe('Security & malformed wire invariants', () => {
       assert.fail('Expected ProtobufError')
     } catch (err) {
       assert.ok(err instanceof ProtobufError)
-      assert.equal(err.code, 'invalid-value')
+      assert.equal(err.code, 'ERR_PROTOBUF_INVALID_VALUE')
       assert.equal(err.message.includes(secret), false)
       assert.equal(err.cause, undefined)
     }
@@ -407,11 +436,13 @@ describe('Security & malformed wire invariants', () => {
 
     assert.throws(
       () => Parent.decode(combined, { maxRepeatedLength: 5 }),
-      (err) => err instanceof ProtobufError && err.code === 'max-repeated'
+      (err) =>
+        err instanceof ProtobufError && err.code === 'ERR_PROTOBUF_MAX_REPEATED'
     )
     assert.throws(
       () => Parent.decode(combined, { maxRepeatedLength: 5, useMaps: true }),
-      (err) => err instanceof ProtobufError && err.code === 'max-repeated'
+      (err) =>
+        err instanceof ProtobufError && err.code === 'ERR_PROTOBUF_MAX_REPEATED'
     )
   })
 
@@ -422,11 +453,13 @@ describe('Security & malformed wire invariants', () => {
     // Non-empty map requires depth + 1 <= maxDepth
     assert.throws(
       () => WithMap.encode({ m: { a: '1' } }, { maxDepth: 0 }),
-      (err) => err instanceof ProtobufError && err.code === 'max-depth'
+      (err) =>
+        err instanceof ProtobufError && err.code === 'ERR_PROTOBUF_MAX_DEPTH'
     )
     assert.throws(
       () => WithMap.encode({ m: new Map([['a', '1']]) }, { maxDepth: 0 }),
-      (err) => err instanceof ProtobufError && err.code === 'max-depth'
+      (err) =>
+        err instanceof ProtobufError && err.code === 'ERR_PROTOBUF_MAX_DEPTH'
     )
     assert.ok(WithMap.encode({ m: { a: '1' } }, { maxDepth: 1 }).length > 0)
   })
@@ -504,16 +537,81 @@ describe('Security & malformed wire invariants', () => {
     ]) {
       assert.throws(
         () => validateWire(buf, opts),
-        (err) => err instanceof ProtobufError && err.code === 'invalid-value'
+        (err) =>
+          err instanceof ProtobufError &&
+          err.code === 'ERR_PROTOBUF_INVALID_VALUE'
       )
     }
     assert.throws(
       () => scanFrameBoundary(buf, -1),
-      (err) => err instanceof ProtobufError && err.code === 'invalid-value'
+      (err) =>
+        err instanceof ProtobufError &&
+        err.code === 'ERR_PROTOBUF_INVALID_VALUE'
     )
     assert.throws(
       () => scanFrameBoundary(buf, 1.5),
-      (err) => err instanceof ProtobufError && err.code === 'invalid-value'
+      (err) =>
+        err instanceof ProtobufError &&
+        err.code === 'ERR_PROTOBUF_INVALID_VALUE'
+    )
+  })
+
+  it('supports ProtobufError.is() cross-realm checks, offset defaults, and cause forwarding', () => {
+    const plain = new ProtobufError(
+      'ERR_PROTOBUF_TRUNCATED',
+      'Unexpected end of input'
+    )
+    assert.equal(plain.name, 'ProtobufError')
+    assert.equal(plain.code, 'ERR_PROTOBUF_TRUNCATED')
+    assert.equal(plain.message, 'Unexpected end of input')
+    assert.equal(plain.offset, -1)
+    assert.equal(Object.hasOwn(plain, 'cause'), false)
+    assert.equal(ProtobufError.is(plain), true)
+
+    const rootCause = new TypeError('invalid utf-8')
+    const withDetails = new ProtobufError(
+      'ERR_PROTOBUF_INVALID_UTF8',
+      'Invalid UTF-8',
+      { offset: 12, cause: rootCause }
+    )
+    assert.equal(withDetails.offset, 12)
+    assert.equal(withDetails.cause, rootCause)
+    assert.equal(ProtobufError.is(withDetails), true)
+
+    const withUndefinedCause = new ProtobufError(
+      'ERR_PROTOBUF_INVALID_TAG',
+      'Bad tag',
+      { offset: 4, cause: undefined }
+    )
+    assert.equal(withUndefinedCause.offset, 4)
+    assert.equal(Object.hasOwn(withUndefinedCause, 'cause'), false)
+
+    // Cross-realm / dual-package symbol-marked object
+    const crossRealm = Object.assign(new Error('cross-realm'), {
+      name: 'ProtobufError',
+      code: 'ERR_PROTOBUF_MAX_BYTES',
+      offset: 0,
+      [Symbol.for('iso-repo/protobuf-error')]: true,
+    })
+    assert.equal(crossRealm instanceof ProtobufError, false)
+    assert.equal(ProtobufError.is(crossRealm), true)
+
+    // Non-errors and unrelated errors
+    assert.equal(ProtobufError.is(new Error('plain')), false)
+    assert.equal(ProtobufError.is(null), false)
+    assert.equal(ProtobufError.is(undefined), false)
+    assert.equal(ProtobufError.is('ERR_PROTOBUF_TRUNCATED'), false)
+    assert.equal(ProtobufError.is({}), false)
+
+    // Real UTF-8 decode error forwards underlying TextDecoder cause
+    const Msg = message({ text: f.string(1) })
+    assert.throws(
+      () => Msg.decode(new Uint8Array([0x0a, 0x01, 0xff])),
+      (err) =>
+        ProtobufError.is(err) &&
+        err.code === 'ERR_PROTOBUF_INVALID_UTF8' &&
+        err.offset === 2 &&
+        err.cause instanceof TypeError
     )
   })
 })

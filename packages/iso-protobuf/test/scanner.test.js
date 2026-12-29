@@ -209,7 +209,8 @@ describe('iso-protobuf/scanner', () => {
     assert.equal(s1.pending, true)
     assert.throws(
       () => s1.finish(),
-      (err) => err instanceof ProtobufError && err.code === 'truncated'
+      (err) =>
+        err instanceof ProtobufError && err.code === 'ERR_PROTOBUF_TRUNCATED'
     )
 
     // Truncated payload
@@ -218,7 +219,8 @@ describe('iso-protobuf/scanner', () => {
     assert.equal(s2.pending, true)
     assert.throws(
       () => s2.finish(),
-      (err) => err instanceof ProtobufError && err.code === 'truncated'
+      (err) =>
+        err instanceof ProtobufError && err.code === 'ERR_PROTOBUF_TRUNCATED'
     )
   })
 
@@ -240,7 +242,8 @@ describe('iso-protobuf/scanner', () => {
           syncYielded.push(frame)
         }
       },
-      (err) => err instanceof ProtobufError && err.code === 'max-bytes'
+      (err) =>
+        err instanceof ProtobufError && err.code === 'ERR_PROTOBUF_MAX_BYTES'
     )
     assert.equal(syncYielded.length, 1)
     assert.deepEqual(syncYielded[0], frames[0])
@@ -255,7 +258,8 @@ describe('iso-protobuf/scanner', () => {
           asyncYielded.push(frame)
         }
       },
-      (err) => err instanceof ProtobufError && err.code === 'max-bytes'
+      (err) =>
+        err instanceof ProtobufError && err.code === 'ERR_PROTOBUF_MAX_BYTES'
     )
     assert.equal(asyncYielded.length, 1)
     assert.deepEqual(asyncYielded[0], frames[0])
@@ -270,7 +274,8 @@ describe('iso-protobuf/scanner', () => {
           scanYielded.push(frame)
         }
       },
-      (err) => err instanceof ProtobufError && err.code === 'max-bytes'
+      (err) =>
+        err instanceof ProtobufError && err.code === 'ERR_PROTOBUF_MAX_BYTES'
     )
     assert.equal(scanYielded.length, 1)
     assert.deepEqual(scanYielded[0], frames[0])
@@ -282,12 +287,15 @@ describe('iso-protobuf/scanner', () => {
     // Invalid field 0
     assert.throws(
       () => validateWire(new Uint8Array([0x00, 0x01])),
-      (err) => err instanceof ProtobufError && err.code === 'invalid-tag'
+      (err) =>
+        err instanceof ProtobufError && err.code === 'ERR_PROTOBUF_INVALID_TAG'
     )
     // Invalid wire type 6
     assert.throws(
       () => validateWire(new Uint8Array([0x0e])),
-      (err) => err instanceof ProtobufError && err.code === 'invalid-wire-type'
+      (err) =>
+        err instanceof ProtobufError &&
+        err.code === 'ERR_PROTOBUF_INVALID_WIRE_TYPE'
     )
   })
 })

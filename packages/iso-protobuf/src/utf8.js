@@ -252,10 +252,9 @@ export function decodeUtf8Range(bytes, start, end, rejectInvalidUtf8) {
     return fatalDecoder.decode(slice)
   } catch (error) {
     throw new ProtobufError(
-      'invalid-utf8',
+      'ERR_PROTOBUF_INVALID_UTF8',
       'Invalid UTF-8 byte sequence in string field',
-      start,
-      { cause: error }
+      { offset: start, cause: error }
     )
   }
 }

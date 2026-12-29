@@ -58,19 +58,25 @@ describe('iso-protobuf/wire', () => {
 
     assert.throws(
       () => tag(0, WireType.Varint),
-      (err) => err instanceof ProtobufError && err.code === 'invalid-tag'
+      (err) =>
+        err instanceof ProtobufError && err.code === 'ERR_PROTOBUF_INVALID_TAG'
     )
     assert.throws(
       () => tag(MAX_FIELD_NUMBER + 1, WireType.Varint),
-      (err) => err instanceof ProtobufError && err.code === 'invalid-tag'
+      (err) =>
+        err instanceof ProtobufError && err.code === 'ERR_PROTOBUF_INVALID_TAG'
     )
     assert.throws(
       () => tag(1, /** @type {any} */ (6)),
-      (err) => err instanceof ProtobufError && err.code === 'invalid-wire-type'
+      (err) =>
+        err instanceof ProtobufError &&
+        err.code === 'ERR_PROTOBUF_INVALID_WIRE_TYPE'
     )
     assert.throws(
       () => tag(1, /** @type {any} */ (7)),
-      (err) => err instanceof ProtobufError && err.code === 'invalid-wire-type'
+      (err) =>
+        err instanceof ProtobufError &&
+        err.code === 'ERR_PROTOBUF_INVALID_WIRE_TYPE'
     )
   })
 
@@ -224,21 +230,29 @@ describe('iso-protobuf/wire', () => {
     assert.throws(
       () =>
         skipField(fromHex('1c'), 0, WireType.StartGroup, { fieldNumber: 2 }),
-      (err) => err instanceof ProtobufError && err.code === 'invalid-wire-type'
+      (err) =>
+        err instanceof ProtobufError &&
+        err.code === 'ERR_PROTOBUF_INVALID_WIRE_TYPE'
     )
     // Unmatched EndGroup
     assert.throws(
       () => skipField(fromHex('00'), 0, WireType.EndGroup),
-      (err) => err instanceof ProtobufError && err.code === 'invalid-wire-type'
+      (err) =>
+        err instanceof ProtobufError &&
+        err.code === 'ERR_PROTOBUF_INVALID_WIRE_TYPE'
     )
     // Wire types 6 & 7
     assert.throws(
       () => skipField(fromHex('00'), 0, 6),
-      (err) => err instanceof ProtobufError && err.code === 'invalid-wire-type'
+      (err) =>
+        err instanceof ProtobufError &&
+        err.code === 'ERR_PROTOBUF_INVALID_WIRE_TYPE'
     )
     assert.throws(
       () => skipField(fromHex('00'), 0, 7),
-      (err) => err instanceof ProtobufError && err.code === 'invalid-wire-type'
+      (err) =>
+        err instanceof ProtobufError &&
+        err.code === 'ERR_PROTOBUF_INVALID_WIRE_TYPE'
     )
   })
 })
