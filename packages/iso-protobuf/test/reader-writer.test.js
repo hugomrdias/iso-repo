@@ -295,7 +295,10 @@ describe('ProtoReader & ProtoWriter', () => {
     assert.deepEqual(w2.finish(), new Uint8Array([0x08, 0x01]))
     assert.throws(
       () => new ProtoWriter({ maxBytes: 1 }).tag(1, WireType.Varint).uint32(1),
-      (err) => err instanceof Error && 'code' in err && err.code === 'max-bytes'
+      (err) =>
+        err instanceof Error &&
+        'code' in err &&
+        err.code === 'ERR_PROTOBUF_MAX_BYTES'
     )
 
     // 1-byte tag + 5-byte uint64 (2^32) = 6 bytes exact
@@ -307,7 +310,10 @@ describe('ProtoReader & ProtoWriter', () => {
         new ProtoWriter({ maxBytes: 5 })
           .tag(1, WireType.Varint)
           .uint64(0x1_0000_0000n),
-      (err) => err instanceof Error && 'code' in err && err.code === 'max-bytes'
+      (err) =>
+        err instanceof Error &&
+        'code' in err &&
+        err.code === 'ERR_PROTOBUF_MAX_BYTES'
     )
 
     // Exact-fit short ASCII string: tag (1) + len (1) + "hello" (5) = 7 bytes
@@ -317,7 +323,10 @@ describe('ProtoReader & ProtoWriter', () => {
     assert.throws(
       () =>
         new ProtoWriter({ maxBytes: 6 }).tag(1, WireType.Bytes).string('hello'),
-      (err) => err instanceof Error && 'code' in err && err.code === 'max-bytes'
+      (err) =>
+        err instanceof Error &&
+        'code' in err &&
+        err.code === 'ERR_PROTOBUF_MAX_BYTES'
     )
   })
 
@@ -326,12 +335,16 @@ describe('ProtoReader & ProtoWriter', () => {
       assert.throws(
         () => new ProtoWriter().bool(/** @type {any} */ (bad)),
         (err) =>
-          err instanceof Error && 'code' in err && err.code === 'invalid-value'
+          err instanceof Error &&
+          'code' in err &&
+          err.code === 'ERR_PROTOBUF_INVALID_VALUE'
       )
       assert.throws(
         () => new ProtoWriter().packedBool(/** @type {any} */ ([true, bad])),
         (err) =>
-          err instanceof Error && 'code' in err && err.code === 'invalid-value'
+          err instanceof Error &&
+          'code' in err &&
+          err.code === 'ERR_PROTOBUF_INVALID_VALUE'
       )
     }
   })
@@ -393,7 +406,9 @@ describe('ProtoReader & ProtoWriter', () => {
     assert.throws(
       () => limitedChild.readTag(),
       (err) =>
-        err instanceof Error && 'code' in err && err.code === 'max-fields'
+        err instanceof Error &&
+        'code' in err &&
+        err.code === 'ERR_PROTOBUF_MAX_FIELDS'
     )
   })
 })

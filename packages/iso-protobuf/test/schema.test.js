@@ -144,11 +144,15 @@ describe('Declarative message() / defineMessage() schema runtime', () => {
     // Missing required field throws on encode and decode
     assert.throws(
       () => Legacy.encode({ retries: 5 }),
-      (err) => err instanceof ProtobufError && err.code === 'invalid-value'
+      (err) =>
+        err instanceof ProtobufError &&
+        err.code === 'ERR_PROTOBUF_INVALID_VALUE'
     )
     assert.throws(
       () => Legacy.decode(new Uint8Array(0)),
-      (err) => err instanceof ProtobufError && err.code === 'invalid-value'
+      (err) =>
+        err instanceof ProtobufError &&
+        err.code === 'ERR_PROTOBUF_INVALID_VALUE'
     )
 
     // Decoded defaults for omitted proto2 fields
@@ -378,7 +382,9 @@ describe('Declarative message() / defineMessage() schema runtime', () => {
     // Strict: error
     assert.throws(
       () => V1.decode(v2Bytes, { unknownFields: 'error' }),
-      (err) => err instanceof ProtobufError && err.code === 'unknown-field'
+      (err) =>
+        err instanceof ProtobufError &&
+        err.code === 'ERR_PROTOBUF_UNKNOWN_FIELD'
     )
 
     // Preserve + lossless round-trip
@@ -496,7 +502,9 @@ describe('Declarative message() / defineMessage() schema runtime', () => {
     wBad.endBytes(tok)
     assert.throws(
       () => Outer.decode(wBad.finish()),
-      (err) => err instanceof ProtobufError && err.code === 'invalid-value'
+      (err) =>
+        err instanceof ProtobufError &&
+        err.code === 'ERR_PROTOBUF_INVALID_VALUE'
     )
   })
 
@@ -586,7 +594,9 @@ describe('Declarative message() / defineMessage() schema runtime', () => {
     // 1. Map entry with omitted message value (0a 00) fails required check
     assert.throws(
       () => WithReqMap.decode(new Uint8Array([0x0a, 0x00])),
-      (err) => err instanceof ProtobufError && err.code === 'invalid-value'
+      (err) =>
+        err instanceof ProtobufError &&
+        err.code === 'ERR_PROTOBUF_INVALID_VALUE'
     )
 
     // 2. Overwriting a map entry whose earlier occurrence lacked `id` succeeds
@@ -655,7 +665,8 @@ describe('Declarative message() / defineMessage() schema runtime', () => {
     assert.ok(Box.decodeDelimited(delim, { maxDepth: 4 }).value.inner)
     assert.throws(
       () => Box.decodeDelimited(delim, { maxDepth: 3 }),
-      (err) => err instanceof ProtobufError && err.code === 'max-depth'
+      (err) =>
+        err instanceof ProtobufError && err.code === 'ERR_PROTOBUF_MAX_DEPTH'
     )
 
     // Large encode (>64 KiB) succeeds cleanly and exercises scratch buffer release
@@ -671,11 +682,15 @@ describe('Declarative message() / defineMessage() schema runtime', () => {
     for (const bad of ['', '   ', ' 1', '1 ', '+1', '0x10', '1e2', '1.5']) {
       assert.throws(
         () => M32.encode({ m: { [bad]: 'v' } }),
-        (err) => err instanceof ProtobufError && err.code === 'invalid-value'
+        (err) =>
+          err instanceof ProtobufError &&
+          err.code === 'ERR_PROTOBUF_INVALID_VALUE'
       )
       assert.throws(
         () => M64.encode({ m: { [bad]: 'v' } }),
-        (err) => err instanceof ProtobufError && err.code === 'invalid-value'
+        (err) =>
+          err instanceof ProtobufError &&
+          err.code === 'ERR_PROTOBUF_INVALID_VALUE'
       )
     }
 
@@ -692,22 +707,30 @@ describe('Declarative message() / defineMessage() schema runtime', () => {
   it('rejects invalid schema definitions', () => {
     assert.throws(
       () => message({ a: f.int32(0) }),
-      (err) => err instanceof ProtobufError && err.code === 'invalid-schema'
+      (err) =>
+        err instanceof ProtobufError &&
+        err.code === 'ERR_PROTOBUF_INVALID_SCHEMA'
     )
     assert.throws(
       () => message({ a: f.int32(1), b: f.string(1) }),
-      (err) => err instanceof ProtobufError && err.code === 'invalid-schema'
+      (err) =>
+        err instanceof ProtobufError &&
+        err.code === 'ERR_PROTOBUF_INVALID_SCHEMA'
     )
     assert.throws(
       () => message({ a: f.repeated(1, 'string', { packed: true }) }),
-      (err) => err instanceof ProtobufError && err.code === 'invalid-schema'
+      (err) =>
+        err instanceof ProtobufError &&
+        err.code === 'ERR_PROTOBUF_INVALID_SCHEMA'
     )
     assert.throws(
       () =>
         message({
           m: f.map(1, /** @type {any} */ ('float'), 'string'),
         }),
-      (err) => err instanceof ProtobufError && err.code === 'invalid-schema'
+      (err) =>
+        err instanceof ProtobufError &&
+        err.code === 'ERR_PROTOBUF_INVALID_SCHEMA'
     )
   })
 })

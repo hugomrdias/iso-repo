@@ -218,21 +218,24 @@ function parseMapKey(keyTypeId, strKey) {
   if (keyTypeId === T_BOOL) {
     if (strKey === 'true') return true
     if (strKey === 'false') return false
-    fail('invalid-value', 'Boolean map key must be "true" or "false"')
+    fail(
+      'ERR_PROTOBUF_INVALID_VALUE',
+      'Boolean map key must be "true" or "false"'
+    )
   }
   if (!INT_KEY_RE.test(strKey)) {
-    fail('invalid-value', 'Invalid integer map key')
+    fail('ERR_PROTOBUF_INVALID_VALUE', 'Invalid integer map key')
   }
   if (scalarZero(keyTypeId) === 0n) {
     try {
       return BigInt(strKey)
     } catch {
-      fail('invalid-value', 'Invalid 64-bit integer map key')
+      fail('ERR_PROTOBUF_INVALID_VALUE', 'Invalid 64-bit integer map key')
     }
   }
   const n = Number(strKey)
   if (!Number.isSafeInteger(n)) {
-    fail('invalid-value', 'Invalid 32-bit integer map key')
+    fail('ERR_PROTOBUF_INVALID_VALUE', 'Invalid 32-bit integer map key')
   }
   return n
 }
@@ -272,7 +275,7 @@ function readScalar(reader, typeId) {
     case T_BYTES:
       return reader.bytes()
     default:
-      fail('invalid-schema', 'Unknown scalar field type')
+      fail('ERR_PROTOBUF_INVALID_SCHEMA', 'Unknown scalar field type')
   }
 }
 
@@ -326,7 +329,7 @@ function writeScalar(writer, typeId, value) {
       writer.bytes(/** @type {Uint8Array} */ (value))
       return
     default:
-      fail('invalid-schema', 'Unknown scalar field type')
+      fail('ERR_PROTOBUF_INVALID_SCHEMA', 'Unknown scalar field type')
   }
 }
 
@@ -354,7 +357,11 @@ const PACKED_METHODS = [
 function readPackedScalar(reader, typeId, out) {
   const method = PACKED_METHODS[typeId]
   if (!method) {
-    fail('invalid-wire-type', 'Field type cannot be packed', reader.pos)
+    fail(
+      'ERR_PROTOBUF_INVALID_WIRE_TYPE',
+      'Field type cannot be packed',
+      reader.pos
+    )
   }
   const r = /** @type {any} */ (reader)
   r[method](out)
@@ -364,7 +371,7 @@ function readPackedScalar(reader, typeId, out) {
 function writePackedScalar(writer, typeId, values) {
   const method = PACKED_METHODS[typeId]
   if (!method) {
-    fail('invalid-schema', 'Field type cannot be packed')
+    fail('ERR_PROTOBUF_INVALID_SCHEMA', 'Field type cannot be packed')
   }
   const w = /** @type {any} */ (writer)
   w[method](values)
@@ -436,7 +443,7 @@ function finalizeRequiredChecks(ctx, pos) {
     for (let i = 0; i < required.length; i++) {
       if (!seen.has(required[i].no)) {
         fail(
-          'invalid-value',
+          'ERR_PROTOBUF_INVALID_VALUE',
           `Missing required protobuf field ${required[i].no}`,
           pos
         )
@@ -487,7 +494,10 @@ function resolveMsgCodec(cf) {
     !resolved ||
     typeof (/** @type {InternalCodec} */ (resolved)._decodeInto) !== 'function'
   ) {
-    fail('invalid-schema', `Invalid nested message reference on field ${cf.no}`)
+    fail(
+      'ERR_PROTOBUF_INVALID_SCHEMA',
+      `Invalid nested message reference on field ${cf.no}`
+    )
   }
   cf.msgCodec = /** @type {InternalCodec} */ (resolved)
   return cf.msgCodec
@@ -607,7 +617,7 @@ function makeCompiledField(init) {
 function assertFieldNo(no) {
   if (!Number.isInteger(no) || no < 1 || no > MAX_FIELD_NUMBER) {
     fail(
-      'invalid-schema',
+      'ERR_PROTOBUF_INVALID_SCHEMA',
       `Field number must be an integer between 1 and ${MAX_FIELD_NUMBER}`
     )
   }
@@ -646,7 +656,10 @@ function makeDecodeContext(opts) {
  */
 export function defineMessage(fieldsDef, options) {
   if (!fieldsDef || typeof fieldsDef !== 'object') {
-    fail('invalid-schema', 'Message schema fields definition must be an object')
+    fail(
+      'ERR_PROTOBUF_INVALID_SCHEMA',
+      'Message schema fields definition must be an object'
+    )
   }
   const syntax = options?.syntax ?? /** @type {TSyntax} */ ('proto3')
   const isProto2 = syntax === 'proto2'
@@ -671,7 +684,7 @@ export function defineMessage(fieldsDef, options) {
   function registerFieldNo(cf) {
     assertFieldNo(cf.no)
     if (seenNos.has(cf.no)) {
-      fail('invalid-schema', `Duplicate field number ${cf.no}`)
+      fail('ERR_PROTOBUF_INVALID_SCHEMA', `Duplicate field number ${cf.no}`)
     }
     seenNos.add(cf.no)
     allFields.push(cf)
@@ -692,7 +705,10 @@ export function defineMessage(fieldsDef, options) {
    */
   function compileSingle(prop, raw, oneofProp) {
     if (raw.kind === 'oneof') {
-      fail('invalid-schema', 'Nested oneof is not allowed inside another oneof')
+      fail(
+        'ERR_PROTOBUF_INVALID_SCHEMA',
+        'Nested oneof is not allowed inside another oneof'
+      )
     }
     const desc = /** @type {Record<string, unknown>} */ (
       /** @type {unknown} */ (raw)
@@ -703,30 +719,42 @@ export function defineMessage(fieldsDef, options) {
     const repeated = desc.repeated === true
 
     if (repeated && oneofProp !== undefined) {
-      fail('invalid-schema', 'Repeated fields are not allowed inside oneof')
+      fail(
+        'ERR_PROTOBUF_INVALID_SCHEMA',
+        'Repeated fields are not allowed inside oneof'
+      )
     }
 
     if (typeStr === 'map') {
       if (oneofProp !== undefined) {
-        fail('invalid-schema', 'Map fields are not allowed inside oneof')
+        fail(
+          'ERR_PROTOBUF_INVALID_SCHEMA',
+          'Map fields are not allowed inside oneof'
+        )
       }
       const keyStr = /** @type {string} */ (desc.key)
       if (!VALID_MAP_KEYS.has(keyStr)) {
-        fail('invalid-schema', `Invalid protobuf map key type: ${keyStr}`)
+        fail(
+          'ERR_PROTOBUF_INVALID_SCHEMA',
+          `Invalid protobuf map key type: ${keyStr}`
+        )
       }
       const keyTypeId = SCALAR_TYPE_IDS[keyStr]
       const valStr = /** @type {string} */ (desc.value)
       const isMsgVal = valStr === 'message'
       const valTypeId = isMsgVal ? T_MESSAGE : SCALAR_TYPE_IDS[valStr]
       if (valTypeId === undefined) {
-        fail('invalid-schema', `Invalid protobuf map value type: ${valStr}`)
+        fail(
+          'ERR_PROTOBUF_INVALID_SCHEMA',
+          `Invalid protobuf map value type: ${valStr}`
+        )
       }
       const msgRef = isMsgVal
         ? /** @type {MessageRef | undefined} */ (desc.message)
         : undefined
       if (isMsgVal && !msgRef) {
         fail(
-          'invalid-schema',
+          'ERR_PROTOBUF_INVALID_SCHEMA',
           `Map field ${no} with message value requires a message codec`
         )
       }
@@ -753,7 +781,7 @@ export function defineMessage(fieldsDef, options) {
       const msgRef = /** @type {MessageRef | undefined} */ (desc.message)
       if (!msgRef) {
         fail(
-          'invalid-schema',
+          'ERR_PROTOBUF_INVALID_SCHEMA',
           `Message field ${no} requires a message codec reference`
         )
       }
@@ -774,12 +802,18 @@ export function defineMessage(fieldsDef, options) {
 
     const typeId = SCALAR_TYPE_IDS[typeStr]
     if (typeId === undefined) {
-      fail('invalid-schema', `Unknown protobuf field type: ${typeStr}`)
+      fail(
+        'ERR_PROTOBUF_INVALID_SCHEMA',
+        `Unknown protobuf field type: ${typeStr}`
+      )
     }
 
     const packable = isPackable(typeId)
     if (repeated && desc.packed === true && !packable) {
-      fail('invalid-schema', `Field type "${typeStr}" cannot be packed`)
+      fail(
+        'ERR_PROTOBUF_INVALID_SCHEMA',
+        `Field type "${typeStr}" cannot be packed`
+      )
     }
     const packed = repeated
       ? desc.packed === undefined
@@ -821,12 +855,18 @@ export function defineMessage(fieldsDef, options) {
   for (const prop of Object.keys(fieldsDef)) {
     const raw = fieldsDef[prop]
     if (!raw || typeof raw !== 'object') {
-      fail('invalid-schema', `Invalid descriptor for field "${prop}"`)
+      fail(
+        'ERR_PROTOBUF_INVALID_SCHEMA',
+        `Invalid descriptor for field "${prop}"`
+      )
     }
     if (raw.kind === 'oneof') {
       const membersDef = raw.fields
       if (!membersDef || typeof membersDef !== 'object') {
-        fail('invalid-schema', `Oneof "${prop}" must define a fields object`)
+        fail(
+          'ERR_PROTOBUF_INVALID_SCHEMA',
+          `Oneof "${prop}" must define a fields object`
+        )
       }
       /** @type {Record<string, CompiledField>} */
       const compiledMembers = Object.create(null)
@@ -913,7 +953,7 @@ export function defineMessage(fieldsDef, options) {
         if (fn === 1) {
           if (wt !== cf.mapKeyWireType) {
             fail(
-              'invalid-wire-type',
+              'ERR_PROTOBUF_INVALID_WIRE_TYPE',
               `Map key wire type mismatch on field ${cf.no}`,
               reader.pos
             )
@@ -922,7 +962,7 @@ export function defineMessage(fieldsDef, options) {
         } else if (fn === 2) {
           if (wt !== cf.mapValWireType) {
             fail(
-              'invalid-wire-type',
+              'ERR_PROTOBUF_INVALID_WIRE_TYPE',
               `Map value wire type mismatch on field ${cf.no}`,
               reader.pos
             )
@@ -1016,7 +1056,11 @@ export function defineMessage(fieldsDef, options) {
 
       if (cf === undefined) {
         if (unknownMode === UNKNOWN_ERROR) {
-          fail('unknown-field', `Unknown protobuf field number ${fn}`, tagPos)
+          fail(
+            'ERR_PROTOBUF_UNKNOWN_FIELD',
+            `Unknown protobuf field number ${fn}`,
+            tagPos
+          )
         }
         if (unknownMode === UNKNOWN_PRESERVE) {
           const data = reader.skipRaw(wt, fn)
@@ -1047,14 +1091,14 @@ export function defineMessage(fieldsDef, options) {
         if (cf.typeId === T_MESSAGE) {
           if (wt !== WireType.Bytes) {
             fail(
-              'invalid-wire-type',
+              'ERR_PROTOBUF_INVALID_WIRE_TYPE',
               `Wire type mismatch on repeated message field ${fn}`,
               tagPos
             )
           }
           if (arr.length >= reader.maxRepeatedLength) {
             fail(
-              'max-repeated',
+              'ERR_PROTOBUF_MAX_REPEATED',
               `Repeated field exceeds maximum length of ${reader.maxRepeatedLength}`,
               tagPos
             )
@@ -1071,7 +1115,7 @@ export function defineMessage(fieldsDef, options) {
         } else if (wt === cf.wireType) {
           if (arr.length >= reader.maxRepeatedLength) {
             fail(
-              'max-repeated',
+              'ERR_PROTOBUF_MAX_REPEATED',
               `Repeated field exceeds maximum length of ${reader.maxRepeatedLength}`,
               tagPos
             )
@@ -1079,7 +1123,7 @@ export function defineMessage(fieldsDef, options) {
           arr.push(readScalar(reader, cf.typeId))
         } else {
           fail(
-            'invalid-wire-type',
+            'ERR_PROTOBUF_INVALID_WIRE_TYPE',
             `Wire type mismatch on repeated field ${fn}`,
             tagPos
           )
@@ -1090,7 +1134,7 @@ export function defineMessage(fieldsDef, options) {
       if (cf.typeId === T_MAP) {
         if (wt !== WireType.Bytes) {
           fail(
-            'invalid-wire-type',
+            'ERR_PROTOBUF_INVALID_WIRE_TYPE',
             `Wire type mismatch on map field ${fn}`,
             tagPos
           )
@@ -1103,7 +1147,7 @@ export function defineMessage(fieldsDef, options) {
         const c = (ctx.mapCounts.get(container) ?? 0) + 1
         if (c > reader.maxRepeatedLength) {
           fail(
-            'max-repeated',
+            'ERR_PROTOBUF_MAX_REPEATED',
             `Map field exceeds maximum entry limit of ${reader.maxRepeatedLength}`,
             tagPos
           )
@@ -1115,7 +1159,7 @@ export function defineMessage(fieldsDef, options) {
 
       if (wt !== cf.wireType) {
         fail(
-          'invalid-wire-type',
+          'ERR_PROTOBUF_INVALID_WIRE_TYPE',
           `Wire type mismatch on field ${fn}: expected ${cf.wireType}, got ${wt}`,
           tagPos
         )
@@ -1188,14 +1232,14 @@ export function defineMessage(fieldsDef, options) {
   function _encodeInto(value, writer, depth, maxDepth, preserveUnknown) {
     if (depth > maxDepth) {
       fail(
-        'max-depth',
+        'ERR_PROTOBUF_MAX_DEPTH',
         `Message encoding exceeds maximum depth of ${maxDepth}`,
         writer.length
       )
     }
     if (!value || typeof value !== 'object') {
       fail(
-        'invalid-value',
+        'ERR_PROTOBUF_INVALID_VALUE',
         'Message value to encode must be an object',
         writer.length
       )
@@ -1214,7 +1258,7 @@ export function defineMessage(fieldsDef, options) {
       if (v === undefined || v === null) {
         if (cf.required) {
           fail(
-            'invalid-value',
+            'ERR_PROTOBUF_INVALID_VALUE',
             `Missing required protobuf field ${cf.no}`,
             writer.length
           )
@@ -1225,7 +1269,7 @@ export function defineMessage(fieldsDef, options) {
       if (cf.repeated) {
         if (!Array.isArray(v)) {
           fail(
-            'invalid-value',
+            'ERR_PROTOBUF_INVALID_VALUE',
             `Repeated field ${cf.no} must be an array`,
             writer.length
           )
@@ -1263,7 +1307,7 @@ export function defineMessage(fieldsDef, options) {
         if (v instanceof Map) {
           if (v.size > 0 && depth >= maxDepth) {
             fail(
-              'max-depth',
+              'ERR_PROTOBUF_MAX_DEPTH',
               `Message encoding exceeds maximum depth of ${maxDepth}`,
               writer.length
             )
@@ -1285,7 +1329,7 @@ export function defineMessage(fieldsDef, options) {
           const keys = Object.keys(rec)
           if (keys.length > 0 && depth >= maxDepth) {
             fail(
-              'max-depth',
+              'ERR_PROTOBUF_MAX_DEPTH',
               `Message encoding exceeds maximum depth of ${maxDepth}`,
               writer.length
             )
@@ -1305,7 +1349,7 @@ export function defineMessage(fieldsDef, options) {
           }
         } else {
           fail(
-            'invalid-value',
+            'ERR_PROTOBUF_INVALID_VALUE',
             `Map field ${cf.no} must be a plain object or Map`,
             writer.length
           )
@@ -1350,7 +1394,7 @@ export function defineMessage(fieldsDef, options) {
         const cf = group.members[selected.case]
         if (cf === undefined) {
           fail(
-            'invalid-value',
+            'ERR_PROTOBUF_INVALID_VALUE',
             `Unknown oneof case for "${group.prop}"`,
             writer.length
           )

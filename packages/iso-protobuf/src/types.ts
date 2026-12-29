@@ -13,18 +13,18 @@ export type WireTypeValue = 0 | 1 | 2 | 3 | 4 | 5
  * Structured error codes thrown by {@link ProtobufError}.
  */
 export type ProtobufErrorCode =
-  | 'truncated'
-  | 'varint-overflow'
-  | 'invalid-tag'
-  | 'invalid-wire-type'
-  | 'invalid-utf8'
-  | 'max-depth'
-  | 'max-bytes'
-  | 'max-fields'
-  | 'max-repeated'
-  | 'unknown-field'
-  | 'invalid-value'
-  | 'invalid-schema'
+  | 'ERR_PROTOBUF_TRUNCATED'
+  | 'ERR_PROTOBUF_VARINT_OVERFLOW'
+  | 'ERR_PROTOBUF_INVALID_TAG'
+  | 'ERR_PROTOBUF_INVALID_WIRE_TYPE'
+  | 'ERR_PROTOBUF_INVALID_UTF8'
+  | 'ERR_PROTOBUF_MAX_DEPTH'
+  | 'ERR_PROTOBUF_MAX_BYTES'
+  | 'ERR_PROTOBUF_MAX_FIELDS'
+  | 'ERR_PROTOBUF_MAX_REPEATED'
+  | 'ERR_PROTOBUF_UNKNOWN_FIELD'
+  | 'ERR_PROTOBUF_INVALID_VALUE'
+  | 'ERR_PROTOBUF_INVALID_SCHEMA'
 
 /**
  * Result of reading a 32-bit unsigned varint from a buffer.
@@ -154,7 +154,7 @@ export type ProtoSyntax = 'proto3' | 'proto2'
  *
  * - `'skip'` — Validate wire structure and skip (default).
  * - `'preserve'` — Store raw unknown fields on the `[UNKNOWN_FIELDS]` symbol property.
- * - `'error'` — Throw `ProtobufError('unknown-field')`.
+ * - `'error'` — Throw `ProtobufError('ERR_PROTOBUF_UNKNOWN_FIELD')`.
  */
 export type UnknownFieldMode = 'skip' | 'preserve' | 'error'
 

@@ -48,11 +48,15 @@ function readVarintSlow(reader) {
   const end = reader.end
   const start = reader.pos
   if (start >= end) {
-    fail('truncated', 'Unexpected end of input while reading varint', start)
+    fail(
+      'ERR_PROTOBUF_TRUNCATED',
+      'Unexpected end of input while reading varint',
+      start
+    )
   }
   let pos = start + 1
   let lo = bytes[start] & 0x7f
-  if (pos >= end) fail('truncated', 'Truncated varint', start)
+  if (pos >= end) fail('ERR_PROTOBUF_TRUNCATED', 'Truncated varint', start)
   const b1 = bytes[pos++]
   lo |= (b1 & 0x7f) << 7
   if (b1 < 0x80) {
@@ -62,7 +66,7 @@ function readVarintSlow(reader) {
   }
   let hi = 0
   for (let i = 2; i < 10; i++) {
-    if (pos >= end) fail('truncated', 'Truncated varint', start)
+    if (pos >= end) fail('ERR_PROTOBUF_TRUNCATED', 'Truncated varint', start)
     const b = bytes[pos++]
     if (i < 4) {
       lo |= (b & 0x7f) << (i * 7)
@@ -74,7 +78,7 @@ function readVarintSlow(reader) {
     } else {
       if (b > 0x01) {
         fail(
-          'varint-overflow',
+          'ERR_PROTOBUF_VARINT_OVERFLOW',
           'Varint exceeds 64-bit (10-byte) maximum length',
           start
         )
@@ -88,7 +92,7 @@ function readVarintSlow(reader) {
     }
   }
   fail(
-    'varint-overflow',
+    'ERR_PROTOBUF_VARINT_OVERFLOW',
     'Varint exceeds 64-bit (10-byte) maximum length',
     start
   )
@@ -108,7 +112,7 @@ function readVarint64Slow(reader, start, pos, lo) {
   const end = reader.end
   let hi = 0
   for (let i = 4; i < 10; i++) {
-    if (pos >= end) fail('truncated', 'Truncated varint64', start)
+    if (pos >= end) fail('ERR_PROTOBUF_TRUNCATED', 'Truncated varint64', start)
     const b = bytes[pos++]
     if (i === 4) {
       lo |= (b & 0x0f) << 28
@@ -118,7 +122,7 @@ function readVarint64Slow(reader, start, pos, lo) {
     } else {
       if (b > 0x01) {
         fail(
-          'varint-overflow',
+          'ERR_PROTOBUF_VARINT_OVERFLOW',
           'Varint exceeds 64-bit (10-byte) maximum length',
           start
         )
@@ -133,7 +137,7 @@ function readVarint64Slow(reader, start, pos, lo) {
     }
   }
   fail(
-    'varint-overflow',
+    'ERR_PROTOBUF_VARINT_OVERFLOW',
     'Varint exceeds 64-bit (10-byte) maximum length',
     start
   )
@@ -203,7 +207,10 @@ export class ProtoReader {
    */
   #initSlow(bytes, options, sharedFields) {
     if (!isUint8Array(bytes)) {
-      fail('invalid-value', 'ProtoReader input must be a Uint8Array')
+      fail(
+        'ERR_PROTOBUF_INVALID_VALUE',
+        'ProtoReader input must be a Uint8Array'
+      )
     }
     const local = toLocalUint8Array(bytes)
     const offset = options?.offset ?? 0
@@ -216,13 +223,17 @@ export class ProtoReader {
         end < offset ||
         end > local.length)
     ) {
-      fail('invalid-value', 'Invalid ProtoReader offset/end bounds', offset)
+      fail(
+        'ERR_PROTOBUF_INVALID_VALUE',
+        'Invalid ProtoReader offset/end bounds',
+        offset
+      )
     }
 
     const maxBytes = options?.maxBytes ?? DEFAULT_MAX_BYTES
     if (end - offset > maxBytes) {
       fail(
-        'max-bytes',
+        'ERR_PROTOBUF_MAX_BYTES',
         `Protobuf input exceeds maximum byte limit of ${maxBytes}`,
         offset
       )
@@ -295,7 +306,11 @@ export class ProtoReader {
     const end = this.end
     let pos = this.pos
     if (pos >= end) {
-      fail('truncated', 'Unexpected end of input while reading varint64', pos)
+      fail(
+        'ERR_PROTOBUF_TRUNCATED',
+        'Unexpected end of input while reading varint64',
+        pos
+      )
     }
     let b = bytes[pos++]
     if (b < 0x80) {
@@ -304,21 +319,21 @@ export class ProtoReader {
     }
     const start = pos - 1
     let lo = b & 0x7f
-    if (pos >= end) fail('truncated', 'Truncated varint64', start)
+    if (pos >= end) fail('ERR_PROTOBUF_TRUNCATED', 'Truncated varint64', start)
     b = bytes[pos++]
     if (b < 0x80) {
       this.pos = pos
       return BigInt(lo | (b << 7))
     }
     lo |= (b & 0x7f) << 7
-    if (pos >= end) fail('truncated', 'Truncated varint64', start)
+    if (pos >= end) fail('ERR_PROTOBUF_TRUNCATED', 'Truncated varint64', start)
     b = bytes[pos++]
     if (b < 0x80) {
       this.pos = pos
       return BigInt(lo | (b << 14))
     }
     lo |= (b & 0x7f) << 14
-    if (pos >= end) fail('truncated', 'Truncated varint64', start)
+    if (pos >= end) fail('ERR_PROTOBUF_TRUNCATED', 'Truncated varint64', start)
     b = bytes[pos++]
     if (b < 0x80) {
       this.pos = pos
@@ -346,7 +361,7 @@ export class ProtoReader {
     const lo = readVarintSlow(this)
     if (readerHi !== 0) {
       fail(
-        kind === 'tag' ? 'invalid-tag' : 'max-bytes',
+        kind === 'tag' ? 'ERR_PROTOBUF_INVALID_TAG' : 'ERR_PROTOBUF_MAX_BYTES',
         kind === 'tag'
           ? 'Protobuf tag overflows uint32'
           : 'Length-delimited field length overflows uint32',
@@ -388,7 +403,7 @@ export class ProtoReader {
     if (shared === null) {
       if (this.#fieldCount >= this.maxFields) {
         fail(
-          'max-fields',
+          'ERR_PROTOBUF_MAX_FIELDS',
           `Message exceeds maximum field count of ${this.maxFields}`,
           start
         )
@@ -397,7 +412,7 @@ export class ProtoReader {
     } else {
       if (shared.count >= this.maxFields) {
         fail(
-          'max-fields',
+          'ERR_PROTOBUF_MAX_FIELDS',
           `Message exceeds maximum field count of ${this.maxFields}`,
           start
         )
@@ -406,7 +421,11 @@ export class ProtoReader {
     }
 
     if (start >= this.end) {
-      fail('truncated', 'Unexpected end of input while reading tag', start)
+      fail(
+        'ERR_PROTOBUF_TRUNCATED',
+        'Unexpected end of input while reading tag',
+        start
+      )
     }
     let t = this.buf[start]
     if (t < 0x80) {
@@ -415,11 +434,19 @@ export class ProtoReader {
       t = this.#readStrictUint32('tag')
     }
     if (t >>> 3 === 0) {
-      fail('invalid-tag', 'Protobuf field number cannot be 0', start)
+      fail(
+        'ERR_PROTOBUF_INVALID_TAG',
+        'Protobuf field number cannot be 0',
+        start
+      )
     }
     const wt = t & 7
     if (wt > 5 || (!this.allowGroups && (wt === 3 || wt === 4))) {
-      fail('invalid-wire-type', `Invalid protobuf wire type: ${wt}`, start)
+      fail(
+        'ERR_PROTOBUF_INVALID_WIRE_TYPE',
+        `Invalid protobuf wire type: ${wt}`,
+        start
+      )
     }
     return t
   }
@@ -442,13 +469,17 @@ export class ProtoReader {
     }
     if (len > this.maxBytes) {
       fail(
-        'max-bytes',
+        'ERR_PROTOBUF_MAX_BYTES',
         `Length-delimited field exceeds maximum byte limit of ${this.maxBytes}`,
         start
       )
     }
     if (len > end - this.pos) {
-      fail('truncated', 'Length-delimited field runs past end of input', start)
+      fail(
+        'ERR_PROTOBUF_TRUNCATED',
+        'Length-delimited field runs past end of input',
+        start
+      )
     }
     return len
   }
@@ -457,7 +488,7 @@ export class ProtoReader {
   #readLe32() {
     const p = this.pos
     if (p + 4 > this.end) {
-      fail('truncated', 'Fixed32 field runs past end of input', p)
+      fail('ERR_PROTOBUF_TRUNCATED', 'Fixed32 field runs past end of input', p)
     }
     const b = this.buf
     this.pos = p + 4
@@ -517,7 +548,7 @@ export class ProtoReader {
   fixed64() {
     const p = this.pos
     if (p + 8 > this.end) {
-      fail('truncated', 'Fixed64 field runs past end of input', p)
+      fail('ERR_PROTOBUF_TRUNCATED', 'Fixed64 field runs past end of input', p)
     }
     const b = this.buf
     const lo =
@@ -537,7 +568,7 @@ export class ProtoReader {
   float() {
     const p = this.pos
     if (p + 4 > this.end) {
-      fail('truncated', 'Float field runs past end of input', p)
+      fail('ERR_PROTOBUF_TRUNCATED', 'Float field runs past end of input', p)
     }
     this.pos = p + 4
     return this.#getView().getFloat32(p, true)
@@ -547,7 +578,7 @@ export class ProtoReader {
   double() {
     const p = this.pos
     if (p + 8 > this.end) {
-      fail('truncated', 'Double field runs past end of input', p)
+      fail('ERR_PROTOBUF_TRUNCATED', 'Double field runs past end of input', p)
     }
     this.pos = p + 8
     return this.#getView().getFloat64(p, true)
@@ -632,7 +663,7 @@ export class ProtoReader {
   beginSubmessage() {
     if (this.depth >= this.maxDepth) {
       fail(
-        'max-depth',
+        'ERR_PROTOBUF_MAX_DEPTH',
         `Message nesting exceeds maximum depth of ${this.maxDepth}`,
         this.pos
       )
@@ -661,7 +692,7 @@ export class ProtoReader {
   submessage() {
     if (this.depth >= this.maxDepth) {
       fail(
-        'max-depth',
+        'ERR_PROTOBUF_MAX_DEPTH',
         `Message nesting exceeds maximum depth of ${this.maxDepth}`,
         this.pos
       )
@@ -702,7 +733,11 @@ export class ProtoReader {
     }
     if (wt === WireType.Fixed64) {
       if (this.pos + 8 > this.end) {
-        fail('truncated', 'Fixed64 field runs past end of input', this.pos)
+        fail(
+          'ERR_PROTOBUF_TRUNCATED',
+          'Fixed64 field runs past end of input',
+          this.pos
+        )
       }
       this.pos += 8
       return
@@ -714,12 +749,20 @@ export class ProtoReader {
     }
     if (wt === WireType.Fixed32) {
       if (this.pos + 4 > this.end) {
-        fail('truncated', 'Fixed32 field runs past end of input', this.pos)
+        fail(
+          'ERR_PROTOBUF_TRUNCATED',
+          'Fixed32 field runs past end of input',
+          this.pos
+        )
       }
       this.pos += 4
       return
     }
-    fail('invalid-wire-type', `Invalid protobuf wire type: ${wt}`, this.pos)
+    fail(
+      'ERR_PROTOBUF_INVALID_WIRE_TYPE',
+      `Invalid protobuf wire type: ${wt}`,
+      this.pos
+    )
   }
 
   /**
@@ -730,18 +773,26 @@ export class ProtoReader {
    */
   skip(wt, expectedFieldNo = 0) {
     if (wt === WireType.EndGroup) {
-      fail('invalid-wire-type', 'Unexpected EndGroup wire type', this.pos)
+      fail(
+        'ERR_PROTOBUF_INVALID_WIRE_TYPE',
+        'Unexpected EndGroup wire type',
+        this.pos
+      )
     }
     if (wt !== WireType.StartGroup) {
       this.#skipScalar(wt)
       return
     }
     if (!this.allowGroups) {
-      fail('invalid-wire-type', 'Protobuf groups are disallowed', this.pos)
+      fail(
+        'ERR_PROTOBUF_INVALID_WIRE_TYPE',
+        'Protobuf groups are disallowed',
+        this.pos
+      )
     }
     if (this.depth >= this.maxDepth) {
       fail(
-        'max-depth',
+        'ERR_PROTOBUF_MAX_DEPTH',
         `Group nesting exceeds maximum depth of ${this.maxDepth}`,
         this.pos
       )
@@ -750,7 +801,7 @@ export class ProtoReader {
     const groupStack = [expectedFieldNo]
     while (groupStack.length > 0) {
       if (this.pos >= this.end) {
-        fail('truncated', 'Unterminated protobuf group', this.pos)
+        fail('ERR_PROTOBUF_TRUNCATED', 'Unterminated protobuf group', this.pos)
       }
       const t = this.readTag()
       const fn = t >>> 3
@@ -759,7 +810,7 @@ export class ProtoReader {
         const expected = groupStack.pop()
         if (expected !== 0 && fn !== expected) {
           fail(
-            'invalid-wire-type',
+            'ERR_PROTOBUF_INVALID_WIRE_TYPE',
             'Mismatched EndGroup field number',
             this.pos
           )
@@ -767,7 +818,7 @@ export class ProtoReader {
       } else if (innerWt === WireType.StartGroup) {
         if (this.depth + groupStack.length >= this.maxDepth) {
           fail(
-            'max-depth',
+            'ERR_PROTOBUF_MAX_DEPTH',
             `Group nesting exceeds maximum depth of ${this.maxDepth}`,
             this.pos
           )
@@ -806,7 +857,7 @@ export class ProtoReader {
       while (this.pos < targetEnd) {
         if (out.length >= limit) {
           fail(
-            'max-repeated',
+            'ERR_PROTOBUF_MAX_REPEATED',
             `Repeated field exceeds maximum length of ${limit}`,
             this.pos
           )
@@ -845,7 +896,7 @@ export class ProtoReader {
     const len = this.#readLength()
     if ((len & (stride - 1)) !== 0) {
       fail(
-        'truncated',
+        'ERR_PROTOBUF_TRUNCATED',
         `Packed fixed field byte length is not a multiple of ${stride}`,
         this.pos
       )
@@ -853,7 +904,7 @@ export class ProtoReader {
     const count = stride === 4 ? len >>> 2 : len >>> 3
     if (out.length + count > this.maxRepeatedLength) {
       fail(
-        'max-repeated',
+        'ERR_PROTOBUF_MAX_REPEATED',
         `Repeated field exceeds maximum length of ${this.maxRepeatedLength}`,
         this.pos
       )
