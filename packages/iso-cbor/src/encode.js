@@ -49,6 +49,7 @@ const MIN_NEGINT64 = -0x1_0000_0000_0000_0000n // -2^64
  * @property {boolean} allowSimpleValues
  * @property {number} maxDepth
  * @property {TagEncoder | undefined} encodeTag
+ * @property {((value: unknown) => Uint8Array | undefined) | undefined} [encodeCid]
  */
 
 /** @type {ResolvedEncodeConfig} */
@@ -67,6 +68,7 @@ const DEFAULT_CONFIG = {
   allowSimpleValues: true,
   maxDepth: 128,
   encodeTag: undefined,
+  encodeCid: undefined,
 }
 
 /** @type {WeakMap<EncodeOptions, ResolvedEncodeConfig>} */
@@ -96,6 +98,7 @@ function resolveConfig(options) {
     allowSimpleValues: options.allowSimpleValues ?? true,
     maxDepth: options.maxDepth ?? 128,
     encodeTag: options.encodeTag,
+    encodeCid: undefined,
   }
   if (Object.isFrozen(options)) {
     configCache.set(options, cfg)
@@ -199,6 +202,68 @@ function putHeadNum(state, major, arg) {
     buf[p++] = lo & 0xff
   }
   state.pos = p
+}
+
+/**
+ * Write a DAG-CBOR Tag 42 CID link (`0xd8 0x2a` + bstr(`0x00 || cidBytes`))
+ * directly into `state` without allocating an intermediate `0x00 || cidBytes`
+ * copy.
+ *
+ * @param {WriterState} state
+ * @param {Uint8Array} cidBytes
+ */
+function putCidTag(state, cidBytes) {
+  const len = cidBytes.length
+  const totalLen = len + 1
+  if (totalLen >= 4096) {
+    if (state.pos + 12 > state.buf.length) ensure(state, 12)
+    state.buf[state.pos++] = 0xd8
+    state.buf[state.pos++] = 42
+    putHeadNum(state, 2, totalLen)
+    state.buf[state.pos++] = 0x00
+    if (state.pos > 0) {
+      let piece
+      if (state.usesScratch) {
+        piece = state.buf.slice(0, state.pos)
+      } else {
+        piece = state.buf.subarray(0, state.pos)
+        state.buf = state.buf.subarray(state.pos)
+        state.view = null
+      }
+      if (state.chunks === null) {
+        state.chunks = [piece]
+      } else {
+        state.chunks.push(piece)
+      }
+      state.totalLen += state.pos
+      state.pos = 0
+    }
+    if (state.chunks === null) {
+      state.chunks = [cidBytes]
+    } else {
+      state.chunks.push(cidBytes)
+    }
+    state.totalLen += len
+    return
+  }
+  if (state.pos + 12 + len > state.buf.length) ensure(state, 12 + len)
+  const buf = state.buf
+  let p = state.pos
+  buf[p++] = 0xd8
+  buf[p++] = 42
+  if (totalLen < 24) {
+    buf[p++] = 0x40 | totalLen
+  } else if (totalLen < 0x100) {
+    buf[p++] = 0x58
+    buf[p++] = totalLen
+  } else {
+    buf[p++] = 0x59
+    buf[p++] = totalLen >>> 8
+    buf[p++] = totalLen & 0xff
+  }
+  buf[p++] = 0x00
+  buf.set(cidBytes, p)
+  state.pos = p + len
 }
 
 /**
@@ -628,6 +693,25 @@ function writeValue(state, val, depth) {
         }
         return
       }
+      if (cfg.encodeCid !== undefined) {
+        const cidBytes = cfg.encodeCid(val)
+        if (cidBytes !== undefined) {
+          if (cidBytes.length === 0) {
+            throw new CborError(
+              'invalid-tag',
+              'CID link bytes must be non-empty'
+            )
+          }
+          if (depth + 1 > cfg.maxDepth) {
+            throw new CborError(
+              'max-depth',
+              `CBOR encoding exceeded maximum depth of ${cfg.maxDepth}`
+            )
+          }
+          putCidTag(state, cidBytes)
+          return
+        }
+      }
       if (cfg.encodeTag !== undefined) {
         const tagged = cfg.encodeTag(val)
         if (tagged !== undefined) {
@@ -845,6 +929,17 @@ function encodeInternal(value, cfg, initialDepth) {
       scratchInUse = false
     }
   }
+}
+
+/**
+ * Internal entry point for pre-resolved configs (e.g. `iso-cbor/dag`).
+ *
+ * @param {unknown} value
+ * @param {ResolvedEncodeConfig} cfg
+ * @returns {Uint8Array}
+ */
+export function encodeResolved(value, cfg) {
+  return encodeInternal(value, cfg, 0)
 }
 
 /**
