@@ -12,6 +12,15 @@ import type { Compute, Emitter } from '@wagmi/core/internal'
 import type { Chain, NonceManager } from 'viem'
 import type { Address, LocalAccount } from 'viem/accounts'
 
+export type LedgerErrorCode =
+  | 'ERR_LEDGER_NOT_SUPPORTED'
+  | 'ERR_LEDGER_APP_NOT_OPEN'
+  | 'ERR_LEDGER_LOCKED'
+  | 'ERR_LEDGER_WRONG_APP'
+  | 'ERR_LEDGER_BLIND_SIGNING_DISABLED'
+  | 'ERR_LEDGER_TRANSPORT_NOT_FOUND'
+  | 'ERR_LEDGER_MALFORMED_SIGNATURE'
+
 export type LedgerTransportType = _LedgerTransport.default
 export type LedgerEthAppType = _Eth.default
 export type LedgerEthAppClass = typeof _Eth.default

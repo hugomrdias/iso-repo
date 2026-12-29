@@ -1,6 +1,7 @@
 import _TransportWebHID from '@ledgerhq/hw-transport-webhid'
 import { ChainNotConfiguredError, createConnector } from '@wagmi/core'
 import { createWalletClient, getAddress } from 'viem'
+import { LedgerError } from './errors.js'
 import {
   Eth,
   ledgerToAccount,
@@ -115,7 +116,10 @@ export function ledger({
       async setup() {
         const isSupported = await TransportWebHID.isSupported()
         if (!isSupported) {
-          throw new Error('Ledger is not supported')
+          throw new LedgerError(
+            'ERR_LEDGER_NOT_SUPPORTED',
+            'Ledger is not supported'
+          )
         }
       },
 
@@ -126,7 +130,8 @@ export function ledger({
           const eth = await this.getEth()
           const appConfig = await eth.getAppConfiguration()
           if (forceBlindSigning && appConfig.arbitraryDataEnabled === 0) {
-            throw new Error(
+            throw new LedgerError(
+              'ERR_LEDGER_BLIND_SIGNING_DISABLED',
               'Blind signing is not enabled on your Ledger device'
             )
           }
@@ -161,8 +166,30 @@ export function ledger({
             error instanceof TransportStatusError &&
             error.statusCode === 25873
           ) {
-            throw new Error(
-              'Open the Ethereum app on your Ledger device to continue'
+            throw new LedgerError(
+              'ERR_LEDGER_APP_NOT_OPEN',
+              'Open the Ethereum app on your Ledger device to continue',
+              { cause: error }
+            )
+          }
+          if (
+            error instanceof TransportStatusError &&
+            error.statusCode === 0x5515
+          ) {
+            throw new LedgerError(
+              'ERR_LEDGER_LOCKED',
+              'Ledger device is locked',
+              { cause: error }
+            )
+          }
+          if (
+            error instanceof TransportStatusError &&
+            error.statusCode === 0x6d02
+          ) {
+            throw new LedgerError(
+              'ERR_LEDGER_WRONG_APP',
+              'Wrong application selected',
+              { cause: error }
             )
           }
           throw error
@@ -207,7 +234,10 @@ export function ledger({
         const eth = await this.getEth()
         const viemTransport = config.transports?.[chain.id]
         if (!viemTransport) {
-          throw new Error('Viem Transport not found')
+          throw new LedgerError(
+            'ERR_LEDGER_TRANSPORT_NOT_FOUND',
+            'Viem Transport not found'
+          )
         }
         return createWalletClient({
           transport: viemTransport,

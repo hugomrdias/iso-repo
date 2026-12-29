@@ -11,6 +11,7 @@ import {
   stringToHex,
 } from 'viem'
 import { serializeSignature, toAccount } from 'viem/accounts'
+import { LedgerError } from './errors.js'
 
 /**
  * @import {LedgerEthAppClass, LedgerToAccountParameters, LedgerAccount, LedgerEthAppType, MessageTypeProperty} from './types.ts'
@@ -88,18 +89,31 @@ export async function ledgerToAccount({
     publicKey = /** @type {Hex} */ (getAddressResult.publicKey)
     const appConfig = await eth.getAppConfiguration()
     if (forceBlindSigning && appConfig.arbitraryDataEnabled === 0) {
-      throw new Error('Blind signing is not enabled on your Ledger device')
+      throw new LedgerError(
+        'ERR_LEDGER_BLIND_SIGNING_DISABLED',
+        'Blind signing is not enabled on your Ledger device'
+      )
     }
   } catch (error) {
     // Ledger device: UNKNOWN_ERROR (0x6511)
     if (error instanceof TransportStatusError && error.statusCode === 0x6511) {
-      throw new Error('Open the Ethereum app on your Ledger device to continue')
+      throw new LedgerError(
+        'ERR_LEDGER_APP_NOT_OPEN',
+        'Open the Ethereum app on your Ledger device to continue',
+        { cause: error }
+      )
     }
     if (error instanceof TransportStatusError && error.statusCode === 0x5515) {
-      throw new Error('Ledger device is locked')
+      throw new LedgerError('ERR_LEDGER_LOCKED', 'Ledger device is locked', {
+        cause: error,
+      })
     }
     if (error instanceof TransportStatusError && error.statusCode === 0x6d02) {
-      throw new Error('Wrong application selected')
+      throw new LedgerError(
+        'ERR_LEDGER_WRONG_APP',
+        'Wrong application selected',
+        { cause: error }
+      )
     }
     throw error
   }
@@ -136,8 +150,10 @@ export async function ledgerToAccount({
       try {
         v = BigInt(typeof _v === 'string' ? ensureLeading0x(_v) : _v)
       } catch (err) {
-        throw new Error(
-          `Ledger signature \`v\` was malformed and couldn't be parsed \`${_v}\` (Original error: ${err})`
+        throw new LedgerError(
+          'ERR_LEDGER_MALFORMED_SIGNATURE',
+          `Ledger signature \`v\` was malformed and couldn't be parsed \`${_v}\``,
+          { cause: err }
         )
       }
 
