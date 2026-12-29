@@ -240,7 +240,8 @@ describe('RFC 4180 CSV & TSV serializer and CsvWriter', () => {
     )
     assert.throws(
       () => stringify([['a\tb']], { delimiter: '\t', quote: false }),
-      (err) => err instanceof CsvError && err.code === 'serialization-error'
+      (err) =>
+        err instanceof CsvError && err.code === 'ERR_CSV_SERIALIZATION_ERROR'
     )
 
     // CsvWriter chainable API + toBytes + reset
@@ -272,19 +273,23 @@ describe('RFC 4180 CSV & TSV serializer and CsvWriter', () => {
   it('rejects non-serializable values and malformed inputs', () => {
     assert.throws(
       () => stringify([[new Date('invalid')]]),
-      (err) => err instanceof CsvError && err.code === 'serialization-error'
+      (err) =>
+        err instanceof CsvError && err.code === 'ERR_CSV_SERIALIZATION_ERROR'
     )
     assert.throws(
       () => stringify([[Symbol('x')]]),
-      (err) => err instanceof CsvError && err.code === 'serialization-error'
+      (err) =>
+        err instanceof CsvError && err.code === 'ERR_CSV_SERIALIZATION_ERROR'
     )
     assert.throws(
       () => stringify(/** @type {any} */ (['not-a-row'])),
-      (err) => err instanceof CsvError && err.code === 'serialization-error'
+      (err) =>
+        err instanceof CsvError && err.code === 'ERR_CSV_SERIALIZATION_ERROR'
     )
     assert.throws(
       () => stringifyObjects(/** @type {any} */ ([null])),
-      (err) => err instanceof CsvError && err.code === 'serialization-error'
+      (err) =>
+        err instanceof CsvError && err.code === 'ERR_CSV_SERIALIZATION_ERROR'
     )
   })
 })

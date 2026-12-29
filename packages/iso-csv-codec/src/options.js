@@ -133,7 +133,7 @@ export function validateLimit(value, fallback, name) {
     (value !== Number.POSITIVE_INFINITY && !Number.isSafeInteger(value))
   ) {
     throw new CsvError(
-      'invalid-options',
+      'ERR_CSV_INVALID_OPTIONS',
       `${name} must be a positive safe integer or Infinity`
     )
   }
@@ -155,12 +155,15 @@ function resolveChar(value, fallback, allowEmpty, deny1, deny2, name) {
   if (value === undefined) return fallback
   if (allowEmpty && (value === false || value === '')) return ''
   if (typeof value !== 'string' || value.length !== 1) {
-    throw new CsvError('invalid-options', `${name} must be a single character`)
+    throw new CsvError(
+      'ERR_CSV_INVALID_OPTIONS',
+      `${name} must be a single character`
+    )
   }
   const code = value.charCodeAt(0)
   if (code === 10 || code === 13 || code === deny1 || code === deny2) {
     throw new CsvError(
-      'invalid-options',
+      'ERR_CSV_INVALID_OPTIONS',
       `${name} conflicts with delimiter, quote, or newline`
     )
   }
@@ -176,11 +179,14 @@ function resolveChar(value, fallback, allowEmpty, deny1, deny2, name) {
  */
 export function assertStringArray(value, name) {
   if (!Array.isArray(value)) {
-    throw new CsvError('invalid-options', `${name} must be an array`)
+    throw new CsvError('ERR_CSV_INVALID_OPTIONS', `${name} must be an array`)
   }
   for (let i = 0; i < value.length; i++) {
     if (typeof value[i] !== 'string') {
-      throw new CsvError('invalid-options', `${name} entries must be strings`)
+      throw new CsvError(
+        'ERR_CSV_INVALID_OPTIONS',
+        `${name} entries must be strings`
+      )
     }
   }
   return value
@@ -223,14 +229,14 @@ export function normalizeParseOptions(options) {
     skipEmptyLines !== 'greedy'
   ) {
     throw new CsvError(
-      'invalid-options',
+      'ERR_CSV_INVALID_OPTIONS',
       'skipEmptyLines must be false, true, or "greedy"'
     )
   }
 
   const cast = options?.cast
   if (cast !== undefined && typeof cast !== 'function') {
-    throw new CsvError('invalid-options', 'cast must be a function')
+    throw new CsvError('ERR_CSV_INVALID_OPTIONS', 'cast must be a function')
   }
 
   const trim = options?.trim ?? false
@@ -282,7 +288,10 @@ export function normalizeObjectOptions(options) {
 
   const transformHeader = options?.transformHeader
   if (transformHeader !== undefined && typeof transformHeader !== 'function') {
-    throw new CsvError('invalid-options', 'transformHeader must be a function')
+    throw new CsvError(
+      'ERR_CSV_INVALID_OPTIONS',
+      'transformHeader must be a function'
+    )
   }
 
   return {
@@ -317,7 +326,10 @@ export function normalizeStringifyOptions(options, defaultHeader) {
 
   const newline = options?.newline ?? '\r\n'
   if (typeof newline !== 'string' || newline.length === 0) {
-    throw new CsvError('invalid-options', 'newline must be a non-empty string')
+    throw new CsvError(
+      'ERR_CSV_INVALID_OPTIONS',
+      'newline must be a non-empty string'
+    )
   }
 
   const columns =
@@ -327,7 +339,10 @@ export function normalizeStringifyOptions(options, defaultHeader) {
 
   const formatValue = options?.formatValue
   if (formatValue !== undefined && typeof formatValue !== 'function') {
-    throw new CsvError('invalid-options', 'formatValue must be a function')
+    throw new CsvError(
+      'ERR_CSV_INVALID_OPTIONS',
+      'formatValue must be a function'
+    )
   }
 
   return {
@@ -378,7 +393,7 @@ export function setSafeProp(obj, key, value) {
 export function prepareHeaders(rawHeaders, cfg, rowNum) {
   const len = rawHeaders.length
   if (len > cfg.maxColumns) {
-    throw csvError('max-columns', rowNum, cfg.maxColumns + 1, 0)
+    throw csvError('ERR_CSV_MAX_COLUMNS', rowNum, cfg.maxColumns + 1, 0)
   }
 
   const transform = cfg.transformHeader
@@ -391,7 +406,8 @@ export function prepareHeaders(rawHeaders, cfg, rowNum) {
   for (let i = 0; i < len; i++) {
     const key = transform ? transform(rawHeaders[i], i) : rawHeaders[i]
     if (seen !== undefined) {
-      if (seen.has(key)) throw csvError('duplicate-header', rowNum, i + 1, 0)
+      if (seen.has(key))
+        throw csvError('ERR_CSV_DUPLICATE_HEADER', rowNum, i + 1, 0)
       seen.add(key)
     }
     if (

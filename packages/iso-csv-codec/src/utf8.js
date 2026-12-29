@@ -62,7 +62,7 @@ export function decodeCsvInput(input, maxBytes, stripBom) {
         len > maxBytes ||
         (len * 3 > maxBytes && utf8Length(input) > maxBytes)
       ) {
-        throw csvError('max-bytes')
+        throw csvError('ERR_CSV_MAX_BYTES')
       }
     }
     return stripBom && input.length > 0 && input.charCodeAt(0) === 0xfeff
@@ -72,19 +72,19 @@ export function decodeCsvInput(input, maxBytes, stripBom) {
 
   if (!(input instanceof Uint8Array)) {
     throw new CsvError(
-      'invalid-options',
+      'ERR_CSV_INVALID_OPTIONS',
       'CSV input must be a string or Uint8Array'
     )
   }
 
   if (input.byteLength > maxBytes) {
-    throw csvError('max-bytes')
+    throw csvError('ERR_CSV_MAX_BYTES')
   }
 
   try {
     return (stripBom ? utf8StripBomDecoder : utf8KeepBomDecoder).decode(input)
   } catch (cause) {
-    throw csvError('invalid-utf8', 1, 1, 0, cause)
+    throw csvError('ERR_CSV_INVALID_UTF8', 1, 1, 0, cause)
   }
 }
 

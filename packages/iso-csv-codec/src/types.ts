@@ -13,19 +13,19 @@ export type CsvInput = string | Uint8Array
  * Structured error codes thrown by {@link CsvError}.
  */
 export type CsvErrorCode =
-  | 'invalid-utf8'
-  | 'max-bytes'
-  | 'max-rows'
-  | 'max-columns'
-  | 'max-cells'
-  | 'max-field-length'
-  | 'unclosed-quote'
-  | 'unexpected-quote'
-  | 'invalid-closing-quote'
-  | 'column-mismatch'
-  | 'duplicate-header'
-  | 'invalid-options'
-  | 'serialization-error'
+  | 'ERR_CSV_INVALID_UTF8'
+  | 'ERR_CSV_MAX_BYTES'
+  | 'ERR_CSV_MAX_ROWS'
+  | 'ERR_CSV_MAX_COLUMNS'
+  | 'ERR_CSV_MAX_CELLS'
+  | 'ERR_CSV_MAX_FIELD_LENGTH'
+  | 'ERR_CSV_UNCLOSED_QUOTE'
+  | 'ERR_CSV_UNEXPECTED_QUOTE'
+  | 'ERR_CSV_INVALID_CLOSING_QUOTE'
+  | 'ERR_CSV_COLUMN_MISMATCH'
+  | 'ERR_CSV_DUPLICATE_HEADER'
+  | 'ERR_CSV_INVALID_OPTIONS'
+  | 'ERR_CSV_SERIALIZATION_ERROR'
 
 /**
  * Structured location attached to {@link CsvError}.
@@ -174,7 +174,7 @@ export interface CsvParseObjectsOptions<T = string> extends CsvParseOptions<T> {
    */
   headers?: true | readonly string[]
   /**
-   * Reject duplicate header names with `CsvError('duplicate-header')`.
+   * Reject duplicate header names with `CsvError('ERR_CSV_DUPLICATE_HEADER')`.
    *
    * @default false
    */

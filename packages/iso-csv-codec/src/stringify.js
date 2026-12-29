@@ -35,14 +35,17 @@ function coerceCellString(value) {
   if (value instanceof Date) {
     if (Number.isNaN(value.getTime())) {
       throw new CsvError(
-        'serialization-error',
+        'ERR_CSV_SERIALIZATION_ERROR',
         'Cannot serialize invalid Date value'
       )
     }
     return value.toISOString()
   }
   if (t === 'symbol') {
-    throw new CsvError('serialization-error', 'Cannot serialize symbol value')
+    throw new CsvError(
+      'ERR_CSV_SERIALIZATION_ERROR',
+      'Cannot serialize symbol value'
+    )
   }
   return String(value)
 }
@@ -107,7 +110,7 @@ export function formatCellString(raw, cfg, skipFormulaEscape = false) {
       const c = str.charCodeAt(i)
       if (c === delimCode || c === 10 || c === 13) {
         throw new CsvError(
-          'serialization-error',
+          'ERR_CSV_SERIALIZATION_ERROR',
           'Field contains delimiter or newline while quoting is disabled'
         )
       }
@@ -309,7 +312,10 @@ export function stringify(rows, options) {
 
   for (const row of rows) {
     if (!Array.isArray(row)) {
-      throw new CsvError('serialization-error', 'Each CSV row must be an array')
+      throw new CsvError(
+        'ERR_CSV_SERIALIZATION_ERROR',
+        'Each CSV row must be an array'
+      )
     }
     lines.push(
       formatRowLine(row, cfg, dataRow, cfg.columns, false, lines.length === 0)
@@ -344,7 +350,7 @@ export function stringifyObjects(records, options) {
   for (const record of records) {
     if (record === null || typeof record !== 'object') {
       throw new CsvError(
-        'serialization-error',
+        'ERR_CSV_SERIALIZATION_ERROR',
         'Each CSV record must be an object'
       )
     }
@@ -440,7 +446,10 @@ export class CsvWriter {
    */
   writeRow(row) {
     if (!Array.isArray(row)) {
-      throw new CsvError('serialization-error', 'Each CSV row must be an array')
+      throw new CsvError(
+        'ERR_CSV_SERIALIZATION_ERROR',
+        'Each CSV row must be an array'
+      )
     }
     this.#ensureHeader()
     this.#lines.push(
@@ -477,7 +486,7 @@ export class CsvWriter {
   writeObject(record) {
     if (record === null || typeof record !== 'object') {
       throw new CsvError(
-        'serialization-error',
+        'ERR_CSV_SERIALIZATION_ERROR',
         'Each CSV record must be an object'
       )
     }
