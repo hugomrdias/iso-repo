@@ -13,6 +13,7 @@ on:
   push:
     branches:
       - main
+
 jobs:
   release:
     runs-on: ubuntu-latest
@@ -23,13 +24,16 @@ jobs:
       - uses: googleapis/release-please-action@v5
         id: release
         with:
-          # needs to be personal token so release PRs can run workflows
+          # Personal token so the release PR triggers CI workflows.
           token: ${{ secrets.GH_TOKEN }}
           config-file: .github/release-please-config.json
           manifest-file: .github/release-please-manifest.json
+
   npm:
     needs: release
-    if: needs.release.outputs.paths_released != '[]' && needs.release.outputs.paths_released != ''
+    if: >-
+      needs.release.outputs.paths_released != '' &&
+      needs.release.outputs.paths_released != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -41,48 +45,23 @@ jobs:
         with:
           cache: true
           save-cache: false
+      - uses: actions/cache/restore@v6
+        with:
+          path: .turbo/cache
+          key: turbo-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+          restore-keys: |
+            turbo-${{ runner.os }}-${{ runner.arch }}-
       - run: pnpm run build
-      - run: pnpm run lint
-      # The queue checks the successful step for the exact released paths.
-      - name: Publish ${{ needs.release.outputs.paths_released }}
-        env:
-          RELEASE_PATHS: ${{ needs.release.outputs.paths_released }}
-        run: |
-          mapfile -t paths < <(jq -r '.[]' <<< "$RELEASE_PATHS")
-          filters=()
-          for dir in "${paths[@]}"; do
-            [[ "$dir" =~ ^packages/[a-z0-9-]+$ && -f "$dir/package.json" ]] || exit 1
-            filters+=(--filter "./$dir")
-          done
-          (( ${#filters[@]} > 0 )) || exit 1
-          pnpm -r "${filters[@]}" --fail-if-no-match publish --access=public --publish-wait-timeout=300000 --report-summary
+      - run: pnpm -r publish --access=public --publish-wait-timeout=300000 --report-summary
+
   docs:
     needs: release
     permissions:
       contents: read
       pages: write
       id-token: write
-    if: |
-      contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-asn1') ||
-      contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-base') ||
-      contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-cbor') ||
-      contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-csv-codec') ||
-      contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-dns') ||
-      contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-hash') ||
-      contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-ip-codec') ||
-      contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-yaml-codec') ||
-      contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-filecoin') ||
-      contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-passkeys') ||
-      contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-did') ||
-      contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-signatures') ||
-      contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-web') ||
-      contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-kv') ||
-      contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-websocket') ||
-      contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-ucan') ||
-      contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-ledger') ||
-      contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-conf') ||
-      contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-effect') ||
-      contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-xml-codec') ||
-      contains(fromJson(needs.release.outputs.paths_released), 'packages/iso-protobuf') ||
-      contains(fromJson(needs.release.outputs.paths_released), 'packages/docs')
+    if: >-
+      needs.release.outputs.paths_released != '' &&
+      needs.release.outputs.paths_released != '[]' &&
+      needs.release.outputs.paths_released != '["packages/configs"]'
     uses: ./.github/workflows/reusable-docs.yml

@@ -111,58 +111,13 @@ and creating release PRs.
 
 ### What's a Release PR?
 
-Rather than continuously releasing what's landed to our default branch, release-please maintains Release PRs:
+The [Release workflow](workflows/release.yml) uses [Release Please](https://github.com/googleapis/release-please-action) to maintain a single release PR for all pending changes on `main`.
 
-Release Please maintains one PR per package. The **Release queue** workflow
-creates the `release:ready` label when it is installed on main.
+1. As commits land on `main`, Release Please updates the release PR with version bumps and changelogs for every affected package.
+2. Review and merge the release PR when ready to publish.
+3. On merge, Release Please creates individual git tags and GitHub Releases for each package, `pnpm -r publish` publishes them to npm in dependency order (waiting for npm availability between dependents), and docs deploy to GitHub Pages.
 
-1. Review the release PRs. A maintainer with write access can apply
-   `release:ready` to several at once in the GitHub PR list. This authorizes
-   automatic squash merges, including subsequent Release Please updates.
-   Remove the label from an open PR to withdraw it.
-   The label check uses the built-in token with `actions: write` to dispatch
-   **Release queue** on main. The dispatched run waits for the label check
-   to finish, then rechecks the current labels and who applied them.
-2. The queue waits for the release branch to include the latest commit on
-   main, even if CI already passed. It checks CI on the updated head,
-   mergeability and release files before merging one PR at a time. If a runtime dependency
-   has an open release PR, label that PR too or its dependents will wait.
-   For example, select both `iso-ip-codec` and `iso-dns` to release them in order.
-   Unrelated selected packages can proceed while a dependency is unselected.
-3. Release Please tags the merge. The npm job publishes only the reported
-   paths and waits up to five minutes per version for npm metadata and tarball
-   availability. The queue clears the merged PR's label after the Release run
-   and its corresponding publication step succeed, then considers the next PR.
-
-Open the **Release queue** run summary to see what happened. If a dependency
-is missing `release:ready`, the summary links to its PR. Review that PR before
-adding the label. Dependencies marked **Already queued** need no extra label.
-
-### Recovering a release
-
-If only the single-package publish step fails or times out, the queue reads
-the exact package name and version from the merge commit. It checks npm's
-install metadata and requires HTTP 200 from the corresponding npm tarball.
-It checks immediately, then retries after delays of 15, 30 and 60 seconds.
-Once confirmed, the queue clears the label and continues without uploading
-again. The original Release run still shows a failure.
-
-If npm has not confirmed the upload, the label stays in place. The next
-queue event checks again. Use **Actions → Release queue → Run workflow**
-on main to trigger another check. For other failures, including failed
-builds, documentation deployments or multi-package uploads, inspect the
-Release run for the merge SHA and rerun **failed jobs** after fixing the
-cause. Never force a republish.
-
-Do not manually merge releases or remove a merged PR's label while the
-queue is running. If the run was skipped or lost, verify the GitHub release,
-npm version and tarball manually before clearing the merged PR's label.
-
-The existing `GH_TOKEN` must be able to read Actions runs, issue events and
-collaborator permissions, manage PR labels and merge PRs. The queue accepts
-only same-repository Release Please branches opened by the repository owner.
-It executes only scripts checked out from main. Run the queue tests with
-`node --test .github/scripts/release-queue.test.mjs`.
+If a publish job fails partway through, inspect the **Release** run for that merge commit and rerun the failed job once the cause is fixed.
 
 ### How should I write my commits?
 
