@@ -67,7 +67,7 @@ function readUnquotedFieldInMixedRow(src, start, len, cfg, rowNum, colNum) {
       break
     }
     if (strictQuotes && c === quoteCode) {
-      throw csvError('unexpected-quote', rowNum, colNum, i)
+      throw csvError('ERR_CSV_UNEXPECTED_QUOTE', rowNum, colNum, i)
     }
     i++
   }
@@ -76,7 +76,7 @@ function readUnquotedFieldInMixedRow(src, start, len, cfg, rowNum, colNum) {
     ? sliceTrimmed(src, start, i, cfg.trimTab)
     : src.slice(start, i)
   if (value.length > cfg.maxFieldLength) {
-    throw csvError('max-field-length', rowNum, colNum, start)
+    throw csvError('ERR_CSV_MAX_FIELD_LENGTH', rowNum, colNum, start)
   }
   return { value, nextPos, term, quoted: false }
 }
@@ -101,11 +101,11 @@ function readQuotedField(src, quoteStart, len, cfg, rowNum, colNum) {
   let q = src.indexOf(quoteChar, quoteStart + 1)
   if (q === -1) {
     if (cfg.strictQuotes) {
-      throw csvError('unclosed-quote', rowNum, colNum, quoteStart)
+      throw csvError('ERR_CSV_UNCLOSED_QUOTE', rowNum, colNum, quoteStart)
     }
     const raw = src.slice(quoteStart + 1, len)
     if (raw.length > maxFieldLength) {
-      throw csvError('max-field-length', rowNum, colNum, quoteStart)
+      throw csvError('ERR_CSV_MAX_FIELD_LENGTH', rowNum, colNum, quoteStart)
     }
     return { value: raw, nextPos: len, term: TERM_EOF, quoted: true }
   }
@@ -116,7 +116,7 @@ function readQuotedField(src, quoteStart, len, cfg, rowNum, colNum) {
 
   if (q + 1 >= len || src.charCodeAt(q + 1) !== quoteCode) {
     if (q - (quoteStart + 1) > maxFieldLength) {
-      throw csvError('max-field-length', rowNum, colNum, quoteStart)
+      throw csvError('ERR_CSV_MAX_FIELD_LENGTH', rowNum, colNum, quoteStart)
     }
     value = src.slice(quoteStart + 1, q)
     afterQuote = q + 1
@@ -125,17 +125,17 @@ function readQuotedField(src, quoteStart, len, cfg, rowNum, colNum) {
     let out = ''
     while (true) {
       if (out.length + (q - segStart) + 1 > maxFieldLength) {
-        throw csvError('max-field-length', rowNum, colNum, quoteStart)
+        throw csvError('ERR_CSV_MAX_FIELD_LENGTH', rowNum, colNum, quoteStart)
       }
       out += src.slice(segStart, q) + quoteChar
       segStart = q + 2
       q = src.indexOf(quoteChar, segStart)
       if (q === -1) {
         if (cfg.strictQuotes) {
-          throw csvError('unclosed-quote', rowNum, colNum, quoteStart)
+          throw csvError('ERR_CSV_UNCLOSED_QUOTE', rowNum, colNum, quoteStart)
         }
         if (out.length + (len - segStart) > maxFieldLength) {
-          throw csvError('max-field-length', rowNum, colNum, quoteStart)
+          throw csvError('ERR_CSV_MAX_FIELD_LENGTH', rowNum, colNum, quoteStart)
         }
         return {
           value: out + src.slice(segStart, len),
@@ -146,7 +146,7 @@ function readQuotedField(src, quoteStart, len, cfg, rowNum, colNum) {
       }
       if (q + 1 >= len || src.charCodeAt(q + 1) !== quoteCode) {
         if (out.length + (q - segStart) > maxFieldLength) {
-          throw csvError('max-field-length', rowNum, colNum, quoteStart)
+          throw csvError('ERR_CSV_MAX_FIELD_LENGTH', rowNum, colNum, quoteStart)
         }
         value = out + src.slice(segStart, q)
         afterQuote = q + 1
@@ -182,7 +182,7 @@ function readQuotedField(src, quoteStart, len, cfg, rowNum, colNum) {
   }
 
   if (cfg.strictQuotes) {
-    throw csvError('invalid-closing-quote', rowNum, colNum, k)
+    throw csvError('ERR_CSV_INVALID_CLOSING_QUOTE', rowNum, colNum, k)
   }
 
   const tail = readUnquotedFieldInMixedRow(
@@ -195,7 +195,7 @@ function readQuotedField(src, quoteStart, len, cfg, rowNum, colNum) {
   )
   const combined = value + tail.value
   if (combined.length > maxFieldLength) {
-    throw csvError('max-field-length', rowNum, colNum, quoteStart)
+    throw csvError('ERR_CSV_MAX_FIELD_LENGTH', rowNum, colNum, quoteStart)
   }
   return {
     value: combined,
@@ -260,8 +260,10 @@ function parseQuotedRowToArray(
   let col = 0
 
   while (true) {
-    if (col >= maxColumns) throw csvError('max-columns', rowNum, col + 1, p)
-    if (col >= remainingCells) throw csvError('max-cells', rowNum, col + 1, p)
+    if (col >= maxColumns)
+      throw csvError('ERR_CSV_MAX_COLUMNS', rowNum, col + 1, p)
+    if (col >= remainingCells)
+      throw csvError('ERR_CSV_MAX_CELLS', rowNum, col + 1, p)
 
     const field = readMixedRowField(src, p, len, cfg, rowNum, col + 1)
     row.push(
@@ -298,7 +300,7 @@ function fillMissingColumns(
   offset
 ) {
   if (cfg.strictColumnCount) {
-    throw csvError('column-mismatch', errorRowNum, startCol, offset)
+    throw csvError('ERR_CSV_COLUMN_MISMATCH', errorRowNum, startCol, offset)
   }
   const cast = cfg.cast
   for (let i = startCol; i < keys.length; i++) {
@@ -347,7 +349,7 @@ function parseQuotedRowToObject(
 
   while (true) {
     if (col >= maxColumns) {
-      throw csvError('max-columns', errorRowNum, col + 1, p)
+      throw csvError('ERR_CSV_MAX_COLUMNS', errorRowNum, col + 1, p)
     }
 
     const field = readMixedRowField(src, p, len, cfg, errorRowNum, col + 1)
@@ -365,7 +367,7 @@ function parseQuotedRowToObject(
       if (hasUnsafeHeader) setSafeProp(record, key, val)
       else record[key] = val
     } else if (strictCols) {
-      throw csvError('column-mismatch', errorRowNum, col + 1, p)
+      throw csvError('ERR_CSV_COLUMN_MISMATCH', errorRowNum, col + 1, p)
     }
 
     col++
@@ -471,7 +473,8 @@ export function parse(input, options) {
       }
 
       const rowNum = rows.length + 1
-      if (rows.length >= maxRows) throw csvError('max-rows', rowNum, 1, pos)
+      if (rows.length >= maxRows)
+        throw csvError('ERR_CSV_MAX_ROWS', rowNum, 1, pos)
       if (nextDelim !== -1 && nextDelim < pos) {
         nextDelim = src.indexOf(delimChar, pos)
       }
@@ -507,7 +510,8 @@ export function parse(input, options) {
       nextPos = afterLine
     } else {
       const rowNum = rows.length + 1
-      if (rows.length >= maxRows) throw csvError('max-rows', rowNum, 1, pos)
+      if (rows.length >= maxRows)
+        throw csvError('ERR_CSV_MAX_ROWS', rowNum, 1, pos)
       const res = parseQuotedRowToArray(
         src,
         pos,
@@ -524,7 +528,12 @@ export function parse(input, options) {
     if (strictCols) {
       if (expectedCols === -1) expectedCols = row.length
       else if (row.length !== expectedCols) {
-        throw csvError('column-mismatch', rows.length + 1, row.length, pos)
+        throw csvError(
+          'ERR_CSV_COLUMN_MISMATCH',
+          rows.length + 1,
+          row.length,
+          pos
+        )
       }
     }
 
@@ -676,10 +685,10 @@ export function parseObjects(input, options) {
     const dataRowNum = records.length + 1
     const errorRowNum = records.length + headerRowOffset
     if (records.length >= maxRows) {
-      throw csvError('max-rows', errorRowNum, 1, pos)
+      throw csvError('ERR_CSV_MAX_ROWS', errorRowNum, 1, pos)
     }
     if (totalCells + headerCount > maxCells) {
-      throw csvError('max-cells', errorRowNum, 1, pos)
+      throw csvError('ERR_CSV_MAX_CELLS', errorRowNum, 1, pos)
     }
 
     if (!isUnquotedLine) {
@@ -730,14 +739,24 @@ export function parseObjects(input, options) {
 
       if (hasExtra) {
         if (strictCols) {
-          throw csvError('column-mismatch', errorRowNum, headerCount + 1, p)
+          throw csvError(
+            'ERR_CSV_COLUMN_MISMATCH',
+            errorRowNum,
+            headerCount + 1,
+            p
+          )
         }
         if (lineEnd - p >= maxColumns - headerCount) {
           let extraCol = headerCount
           let ep = p
           while (true) {
             if (extraCol >= maxColumns) {
-              throw csvError('max-columns', errorRowNum, extraCol + 1, ep)
+              throw csvError(
+                'ERR_CSV_MAX_COLUMNS',
+                errorRowNum,
+                extraCol + 1,
+                ep
+              )
             }
             if (nextDelim !== -1 && nextDelim < ep) {
               nextDelim = src.indexOf(delimChar, ep)
@@ -749,7 +768,7 @@ export function parseObjects(input, options) {
         }
       } else if (col < headerCount) {
         if (strictCols) {
-          throw csvError('column-mismatch', errorRowNum, col, pos)
+          throw csvError('ERR_CSV_COLUMN_MISMATCH', errorRowNum, col, pos)
         }
         for (; col < headerCount; col++) record[keys[col]] = ''
       }
@@ -769,7 +788,12 @@ export function parseObjects(input, options) {
       nextDelim = res.nextDelim
       const rawRow = res.row
       if (strictCols && rawRow.length !== headerCount) {
-        throw csvError('column-mismatch', errorRowNum, rawRow.length, pos)
+        throw csvError(
+          'ERR_CSV_COLUMN_MISMATCH',
+          errorRowNum,
+          rawRow.length,
+          pos
+        )
       }
       for (let i = 0; i < headerCount; i++) {
         const key = keys[i]

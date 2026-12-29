@@ -99,10 +99,10 @@ export function parseUnquotedLine(
 
   while (true) {
     if (col >= maxColumns) {
-      throw csvError('max-columns', rowNum, col + 1, baseOffset + p)
+      throw csvError('ERR_CSV_MAX_COLUMNS', rowNum, col + 1, baseOffset + p)
     }
     if (col >= remainingCells) {
-      throw csvError('max-cells', rowNum, col + 1, baseOffset + p)
+      throw csvError('ERR_CSV_MAX_CELLS', rowNum, col + 1, baseOffset + p)
     }
     if (delim !== -1 && delim < p) {
       delim = src.indexOf(delimChar, p)
@@ -110,7 +110,12 @@ export function parseUnquotedLine(
     const end = delim === -1 || delim >= lineEnd ? lineEnd : delim
     const raw = trim ? sliceTrimmed(src, p, end, trimTab) : src.slice(p, end)
     if (checkLen && raw.length > maxFieldLength) {
-      throw csvError('max-field-length', rowNum, col + 1, baseOffset + p)
+      throw csvError(
+        'ERR_CSV_MAX_FIELD_LENGTH',
+        rowNum,
+        col + 1,
+        baseOffset + p
+      )
     }
     row.push(
       cast === undefined

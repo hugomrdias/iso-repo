@@ -245,15 +245,16 @@ describe('RFC 4180 CSV & TSV conformance', () => {
     // strictCsvOptions rejects ragged rows and duplicate headers
     assert.throws(
       () => parseObjects('a,b,c\n1,2\n', strictCsvOptions),
-      (err) => err instanceof CsvError && err.code === 'column-mismatch'
+      (err) => err instanceof CsvError && err.code === 'ERR_CSV_COLUMN_MISMATCH'
     )
     assert.throws(
       () => parseObjects('a,b\n1,2,3\n', strictCsvOptions),
-      (err) => err instanceof CsvError && err.code === 'column-mismatch'
+      (err) => err instanceof CsvError && err.code === 'ERR_CSV_COLUMN_MISMATCH'
     )
     assert.throws(
       () => parseObjects('a,a\n1,2\n', strictCsvOptions),
-      (err) => err instanceof CsvError && err.code === 'duplicate-header'
+      (err) =>
+        err instanceof CsvError && err.code === 'ERR_CSV_DUPLICATE_HEADER'
     )
 
     // Round-trip complex rows through stringify -> parse

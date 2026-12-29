@@ -314,7 +314,7 @@ describe('Streaming CsvScanner, iterables, and Web TransformStreams', () => {
       collectStream(
         toReadableStream(['"unclosed']).pipeThrough(createCsvParseStream())
       ),
-      (err) => err instanceof CsvError && err.code === 'unclosed-quote'
+      (err) => err instanceof CsvError && err.code === 'ERR_CSV_UNCLOSED_QUOTE'
     )
   })
 
@@ -401,7 +401,7 @@ describe('Streaming CsvScanner, iterables, and Web TransformStreams', () => {
     )
     assert.throws(
       () => [...streamRowsSync(['a,\uD83D', '\uDE80'], { maxBytes: 5 })],
-      (err) => err instanceof CsvError && err.code === 'max-bytes'
+      (err) => err instanceof CsvError && err.code === 'ERR_CSV_MAX_BYTES'
     )
     // Unpaired trailing high surrogate at EOF counts as 3 UTF-8 bytes ('a,' + 3 = 5)
     assert.deepEqual(
@@ -410,7 +410,7 @@ describe('Streaming CsvScanner, iterables, and Web TransformStreams', () => {
     )
     assert.throws(
       () => [...streamRowsSync(['a,\uD83D'], { maxBytes: 4 })],
-      (err) => err instanceof CsvError && err.code === 'max-bytes'
+      (err) => err instanceof CsvError && err.code === 'ERR_CSV_MAX_BYTES'
     )
 
     // Interior UTF-8 BOM in a Uint8Array chunk after an earlier string chunk must NOT be stripped
@@ -448,7 +448,8 @@ describe('Streaming CsvScanner, iterables, and Web TransformStreams', () => {
           maxFieldLength: 2,
         }),
       ],
-      (err) => err instanceof CsvError && err.code === 'max-field-length'
+      (err) =>
+        err instanceof CsvError && err.code === 'ERR_CSV_MAX_FIELD_LENGTH'
     )
     assert.deepEqual(
       [...streamRowsSync(['a ', 'b\n'], { trim: true, maxFieldLength: 3 })],

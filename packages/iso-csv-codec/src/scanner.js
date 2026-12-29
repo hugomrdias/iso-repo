@@ -175,12 +175,12 @@ export class CsvScanner {
     if (maxBytes === Number.POSITIVE_INFINITY) return
     this.#totalBytes += n
     if (this.#totalBytes > maxBytes) {
-      throw this.#err('max-bytes', this.#offset + offsetDelta)
+      throw this.#err('ERR_CSV_MAX_BYTES', this.#offset + offsetDelta)
     }
   }
 
   /**
-   * Flush pending UTF-8 bytes from `#decoder`, throwing `invalid-utf8` on error.
+   * Flush pending UTF-8 bytes from `#decoder`, throwing `ERR_CSV_INVALID_UTF8` on error.
    *
    * @returns {string}
    */
@@ -190,7 +190,7 @@ export class CsvScanner {
     try {
       return this.#decoder.decode()
     } catch (cause) {
-      throw this.#err('invalid-utf8', this.#offset, cause)
+      throw this.#err('ERR_CSV_INVALID_UTF8', this.#offset, cause)
     }
   }
 
@@ -218,7 +218,10 @@ export class CsvScanner {
    */
   *updateIter(chunk) {
     if (this.#finished) {
-      throw new CsvError('invalid-options', 'CsvScanner has already finished')
+      throw new CsvError(
+        'ERR_CSV_INVALID_OPTIONS',
+        'CsvScanner has already finished'
+      )
     }
 
     const cfg = this.#cfg
@@ -252,7 +255,7 @@ export class CsvScanner {
           this.#addBytes(str.length > remaining ? str.length : utf8Length(str))
         }
         if (heldSurrogate && this.#totalBytes + 3 > cfg.maxBytes) {
-          throw this.#err('max-bytes', this.#offset + str.length)
+          throw this.#err('ERR_CSV_MAX_BYTES', this.#offset + str.length)
         }
       }
     } else if (chunk instanceof Uint8Array) {
@@ -278,12 +281,12 @@ export class CsvScanner {
         decoded = this.#decoder.decode(chunk, { stream: true })
         this.#decoderDirty = true
       } catch (cause) {
-        throw this.#err('invalid-utf8', this.#offset, cause)
+        throw this.#err('ERR_CSV_INVALID_UTF8', this.#offset, cause)
       }
       text = prefix.length > 0 ? prefix + decoded : decoded
     } else {
       throw new CsvError(
-        'invalid-options',
+        'ERR_CSV_INVALID_OPTIONS',
         'CSV chunk must be a string or Uint8Array'
       )
     }
@@ -332,7 +335,7 @@ export class CsvScanner {
     }
     if (state === STATE_QUOTED) {
       if (cfg.strictQuotes) {
-        throw this.#err('unclosed-quote', this.#fieldStartOffset)
+        throw this.#err('ERR_CSV_UNCLOSED_QUOTE', this.#fieldStartOffset)
       }
       this.#pushField(this.#fieldBuf, true)
       yield this.#finalizeCurrentRow(this.#fieldStartOffset)
@@ -384,7 +387,7 @@ export class CsvScanner {
    */
   #appendField(piece) {
     if (this.#fieldBuf.length + piece.length > this.#cfg.maxFieldLength) {
-      throw this.#err('max-field-length', this.#fieldStartOffset)
+      throw this.#err('ERR_CSV_MAX_FIELD_LENGTH', this.#fieldStartOffset)
     }
     this.#fieldBuf += piece
   }
@@ -421,7 +424,7 @@ export class CsvScanner {
     }
 
     if (this.#trailingWsOverflow) {
-      throw this.#err('max-field-length', this.#fieldStartOffset)
+      throw this.#err('ERR_CSV_MAX_FIELD_LENGTH', this.#fieldStartOffset)
     }
 
     if (this.#trailingWsBuf.length > 0) {
@@ -453,10 +456,20 @@ export class CsvScanner {
     const col = this.#rowFields.length
     const rowNum = this.#emittedRows + 1
     if (col >= cfg.maxColumns) {
-      throw csvError('max-columns', rowNum, col + 1, this.#fieldStartOffset)
+      throw csvError(
+        'ERR_CSV_MAX_COLUMNS',
+        rowNum,
+        col + 1,
+        this.#fieldStartOffset
+      )
     }
     if (this.#totalCells + col + 1 > cfg.maxCells) {
-      throw csvError('max-cells', rowNum, col + 1, this.#fieldStartOffset)
+      throw csvError(
+        'ERR_CSV_MAX_CELLS',
+        rowNum,
+        col + 1,
+        this.#fieldStartOffset
+      )
     }
     this.#rowFields.push(
       cfg.cast === undefined
@@ -482,12 +495,12 @@ export class CsvScanner {
     const cfg = this.#cfg
     const rowNum = this.#emittedRows + 1
     if (this.#emittedRows >= cfg.maxRows) {
-      throw csvError('max-rows', rowNum, 1, rowOffset)
+      throw csvError('ERR_CSV_MAX_ROWS', rowNum, 1, rowOffset)
     }
     if (cfg.strictColumnCount) {
       if (this.#expectedCols === -1) this.#expectedCols = row.length
       else if (row.length !== this.#expectedCols) {
-        throw csvError('column-mismatch', rowNum, row.length, rowOffset)
+        throw csvError('ERR_CSV_COLUMN_MISMATCH', rowNum, row.length, rowOffset)
       }
     }
     this.#emittedRows++
@@ -625,7 +638,7 @@ export class CsvScanner {
 
             const rowNum = this.#emittedRows + 1
             if (this.#emittedRows >= cfg.maxRows) {
-              throw csvError('max-rows', rowNum, 1, baseOffset + pos)
+              throw csvError('ERR_CSV_MAX_ROWS', rowNum, 1, baseOffset + pos)
             }
             if (nextDelim !== -1 && nextDelim < pos) {
               nextDelim = text.indexOf(delimChar, pos)
@@ -756,7 +769,7 @@ export class CsvScanner {
             break
           }
           if (!isRelaxed && hasQuote && strictQuotes && c === quoteCode) {
-            throw this.#err('unexpected-quote', baseOffset + pos)
+            throw this.#err('ERR_CSV_UNEXPECTED_QUOTE', baseOffset + pos)
           }
           pos++
         }
@@ -833,7 +846,7 @@ export class CsvScanner {
           this.#state = STATE_TRIM_AFTER_QUOTE
           pos++
         } else if (strictQuotes) {
-          throw this.#err('invalid-closing-quote', baseOffset + pos)
+          throw this.#err('ERR_CSV_INVALID_CLOSING_QUOTE', baseOffset + pos)
         } else {
           this.#state = STATE_RELAXED_AFTER_QUOTE
         }
@@ -908,16 +921,16 @@ class ObjectRowMapper {
     const dataRowNum = this.#dataRows + 1
     const errorRowNum = this.#dataRows + this.#headerRowOffset
     if (this.#dataRows >= cfg.maxRows) {
-      throw csvError('max-rows', errorRowNum, 1, 0)
+      throw csvError('ERR_CSV_MAX_ROWS', errorRowNum, 1, 0)
     }
 
     const keys = this.#keys
     const headerCount = keys.length
     if (cfg.strictColumnCount && row.length !== headerCount) {
-      throw csvError('column-mismatch', errorRowNum, row.length, 0)
+      throw csvError('ERR_CSV_COLUMN_MISMATCH', errorRowNum, row.length, 0)
     }
     if (this.#totalCells + headerCount > cfg.maxCells) {
-      throw csvError('max-cells', errorRowNum, 1, 0)
+      throw csvError('ERR_CSV_MAX_CELLS', errorRowNum, 1, 0)
     }
 
     /** @type {Record<string, any>} */
@@ -1000,7 +1013,7 @@ function iterateSyncSource(source) {
     return source
   }
   throw new CsvError(
-    'invalid-options',
+    'ERR_CSV_INVALID_OPTIONS',
     'CSV sync source must be a string, Uint8Array, or Iterable'
   )
 }
@@ -1057,7 +1070,7 @@ async function* iterateAsyncSource(source) {
     }
   }
   throw new CsvError(
-    'invalid-options',
+    'ERR_CSV_INVALID_OPTIONS',
     'CSV stream source must be a string, Uint8Array, Iterable, AsyncIterable, or ReadableStream'
   )
 }
@@ -1389,7 +1402,10 @@ export function createCsvParseStream(options) {
 export function createCsvStringifyStream(options) {
   const outputMode = options?.output ?? 'string'
   if (outputMode !== 'string' && outputMode !== 'bytes') {
-    throw new CsvError('invalid-options', 'output must be "string" or "bytes"')
+    throw new CsvError(
+      'ERR_CSV_INVALID_OPTIONS',
+      'output must be "string" or "bytes"'
+    )
   }
 
   /** @type {ResolvedStringifyConfig} */
@@ -1427,7 +1443,7 @@ export function createCsvStringifyStream(options) {
       const isArr = Array.isArray(row)
       if (!isArr && (row === null || typeof row !== 'object')) {
         throw new CsvError(
-          'serialization-error',
+          'ERR_CSV_SERIALIZATION_ERROR',
           'Each streamed CSV entry must be an array or object'
         )
       }

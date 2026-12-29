@@ -8,23 +8,26 @@
  * @import { CsvErrorCode } from './types.js'
  */
 
+const symbol = Symbol.for('iso-repo/csv-error')
+
 /** @type {Readonly<Record<CsvErrorCode, string>>} */
 const ERROR_MESSAGES = {
-  'invalid-utf8': 'CSV input is not valid UTF-8',
-  'max-bytes': 'CSV input exceeds maximum byte length',
-  'max-rows': 'CSV input exceeds maximum row count',
-  'max-columns': 'CSV row exceeds maximum column count',
-  'max-cells': 'CSV input exceeds maximum cell count',
-  'max-field-length': 'CSV field exceeds maximum length',
-  'unclosed-quote': 'Unclosed quoted CSV field',
-  'unexpected-quote': 'Unexpected quote character inside unquoted CSV field',
-  'invalid-closing-quote':
+  ERR_CSV_INVALID_UTF8: 'CSV input is not valid UTF-8',
+  ERR_CSV_MAX_BYTES: 'CSV input exceeds maximum byte length',
+  ERR_CSV_MAX_ROWS: 'CSV input exceeds maximum row count',
+  ERR_CSV_MAX_COLUMNS: 'CSV row exceeds maximum column count',
+  ERR_CSV_MAX_CELLS: 'CSV input exceeds maximum cell count',
+  ERR_CSV_MAX_FIELD_LENGTH: 'CSV field exceeds maximum length',
+  ERR_CSV_UNCLOSED_QUOTE: 'Unclosed quoted CSV field',
+  ERR_CSV_UNEXPECTED_QUOTE:
+    'Unexpected quote character inside unquoted CSV field',
+  ERR_CSV_INVALID_CLOSING_QUOTE:
     'Unexpected character after closing quote in CSV field',
-  'column-mismatch':
+  ERR_CSV_COLUMN_MISMATCH:
     'CSV row column count does not match expected column count',
-  'duplicate-header': 'Duplicate CSV header column detected',
-  'invalid-options': 'Invalid CSV option',
-  'serialization-error': 'CSV serialization error',
+  ERR_CSV_DUPLICATE_HEADER: 'Duplicate CSV header column detected',
+  ERR_CSV_INVALID_OPTIONS: 'Invalid CSV option',
+  ERR_CSV_SERIALIZATION_ERROR: 'CSV serialization error',
 }
 
 /**
@@ -59,7 +62,22 @@ export class CsvError extends Error {
     this.column = details?.column ?? 1
     this.offset = details?.offset ?? 0
   }
+
+  /**
+   * Cross-realm and dual-package-safe type guard for {@link CsvError}.
+   *
+   * @param {unknown} value
+   * @returns {value is CsvError}
+   */
+  static is(value) {
+    return (
+      value instanceof CsvError ||
+      (typeof value === 'object' && value !== null && symbol in value)
+    )
+  }
 }
+
+Object.defineProperty(CsvError.prototype, symbol, { value: true })
 
 /**
  * Create a {@link CsvError} using the canonical privacy-safe message for `code`.
