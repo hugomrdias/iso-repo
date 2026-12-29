@@ -275,7 +275,7 @@ export class WS extends TypedEventTarget {
     log('open event')
 
     if (!this.#ws) {
-      throw new TypeError('Open event before socket should never happend.')
+      throw new TypeError('Open event before socket should never happen.')
     }
 
     this.#clearConnectTimer()
