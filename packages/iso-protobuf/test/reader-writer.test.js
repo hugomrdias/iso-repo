@@ -335,4 +335,65 @@ describe('ProtoReader & ProtoWriter', () => {
       )
     }
   })
+
+  it('tracks fieldCount and enforces maxFields across submessage() trees', () => {
+    const w = new ProtoWriter()
+    w.tag(1, WireType.Varint).uint32(10)
+    w.tag(2, WireType.Bytes)
+    const tok = w.beginBytes()
+    w.tag(1, WireType.Varint).uint64(127n)
+    w.tag(2, WireType.Varint).uint64(16_384n)
+    w.tag(3, WireType.Varint).uint64(2_097_152n)
+    w.tag(4, WireType.Varint).uint64(268_435_456n)
+    w.endBytes(tok)
+    w.tag(3, WireType.Varint).uint64(0xffff_ffff_ffff_ffffn)
+
+    const bytes = w.finish()
+    const r = new ProtoReader(bytes)
+    assert.equal(r.fieldCount, 0)
+    assert.equal(fieldNumber(r.readTag()), 1)
+    assert.equal(r.uint32(), 10)
+    assert.equal(r.fieldCount, 1)
+
+    assert.equal(fieldNumber(r.readTag()), 2)
+    assert.equal(r.fieldCount, 2)
+    const child = r.submessage()
+    assert.equal(child.fieldCount, 2)
+
+    assert.equal(fieldNumber(child.readTag()), 1)
+    assert.equal(child.uint64(), 127n)
+    assert.equal(fieldNumber(child.readTag()), 2)
+    assert.equal(child.uint64(), 16_384n)
+    assert.equal(fieldNumber(child.readTag()), 3)
+    assert.equal(child.uint64(), 2_097_152n)
+    assert.equal(fieldNumber(child.readTag()), 4)
+    assert.equal(child.uint64(), 268_435_456n)
+    assert.equal(child.done, true)
+    assert.equal(child.fieldCount, 6)
+    assert.equal(r.fieldCount, 6)
+
+    assert.equal(fieldNumber(r.readTag()), 3)
+    assert.equal(r.uint64(), 0xffff_ffff_ffff_ffffn)
+    assert.equal(r.fieldCount, 7)
+    assert.equal(child.fieldCount, 7)
+    assert.equal(r.done, true)
+
+    // maxFields enforced seamlessly across parent + child
+    const limited = new ProtoReader(bytes, { maxFields: 5 })
+    limited.readTag()
+    limited.uint32()
+    limited.readTag()
+    const limitedChild = limited.submessage()
+    limitedChild.readTag()
+    limitedChild.uint64()
+    limitedChild.readTag()
+    limitedChild.uint64()
+    limitedChild.readTag()
+    limitedChild.uint64()
+    assert.throws(
+      () => limitedChild.readTag(),
+      (err) =>
+        err instanceof Error && 'code' in err && err.code === 'max-fields'
+    )
+  })
 })
