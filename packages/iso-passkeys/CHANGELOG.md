@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.0](https://github.com/hugomrdias/iso-repo/compare/iso-passkeys-v1.0.1...iso-passkeys-v1.1.0) (2026-12-29)
+
+
+### Features
+
+* **iso-passkeys:** add structured PasskeyError ([2cf3128](https://github.com/hugomrdias/iso-repo/commit/2cf31285d37b3ad778a3a1d6daaa207b52f8b90c))
+
 ## [1.0.1](https://github.com/hugomrdias/iso-repo/compare/iso-passkeys-v1.0.0...iso-passkeys-v1.0.1) (2026-12-28)
 
 

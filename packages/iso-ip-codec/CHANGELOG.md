@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.0.0](https://github.com/hugomrdias/iso-repo/compare/iso-ip-codec-v0.2.0...iso-ip-codec-v1.0.0) (2026-12-29)
+
+
+### ⚠ BREAKING CHANGES
+
+* **iso-ip-codec:** standardize IpError to ERR_IP_* codes and add static is()
+
+### Features
+
+* **iso-ip-codec:** standardize IpError to ERR_IP_* codes and add static is() ([7ff20e1](https://github.com/hugomrdias/iso-repo/commit/7ff20e160d8225a52576c0f4d0c4b9cd9d32faa7))
+
 ## [0.2.0](https://github.com/hugomrdias/iso-repo/compare/iso-ip-codec-v0.1.0...iso-ip-codec-v0.2.0) (2026-12-28)
 
 

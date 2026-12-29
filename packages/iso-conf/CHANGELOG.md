@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.0](https://github.com/hugomrdias/iso-repo/compare/iso-conf-v1.0.0...iso-conf-v1.1.0) (2026-12-29)
+
+
+### Features
+
+* **iso-conf:** add ConfError.is() and fix optional cause forwarding ([2e076ce](https://github.com/hugomrdias/iso-repo/commit/2e076ceb541dea3c82893e1d763089f52fe6a3d6))
+
 ## [1.0.0](https://github.com/hugomrdias/iso-repo/compare/iso-conf-v0.4.2...iso-conf-v1.0.0) (2026-10-20)
 
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/hugomrdias/iso-repo/compare/iso-ledger-v0.1.7...iso-ledger-v0.2.0) (2026-12-29)
+
+
+### Features
+
+* **iso-ledger:** add structured LedgerError and preserve error causes ([1a5b52d](https://github.com/hugomrdias/iso-repo/commit/1a5b52dda19f85f4c3d084df1ed835361c632e9e))
+
 ## [0.1.7](https://github.com/hugomrdias/iso-repo/compare/iso-ledger-v0.1.6...iso-ledger-v0.1.7) (2025-12-10)
 
 
