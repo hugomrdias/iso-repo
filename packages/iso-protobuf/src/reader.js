@@ -17,6 +17,7 @@ const DEFAULT_MAX_DEPTH = 64
 const DEFAULT_MAX_BYTES = 16 * 1024 * 1024 // 16 MiB
 const DEFAULT_MAX_FIELDS = 100_000
 const DEFAULT_MAX_REPEATED = 100_000
+const EMPTY_BYTES = new Uint8Array(0)
 
 const PV_INT32 = 0
 const PV_UINT32 = 1
@@ -94,6 +95,51 @@ function readVarintSlow(reader) {
 }
 
 /**
+ * Continuation for {@link ProtoReader.uint64} past byte 4 (values >= 2^28).
+ *
+ * @param {ProtoReader} reader
+ * @param {number} start
+ * @param {number} pos
+ * @param {number} lo
+ * @returns {bigint}
+ */
+function readVarint64Slow(reader, start, pos, lo) {
+  const bytes = reader.buf
+  const end = reader.end
+  let hi = 0
+  for (let i = 4; i < 10; i++) {
+    if (pos >= end) fail('truncated', 'Truncated varint64', start)
+    const b = bytes[pos++]
+    if (i === 4) {
+      lo |= (b & 0x0f) << 28
+      hi = (b & 0x7f) >>> 4
+    } else if (i < 9) {
+      hi |= (b & 0x7f) << (i * 7 - 32)
+    } else {
+      if (b > 0x01) {
+        fail(
+          'varint-overflow',
+          'Varint exceeds 64-bit (10-byte) maximum length',
+          start
+        )
+      }
+      hi |= b << 31
+    }
+    if (b < 0x80) {
+      reader.pos = pos
+      return hi === 0
+        ? BigInt(lo >>> 0)
+        : (BigInt(hi >>> 0) << 32n) | BigInt(lo >>> 0)
+    }
+  }
+  fail(
+    'varint-overflow',
+    'Varint exceeds 64-bit (10-byte) maximum length',
+    start
+  )
+}
+
+/**
  * Mutable, zero-allocation Protocol Buffers wire reader over a `Uint8Array`.
  *
  * Enforces `maxDepth`, `maxBytes`, `maxFields`, `maxRepeatedLength`, upfront
@@ -102,29 +148,31 @@ function readVarintSlow(reader) {
  */
 export class ProtoReader {
   /** @type {Uint8Array} */
-  buf
+  buf = EMPTY_BYTES
   /** @type {number} */
-  pos
+  pos = 0
   /** @type {number} */
-  end
+  end = 0
   /** @type {number} */
   depth = 0
   /** @type {number} */
-  maxDepth
+  maxDepth = DEFAULT_MAX_DEPTH
   /** @type {number} */
-  maxBytes
+  maxBytes = DEFAULT_MAX_BYTES
   /** @type {number} */
-  maxFields
+  maxFields = DEFAULT_MAX_FIELDS
   /** @type {number} */
-  maxRepeatedLength
+  maxRepeatedLength = DEFAULT_MAX_REPEATED
   /** @type {boolean} */
-  copyBytes
+  copyBytes = false
   /** @type {boolean} */
-  rejectInvalidUtf8
+  rejectInvalidUtf8 = true
   /** @type {boolean} */
-  allowGroups
-  /** @type {{ count: number }} */
-  #fields
+  allowGroups = true
+  /** @type {number} */
+  #fieldCount = 0
+  /** @type {{ count: number } | null} */
+  #sharedFields = null
   /** @type {DataView | null} */
   #view = null
 
@@ -134,6 +182,26 @@ export class ProtoReader {
    * @param {{ count: number }} [sharedFields]
    */
   constructor(bytes, options, sharedFields) {
+    if (
+      options === undefined &&
+      sharedFields === undefined &&
+      bytes instanceof Uint8Array &&
+      bytes.constructor === Uint8Array &&
+      bytes.length <= DEFAULT_MAX_BYTES
+    ) {
+      this.buf = bytes
+      this.end = bytes.length
+      return
+    }
+    this.#initSlow(bytes, options, sharedFields)
+  }
+
+  /**
+   * @param {Uint8Array} bytes
+   * @param {ProtoReaderOptions | undefined} options
+   * @param {{ count: number } | undefined} sharedFields
+   */
+  #initSlow(bytes, options, sharedFields) {
     if (!isUint8Array(bytes)) {
       fail('invalid-value', 'ProtoReader input must be a Uint8Array')
     }
@@ -141,11 +209,12 @@ export class ProtoReader {
     const offset = options?.offset ?? 0
     const end = options?.end ?? local.length
     if (
-      !Number.isInteger(offset) ||
-      !Number.isInteger(end) ||
-      offset < 0 ||
-      end < offset ||
-      end > local.length
+      (offset !== 0 || end !== local.length) &&
+      (!Number.isInteger(offset) ||
+        !Number.isInteger(end) ||
+        offset < 0 ||
+        end < offset ||
+        end > local.length)
     ) {
       fail('invalid-value', 'Invalid ProtoReader offset/end bounds', offset)
     }
@@ -169,7 +238,9 @@ export class ProtoReader {
     this.copyBytes = options?.copyBytes ?? false
     this.rejectInvalidUtf8 = options?.rejectInvalidUtf8 ?? true
     this.allowGroups = options?.allowGroups ?? true
-    this.#fields = sharedFields ?? { count: 0 }
+    if (sharedFields !== undefined) {
+      this.#sharedFields = sharedFields
+    }
   }
 
   /** Whether the cursor has reached the end of the current message slice. */
@@ -184,7 +255,9 @@ export class ProtoReader {
 
   /** Total number of fields decoded so far across this reader tree. */
   get fieldCount() {
-    return this.#fields.count
+    return this.#sharedFields === null
+      ? this.#fieldCount
+      : this.#sharedFields.count
   }
 
   /** @returns {DataView} */
@@ -231,39 +304,27 @@ export class ProtoReader {
     }
     const start = pos - 1
     let lo = b & 0x7f
-    let hi = 0
-    for (let i = 1; i < 10; i++) {
-      if (pos >= end) fail('truncated', 'Truncated varint64', start)
-      b = bytes[pos++]
-      if (i < 4) {
-        lo |= (b & 0x7f) << (i * 7)
-      } else if (i === 4) {
-        lo |= (b & 0x0f) << 28
-        hi = (b & 0x7f) >>> 4
-      } else if (i < 9) {
-        hi |= (b & 0x7f) << (i * 7 - 32)
-      } else {
-        if (b > 0x01) {
-          fail(
-            'varint-overflow',
-            'Varint exceeds 64-bit (10-byte) maximum length',
-            start
-          )
-        }
-        hi |= b << 31
-      }
-      if (b < 0x80) {
-        this.pos = pos
-        return hi === 0
-          ? BigInt(lo >>> 0)
-          : (BigInt(hi >>> 0) << 32n) | BigInt(lo >>> 0)
-      }
+    if (pos >= end) fail('truncated', 'Truncated varint64', start)
+    b = bytes[pos++]
+    if (b < 0x80) {
+      this.pos = pos
+      return BigInt(lo | (b << 7))
     }
-    fail(
-      'varint-overflow',
-      'Varint exceeds 64-bit (10-byte) maximum length',
-      start
-    )
+    lo |= (b & 0x7f) << 7
+    if (pos >= end) fail('truncated', 'Truncated varint64', start)
+    b = bytes[pos++]
+    if (b < 0x80) {
+      this.pos = pos
+      return BigInt(lo | (b << 14))
+    }
+    lo |= (b & 0x7f) << 14
+    if (pos >= end) fail('truncated', 'Truncated varint64', start)
+    b = bytes[pos++]
+    if (b < 0x80) {
+      this.pos = pos
+      return BigInt(lo | (b << 21))
+    }
+    return readVarint64Slow(this, start, pos, lo | ((b & 0x7f) << 21))
   }
 
   /**
@@ -302,20 +363,52 @@ export class ProtoReader {
    */
   readTag() {
     const start = this.pos
-    if (this.#fields.count >= this.maxFields) {
-      fail(
-        'max-fields',
-        `Message exceeds maximum field count of ${this.maxFields}`,
-        start
-      )
+    const count = this.#fieldCount
+    if (
+      this.#sharedFields === null &&
+      count < this.maxFields &&
+      start < this.end
+    ) {
+      const t = this.buf[start]
+      if (t < 0x80 && t >= 8 && (t & 7) <= 2) {
+        this.#fieldCount = count + 1
+        this.pos = start + 1
+        return t
+      }
     }
-    this.#fields.count++
+    return this.#readTagSlow(start)
+  }
 
-    const bytes = this.buf
+  /**
+   * @param {number} start
+   * @returns {number}
+   */
+  #readTagSlow(start) {
+    const shared = this.#sharedFields
+    if (shared === null) {
+      if (this.#fieldCount >= this.maxFields) {
+        fail(
+          'max-fields',
+          `Message exceeds maximum field count of ${this.maxFields}`,
+          start
+        )
+      }
+      this.#fieldCount++
+    } else {
+      if (shared.count >= this.maxFields) {
+        fail(
+          'max-fields',
+          `Message exceeds maximum field count of ${this.maxFields}`,
+          start
+        )
+      }
+      shared.count++
+    }
+
     if (start >= this.end) {
       fail('truncated', 'Unexpected end of input while reading tag', start)
     }
-    let t = bytes[start]
+    let t = this.buf[start]
     if (t < 0x80) {
       this.pos = start + 1
     } else {
@@ -334,7 +427,19 @@ export class ProtoReader {
   /** @returns {number} */
   #readLength() {
     const start = this.pos
-    const len = this.#readStrictUint32('length')
+    const end = this.end
+    let len
+    if (start < end) {
+      const b = this.buf[start]
+      if (b < 0x80) {
+        this.pos = start + 1
+        len = b
+      } else {
+        len = this.#readStrictUint32('length')
+      }
+    } else {
+      len = this.#readStrictUint32('length')
+    }
     if (len > this.maxBytes) {
       fail(
         'max-bytes',
@@ -342,7 +447,7 @@ export class ProtoReader {
         start
       )
     }
-    if (len > this.end - this.pos) {
+    if (len > end - this.pos) {
       fail('truncated', 'Length-delimited field runs past end of input', start)
     }
     return len
@@ -455,13 +560,28 @@ export class ProtoReader {
    * @returns {Uint8Array}
    */
   bytes() {
-    const len = this.#readLength()
     const start = this.pos
-    const end = start + len
-    this.pos = end
+    const end = this.end
+    if (start < end) {
+      const len = this.buf[start]
+      if (len < 0x80 && len <= this.maxBytes) {
+        const dataStart = start + 1
+        const dataEnd = dataStart + len
+        if (dataEnd <= end) {
+          this.pos = dataEnd
+          return this.copyBytes
+            ? this.buf.slice(dataStart, dataEnd)
+            : this.buf.subarray(dataStart, dataEnd)
+        }
+      }
+    }
+    const len = this.#readLength()
+    const dataStart = this.pos
+    const dataEnd = dataStart + len
+    this.pos = dataEnd
     return this.copyBytes
-      ? this.buf.slice(start, end)
-      : this.buf.subarray(start, end)
+      ? this.buf.slice(dataStart, dataEnd)
+      : this.buf.subarray(dataStart, dataEnd)
   }
 
   /**
@@ -550,6 +670,11 @@ export class ProtoReader {
     const start = this.pos
     const end = start + len
     this.pos = end
+    let shared = this.#sharedFields
+    if (shared === null) {
+      shared = { count: this.#fieldCount }
+      this.#sharedFields = shared
+    }
     const child = new ProtoReader(
       this.buf,
       {
@@ -563,7 +688,7 @@ export class ProtoReader {
         rejectInvalidUtf8: this.rejectInvalidUtf8,
         allowGroups: this.allowGroups,
       },
-      this.#fields
+      shared
     )
     child.depth = this.depth + 1
     return child
