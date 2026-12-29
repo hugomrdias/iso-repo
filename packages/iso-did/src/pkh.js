@@ -53,7 +53,7 @@ export class DIDPkh extends DIDCore {
     if (did.method === 'pkh') {
       return new DIDPkh(did)
     }
-    throw new TypeError(`Invalid DID "${did}", method must be 'key'`)
+    throw new TypeError(`Invalid DID "${did}", method must be 'pkh'`)
   }
 
   /**
