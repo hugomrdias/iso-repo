@@ -1,8 +1,22 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { resolve as resolveDid } from '../src/index.js'
+import { DIDPkh } from '../src/pkh.js'
 
 describe('did pkh ', () => {
+  it('should reject non-pkh DID method with accurate error message', () => {
+    assert.throws(
+      () =>
+        DIDPkh.fromString(
+          'did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK'
+        ),
+      {
+        name: 'TypeError',
+        message: /method must be 'pkh'/,
+      }
+    )
+  })
+
   it('should fail with not found', async () => {
     const did = await resolveDid(
       'did:pkh:eip155:1:0xb9c5714089478a327f09197987f16f9e5d936e8a'
