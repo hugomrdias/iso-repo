@@ -1224,9 +1224,11 @@ describe('Conf invalid config', () => {
       () => config.get('foo'),
       (/** @type {any} */ error) => {
         assert.ok(error instanceof ConfError)
+        assert.ok(ConfError.is(error))
         assert.equal(error.name, 'ConfError')
         assert.equal(error.code, 'ERR_CONF_SCHEMA')
         assert.equal(error.path, config.path)
+        assert.equal('cause' in error, false)
         assert.match(error.message, /^Config schema violation: `foo` /)
         assert.deepEqual(
           error.issues?.map((issue) => issue.path),
@@ -1235,6 +1237,12 @@ describe('Conf invalid config', () => {
         return true
       }
     )
+    assert.equal(
+      ConfError.is({ [Symbol.for('iso-repo/conf-error')]: true }),
+      true
+    )
+    assert.equal(ConfError.is(new Error('nope')), false)
+    assert.equal(ConfError.is(null), false)
   })
 
   it('unreadable files throw the unwrapped fs error', {
