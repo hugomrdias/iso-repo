@@ -140,7 +140,7 @@ export function writeHead(target, offset, major, value) {
 export function readHead(bytes, offset, options) {
   const strict = options?.strictIntegers ?? true
   if (offset >= bytes.length) {
-    throw new CborError('truncated', 'Unexpected end of CBOR input')
+    throw new CborError('ERR_CBOR_TRUNCATED', 'Unexpected end of CBOR input')
   }
   const initial = bytes[offset]
   const major = /** @type {MajorType} */ (initial >>> 5)
@@ -151,27 +151,42 @@ export function readHead(bytes, offset, options) {
   }
   if (info === 24) {
     if (offset + 2 > bytes.length) {
-      throw new CborError('truncated', 'Unexpected end of CBOR uint8 argument')
+      throw new CborError(
+        'ERR_CBOR_TRUNCATED',
+        'Unexpected end of CBOR uint8 argument'
+      )
     }
     const value = bytes[offset + 1]
     if (strict && value < 24) {
-      throw new CborError('non-canonical', 'Non-minimal CBOR uint8 argument')
+      throw new CborError(
+        'ERR_CBOR_NON_CANONICAL',
+        'Non-minimal CBOR uint8 argument'
+      )
     }
     return { major, info, value, nextOffset: offset + 2 }
   }
   if (info === 25) {
     if (offset + 3 > bytes.length) {
-      throw new CborError('truncated', 'Unexpected end of CBOR uint16 argument')
+      throw new CborError(
+        'ERR_CBOR_TRUNCATED',
+        'Unexpected end of CBOR uint16 argument'
+      )
     }
     const value = (bytes[offset + 1] << 8) | bytes[offset + 2]
     if (strict && value < 0x100) {
-      throw new CborError('non-canonical', 'Non-minimal CBOR uint16 argument')
+      throw new CborError(
+        'ERR_CBOR_NON_CANONICAL',
+        'Non-minimal CBOR uint16 argument'
+      )
     }
     return { major, info, value, nextOffset: offset + 3 }
   }
   if (info === 26) {
     if (offset + 5 > bytes.length) {
-      throw new CborError('truncated', 'Unexpected end of CBOR uint32 argument')
+      throw new CborError(
+        'ERR_CBOR_TRUNCATED',
+        'Unexpected end of CBOR uint32 argument'
+      )
     }
     const value =
       ((bytes[offset + 1] << 24) |
@@ -180,13 +195,19 @@ export function readHead(bytes, offset, options) {
         bytes[offset + 4]) >>>
       0
     if (strict && value < 0x10000) {
-      throw new CborError('non-canonical', 'Non-minimal CBOR uint32 argument')
+      throw new CborError(
+        'ERR_CBOR_NON_CANONICAL',
+        'Non-minimal CBOR uint32 argument'
+      )
     }
     return { major, info, value, nextOffset: offset + 5 }
   }
   if (info === 27) {
     if (offset + 9 > bytes.length) {
-      throw new CborError('truncated', 'Unexpected end of CBOR uint64 argument')
+      throw new CborError(
+        'ERR_CBOR_TRUNCATED',
+        'Unexpected end of CBOR uint64 argument'
+      )
     }
     const hi =
       ((bytes[offset + 1] << 24) |
@@ -201,7 +222,10 @@ export function readHead(bytes, offset, options) {
         bytes[offset + 8]) >>>
       0
     if (strict && hi === 0) {
-      throw new CborError('non-canonical', 'Non-minimal CBOR uint64 argument')
+      throw new CborError(
+        'ERR_CBOR_NON_CANONICAL',
+        'Non-minimal CBOR uint64 argument'
+      )
     }
     if (hi <= 0x1f_ffff) {
       return {
@@ -220,11 +244,14 @@ export function readHead(bytes, offset, options) {
   }
   if (info === 31) {
     throw new CborError(
-      'indefinite-length',
+      'ERR_CBOR_INDEFINITE_LENGTH',
       'Indefinite-length CBOR item is not permitted here'
     )
   }
-  throw new CborError('non-canonical', `Invalid CBOR additional info: ${info}`)
+  throw new CborError(
+    'ERR_CBOR_NON_CANONICAL',
+    `Invalid CBOR additional info: ${info}`
+  )
 }
 
 /**

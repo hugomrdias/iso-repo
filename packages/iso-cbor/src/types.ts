@@ -13,18 +13,18 @@ export type MajorType = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7
  * Structured error codes thrown by {@link CborError}.
  */
 export type CborErrorCode =
-  | 'truncated'
-  | 'trailing-bytes'
-  | 'non-canonical'
-  | 'duplicate-key'
-  | 'invalid-utf8'
-  | 'max-depth'
-  | 'max-bytes'
-  | 'indefinite-length'
-  | 'unsupported-type'
-  | 'invalid-simple'
-  | 'invalid-tag'
-  | 'invalid-break'
+  | 'ERR_CBOR_TRUNCATED'
+  | 'ERR_CBOR_TRAILING_BYTES'
+  | 'ERR_CBOR_NON_CANONICAL'
+  | 'ERR_CBOR_DUPLICATE_KEY'
+  | 'ERR_CBOR_INVALID_UTF8'
+  | 'ERR_CBOR_MAX_DEPTH'
+  | 'ERR_CBOR_MAX_BYTES'
+  | 'ERR_CBOR_INDEFINITE_LENGTH'
+  | 'ERR_CBOR_UNSUPPORTED_TYPE'
+  | 'ERR_CBOR_INVALID_SIMPLE'
+  | 'ERR_CBOR_INVALID_TAG'
+  | 'ERR_CBOR_INVALID_BREAK'
 
 /**
  * Map key sorting strategy for deterministic CBOR encoding and verification.
@@ -263,7 +263,7 @@ export interface DecodeOptions {
    */
   decodeBignumTags?: boolean
   /**
-   * Maximum container/tag nesting depth before throwing `max-depth`.
+   * Maximum container/tag nesting depth before throwing `ERR_CBOR_MAX_DEPTH`.
    *
    * @default 128
    */
@@ -274,7 +274,7 @@ export interface DecodeOptions {
   tags?: Record<number, TagDecoder>
   /**
    * Whether tags without a registered handler in `tags` are wrapped in `Tag`
-   * (when `true`) or rejected with `invalid-tag` (when `false`).
+   * (when `true`) or rejected with `ERR_CBOR_INVALID_TAG` (when `false`).
    *
    * @default true
    */

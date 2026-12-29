@@ -54,25 +54,28 @@ function assertCborError(fn, code) {
 
 describe('CBOR strictness, determinism, and security', () => {
   it('rejects non-minimal integer encodings by default', () => {
-    assertCborError(() => decode(fromHex('1805')), 'non-canonical')
-    assertCborError(() => decode(fromHex('1900ff')), 'non-canonical')
-    assertCborError(() => decode(fromHex('1a0000ffff')), 'non-canonical')
+    assertCborError(() => decode(fromHex('1805')), 'ERR_CBOR_NON_CANONICAL')
+    assertCborError(() => decode(fromHex('1900ff')), 'ERR_CBOR_NON_CANONICAL')
+    assertCborError(
+      () => decode(fromHex('1a0000ffff')),
+      'ERR_CBOR_NON_CANONICAL'
+    )
     assertCborError(
       () => decode(fromHex('1b00000000ffffffff')),
-      'non-canonical'
+      'ERR_CBOR_NON_CANONICAL'
     )
-    assertCborError(() => decode(fromHex('3800')), 'non-canonical')
+    assertCborError(() => decode(fromHex('3800')), 'ERR_CBOR_NON_CANONICAL')
     // Non-minimal bignum tag 2/3 (leading zero or fits in uint64)
-    assertCborError(() => decode(fromHex('c24100')), 'non-canonical')
+    assertCborError(() => decode(fromHex('c24100')), 'ERR_CBOR_NON_CANONICAL')
     assertCborError(
       () => decode(fromHex('c248ffffffffffffffff')),
-      'non-canonical'
+      'ERR_CBOR_NON_CANONICAL'
     )
     assertCborError(
       () => decode(fromHex('c24a00010000000000000000')),
-      'non-canonical'
+      'ERR_CBOR_NON_CANONICAL'
     )
-    assertCborError(() => decode(fromHex('c34101')), 'non-canonical')
+    assertCborError(() => decode(fromHex('c34101')), 'ERR_CBOR_NON_CANONICAL')
 
     // Accepted when strictIntegers: false
     assert.equal(decode(fromHex('1805'), { strictIntegers: false }), 5)
@@ -87,7 +90,7 @@ describe('CBOR strictness, determinism, and security', () => {
       () => decode(dupObj),
       (err) => {
         assert.ok(err instanceof CborError)
-        assert.equal(err.code, 'duplicate-key')
+        assert.equal(err.code, 'ERR_CBOR_DUPLICATE_KEY')
         assert.ok(!err.message.includes(secret), 'must not leak untrusted key')
         return true
       }
@@ -96,13 +99,13 @@ describe('CBOR strictness, determinism, and security', () => {
     // Duplicate integer keys in Map mode
     assertCborError(
       () => decode(fromHex('a201010102'), { useMaps: true }),
-      'duplicate-key'
+      'ERR_CBOR_DUPLICATE_KEY'
     )
 
     // Duplicate non-primitive (byte string) keys in Map mode
     assertCborError(
       () => decode(fromHex('a24201020142010202'), { useMaps: true }),
-      'duplicate-key'
+      'ERR_CBOR_DUPLICATE_KEY'
     )
   })
 
@@ -122,9 +125,9 @@ describe('CBOR strictness, determinism, and security', () => {
   })
 
   it('rejects invalid UTF-8 by default', () => {
-    assertCborError(() => decode(fromHex('62fffe')), 'invalid-utf8')
-    assertCborError(() => decode(fromHex('62c0af')), 'invalid-utf8') // overlong '/'
-    assertCborError(() => decode(fromHex('63eda080')), 'invalid-utf8') // surrogate
+    assertCborError(() => decode(fromHex('62fffe')), 'ERR_CBOR_INVALID_UTF8')
+    assertCborError(() => decode(fromHex('62c0af')), 'ERR_CBOR_INVALID_UTF8') // overlong '/'
+    assertCborError(() => decode(fromHex('63eda080')), 'ERR_CBOR_INVALID_UTF8') // surrogate
     // Lenient mode allows replacement char
     assert.equal(
       decode(fromHex('62fffe'), { rejectInvalidUtf8: false }),
@@ -134,12 +137,18 @@ describe('CBOR strictness, determinism, and security', () => {
 
   it('rejects truncated inputs including float16 in decode and decodeSequence', () => {
     // Regression test for cbor2 #130/#131: truncated float16
-    assertCborError(() => decode(fromHex('f900')), 'truncated')
-    assertCborError(() => [...decodeSequence(fromHex('f900'))], 'truncated')
-    assertCborError(() => [...decodeSequence(fromHex('01f900'))], 'truncated')
-    assertCborError(() => decode(fromHex('fa0000')), 'truncated')
-    assertCborError(() => decode(fromHex('fb00000000')), 'truncated')
-    assertCborError(() => decode(new Uint8Array(0)), 'truncated')
+    assertCborError(() => decode(fromHex('f900')), 'ERR_CBOR_TRUNCATED')
+    assertCborError(
+      () => [...decodeSequence(fromHex('f900'))],
+      'ERR_CBOR_TRUNCATED'
+    )
+    assertCborError(
+      () => [...decodeSequence(fromHex('01f900'))],
+      'ERR_CBOR_TRUNCATED'
+    )
+    assertCborError(() => decode(fromHex('fa0000')), 'ERR_CBOR_TRUNCATED')
+    assertCborError(() => decode(fromHex('fb00000000')), 'ERR_CBOR_TRUNCATED')
+    assertCborError(() => decode(new Uint8Array(0)), 'ERR_CBOR_TRUNCATED')
 
     // Every strict prefix of a nested payload must throw truncated
     const full = encode({
@@ -147,7 +156,7 @@ describe('CBOR strictness, determinism, and security', () => {
       b: { c: true, d: null },
     })
     for (let i = 0; i < full.length; i++) {
-      assertCborError(() => decode(full.subarray(0, i)), 'truncated')
+      assertCborError(() => decode(full.subarray(0, i)), 'ERR_CBOR_TRUNCATED')
     }
   })
 
@@ -155,46 +164,46 @@ describe('CBOR strictness, determinism, and security', () => {
     // 5,000 nested arrays (causes RangeError in cbor-x, cborg, tiny-cbor)
     const deep = new Uint8Array(5001).fill(0x81)
     deep[5000] = 0x00
-    assertCborError(() => decode(deep), 'max-depth')
+    assertCborError(() => decode(deep), 'ERR_CBOR_MAX_DEPTH')
 
     // 5,000 nested tags
     const deepTags = new Uint8Array(5001).fill(0xc0)
     deepTags[5000] = 0x00
-    assertCborError(() => decode(deepTags), 'max-depth')
+    assertCborError(() => decode(deepTags), 'ERR_CBOR_MAX_DEPTH')
 
     // Length bombs (declared 2^31 - 1 elements in 5 bytes)
-    assertCborError(() => decode(fromHex('9a7fffffff00')), 'truncated')
-    assertCborError(() => decode(fromHex('ba7fffffff00')), 'truncated')
-    assertCborError(() => decode(fromHex('5a7fffffff00')), 'truncated')
-    assertCborError(() => decode(fromHex('7a7fffffff00')), 'truncated')
+    assertCborError(() => decode(fromHex('9a7fffffff00')), 'ERR_CBOR_TRUNCATED')
+    assertCborError(() => decode(fromHex('ba7fffffff00')), 'ERR_CBOR_TRUNCATED')
+    assertCborError(() => decode(fromHex('5a7fffffff00')), 'ERR_CBOR_TRUNCATED')
+    assertCborError(() => decode(fromHex('7a7fffffff00')), 'ERR_CBOR_TRUNCATED')
 
     // Exact maxDepth boundary
     const depth3 = fromHex('81818100') // [[[0]]] -> depth 3
     assert.deepEqual(decode(depth3, { maxDepth: 3 }), [[[0]]])
-    assertCborError(() => decode(depth3, { maxDepth: 2 }), 'max-depth')
+    assertCborError(() => decode(depth3, { maxDepth: 2 }), 'ERR_CBOR_MAX_DEPTH')
   })
 
   it('enforces RFC 8949 §4.2.1 CDE float minimality and canonical NaN', () => {
     // Non-minimal floats rejected in CDE
     assertCborError(
       () => decode(fromHex('fa3fc00000'), cdeDecodeOptions), // float32 1.5
-      'non-canonical'
+      'ERR_CBOR_NON_CANONICAL'
     )
     assertCborError(
       () => decode(fromHex('fb3ff8000000000000'), cdeDecodeOptions), // float64 1.5
-      'non-canonical'
+      'ERR_CBOR_NON_CANONICAL'
     )
     assertCborError(
       () => decode(fromHex('f97e01'), cdeDecodeOptions), // non-canonical NaN
-      'non-canonical'
+      'ERR_CBOR_NON_CANONICAL'
     )
     assertCborError(
       () => decode(fromHex('fa7fc00000'), cdeDecodeOptions), // float32 NaN
-      'non-canonical'
+      'ERR_CBOR_NON_CANONICAL'
     )
     assertCborError(
       () => decode(fromHex('fa7f800000'), cdeDecodeOptions), // float32 +Inf
-      'non-canonical'
+      'ERR_CBOR_NON_CANONICAL'
     )
 
     // Canonical float16 1.5, NaN, -0.0 pass CDE
@@ -225,7 +234,7 @@ describe('CBOR strictness, determinism, and security', () => {
           useMaps: true,
           checkCanonicalOrder: 'length-first',
         }),
-      'non-canonical'
+      'ERR_CBOR_NON_CANONICAL'
     )
 
     const lenFirst = encode(map, { sortKeys: 'length-first' })
@@ -238,7 +247,7 @@ describe('CBOR strictness, determinism, and security', () => {
     assertCborError(
       () =>
         decode(lenFirst, { useMaps: true, checkCanonicalOrder: 'bytewise' }),
-      'non-canonical'
+      'ERR_CBOR_NON_CANONICAL'
     )
   })
 
@@ -280,19 +289,22 @@ describe('CBOR strictness, determinism, and security', () => {
     // Rejects floats (including integer-valued float16 1.0 = 0xf93c00)
     assertCborError(
       () => decode(fromHex('f93c00'), coseDecodeOptions),
-      'unsupported-type'
+      'ERR_CBOR_UNSUPPORTED_TYPE'
     )
     assertCborError(
       () => encode({ x: 1.5 }, coseEncodeOptions),
-      'unsupported-type'
+      'ERR_CBOR_UNSUPPORTED_TYPE'
     )
 
     // Rejects uint64 outside safe int range
     assertCborError(
       () => decode(fromHex('1bffffffffffffffff'), coseDecodeOptions),
-      'unsupported-type'
+      'ERR_CBOR_UNSUPPORTED_TYPE'
     )
-    assertCborError(() => encode(10n, coseEncodeOptions), 'unsupported-type')
+    assertCborError(
+      () => encode(10n, coseEncodeOptions),
+      'ERR_CBOR_UNSUPPORTED_TYPE'
+    )
 
     // COSE Enc_structure byte-exact match
     const protectedBytes = encoded
@@ -317,33 +329,33 @@ describe('CBOR strictness, determinism, and security', () => {
 
   it('rejects non-well-formed simple values and stray break stop codes', () => {
     // 0xf8 0x18 (simple 24 in 2-byte form is not well-formed per RFC 8949 §3.3)
-    assertCborError(() => decode(fromHex('f818')), 'invalid-simple')
-    assertCborError(() => decode(fromHex('f800')), 'invalid-simple')
-    assertCborError(() => decode(fromHex('f81f')), 'invalid-simple')
+    assertCborError(() => decode(fromHex('f818')), 'ERR_CBOR_INVALID_SIMPLE')
+    assertCborError(() => decode(fromHex('f800')), 'ERR_CBOR_INVALID_SIMPLE')
+    assertCborError(() => decode(fromHex('f81f')), 'ERR_CBOR_INVALID_SIMPLE')
     // Reserved additional info 28, 29, 30
-    assertCborError(() => decode(fromHex('1c')), 'non-canonical')
-    assertCborError(() => decode(fromHex('1d')), 'non-canonical')
-    assertCborError(() => decode(fromHex('1e')), 'non-canonical')
+    assertCborError(() => decode(fromHex('1c')), 'ERR_CBOR_NON_CANONICAL')
+    assertCborError(() => decode(fromHex('1d')), 'ERR_CBOR_NON_CANONICAL')
+    assertCborError(() => decode(fromHex('1e')), 'ERR_CBOR_NON_CANONICAL')
     // Stray break 0xff
     assertCborError(
       () => decode(fromHex('ff'), permissiveDecodeOptions),
-      'invalid-break'
+      'ERR_CBOR_INVALID_BREAK'
     )
     // Break in odd position of indefinite map: {_ "a": <break>}
     assertCborError(
       () => decode(fromHex('bf6161ff'), permissiveDecodeOptions),
-      'invalid-break'
+      'ERR_CBOR_INVALID_BREAK'
     )
     // Wrong chunk type inside indefinite byte string
     assertCborError(
       () => decode(fromHex('5f6161ff'), permissiveDecodeOptions),
-      'indefinite-length'
+      'ERR_CBOR_INDEFINITE_LENGTH'
     )
     // Trailing bytes in decode() vs allowed in decodeFirst()
-    assertCborError(() => decode(fromHex('0102')), 'trailing-bytes')
+    assertCborError(() => decode(fromHex('0102')), 'ERR_CBOR_TRAILING_BYTES')
     assert.deepEqual(decodeFirst(fromHex('0102')), [1, 1])
     // Break stop code inside definite plain-object map key position
-    assertCborError(() => decode(fromHex('a1ff00')), 'invalid-break')
+    assertCborError(() => decode(fromHex('a1ff00')), 'ERR_CBOR_INVALID_BREAK')
   })
 
   it('does not cache mutated options objects and validates Tag/head bounds', () => {
@@ -404,7 +416,7 @@ describe('CBOR strictness, determinism, and security', () => {
       view.setUint32(i * 5 + 1, 70_000, false)
     }
     // Truncated before 70,000 * 128 elements; fails cleanly without multi-GB prealloc
-    assertCborError(() => decode(payload), 'truncated')
+    assertCborError(() => decode(payload), 'ERR_CBOR_TRUNCATED')
 
     // Legitimate array larger than the 1024 preallocation cap still decodes fully
     const largeArr = Array.from({ length: 2000 }, (_, i) => i)
@@ -435,10 +447,10 @@ describe('CBOR strictness, determinism, and security', () => {
 
   it('rejects lone-surrogate object keys that collapse to duplicate UTF-8 CBOR keys', () => {
     const dupSurrogates = { '\ud800': 1, '\ud801': 2 }
-    assertCborError(() => encode(dupSurrogates), 'duplicate-key')
+    assertCborError(() => encode(dupSurrogates), 'ERR_CBOR_DUPLICATE_KEY')
     assertCborError(
       () => encode(dupSurrogates, { sortKeys: false }),
-      'duplicate-key'
+      'ERR_CBOR_DUPLICATE_KEY'
     )
   })
 
@@ -450,19 +462,28 @@ describe('CBOR strictness, determinism, and security', () => {
           ...cdeDecodeOptions,
           useMaps: true,
         }),
-      'duplicate-key'
+      'ERR_CBOR_DUPLICATE_KEY'
     )
   })
 
   it('rejects integral floats when rejectIntegralFloats: true while allowing fractional floats', () => {
     const opts = { rejectIntegralFloats: true }
     // float16 1.0, float16 -0.0, float32 100000.0, float64 1.0 -> rejected
-    assertCborError(() => decode(fromHex('f93c00'), opts), 'non-canonical')
-    assertCborError(() => decode(fromHex('f98000'), opts), 'non-canonical')
-    assertCborError(() => decode(fromHex('fa47c35000'), opts), 'non-canonical')
+    assertCborError(
+      () => decode(fromHex('f93c00'), opts),
+      'ERR_CBOR_NON_CANONICAL'
+    )
+    assertCborError(
+      () => decode(fromHex('f98000'), opts),
+      'ERR_CBOR_NON_CANONICAL'
+    )
+    assertCborError(
+      () => decode(fromHex('fa47c35000'), opts),
+      'ERR_CBOR_NON_CANONICAL'
+    )
     assertCborError(
       () => decode(fromHex('fb3ff0000000000000'), opts),
-      'non-canonical'
+      'ERR_CBOR_NON_CANONICAL'
     )
     // Fractional floats and non-safe-integer float64 (2^53) still allowed
     assert.equal(decode(fromHex('f93e00'), opts), 1.5)
@@ -495,7 +516,7 @@ describe('CBOR strictness, determinism, and security', () => {
           strictIntegers: false,
           checkCanonicalOrder: 'bytewise',
         }),
-      'duplicate-key'
+      'ERR_CBOR_DUPLICATE_KEY'
     )
     // 6461626364 ("abcd", 5B) followed by non-minimal 780161 ("a", 3B) -> length-first out of order
     assertCborError(
@@ -504,7 +525,7 @@ describe('CBOR strictness, determinism, and security', () => {
           strictIntegers: false,
           checkCanonicalOrder: 'length-first',
         }),
-      'non-canonical'
+      'ERR_CBOR_NON_CANONICAL'
     )
   })
 
@@ -529,5 +550,64 @@ describe('CBOR strictness, determinism, and security', () => {
     assert.deepEqual(decoded.b, b)
     assert.equal(decoded.tail, payload.tail)
     assert.deepEqual(decoded.c, c)
+  })
+})
+
+describe('CborError', () => {
+  it('supports CborError.is() for instances, cross-realm markers, and rejects non-matching values', () => {
+    const err = new CborError('ERR_CBOR_TRUNCATED', 'Unexpected end')
+    assert.equal(err.name, 'CborError')
+    assert.equal(err.code, 'ERR_CBOR_TRUNCATED')
+    assert.equal(CborError.is(err), true)
+
+    const marker = Symbol.for('iso-repo/cbor-error')
+    assert.equal(
+      Object.getOwnPropertyDescriptor(CborError.prototype, marker)?.enumerable,
+      false
+    )
+    assert.equal(CborError.is({ [marker]: true }), true)
+    assert.equal(CborError.is(Object.create({ [marker]: true })), true)
+
+    assert.equal(CborError.is(new Error('plain')), false)
+    assert.equal(CborError.is({}), false)
+    assert.equal(CborError.is(null), false)
+    assert.equal(CborError.is(undefined), false)
+    assert.equal(CborError.is('ERR_CBOR_TRUNCATED'), false)
+    assert.equal(CborError.is(42), false)
+    assert.equal(CborError.is(true), false)
+  })
+
+  it('handles cause option cleanly', () => {
+    const withoutCause = new CborError(
+      'ERR_CBOR_NON_CANONICAL',
+      'Non-canonical'
+    )
+    assert.equal('cause' in withoutCause, false)
+
+    const withUndefinedCause = new CborError(
+      'ERR_CBOR_NON_CANONICAL',
+      'Non-canonical',
+      { cause: undefined }
+    )
+    assert.equal('cause' in withUndefinedCause, false)
+
+    const rootCause = new TypeError('invalid utf-8')
+    const withCause = new CborError('ERR_CBOR_INVALID_UTF8', 'Invalid UTF-8', {
+      cause: rootCause,
+    })
+    assert.equal('cause' in withCause, true)
+    assert.equal(withCause.cause, rootCause)
+
+    // Verify catch-and-rethrow forwards cause from TextDecoder
+    assert.throws(
+      () => decode(fromHex('62fffe')),
+      (err) => {
+        assert.ok(CborError.is(err))
+        assert.equal(err.code, 'ERR_CBOR_INVALID_UTF8')
+        assert.equal('cause' in err, true)
+        assert.ok(err.cause instanceof TypeError)
+        return true
+      }
+    )
   })
 })

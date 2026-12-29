@@ -120,41 +120,56 @@ describe('iso-cbor/dag (IPLD DAG-CBOR 0x71)', () => {
     assert.equal(toHex(dagCbor.encode(-0)), '00')
 
     // Rejects float16 and float32 on strict decode
-    assertCborError(() => dagCbor.decode(fromHex('f93e00')), 'non-canonical')
+    assertCborError(
+      () => dagCbor.decode(fromHex('f93e00')),
+      'ERR_CBOR_NON_CANONICAL'
+    )
     assertCborError(
       () => dagCbor.decode(fromHex('fa3fc00000')),
-      'non-canonical'
+      'ERR_CBOR_NON_CANONICAL'
     )
     // Lenient mode accepts float16/float32
     assert.equal(dagCbor.decode(fromHex('f93e00'), { strict: false }), 1.5)
 
     // Rejects NaN, Infinity, -Infinity, undefined on both encode and decode
-    assertCborError(() => dagCbor.encode(Number.NaN), 'unsupported-type')
+    assertCborError(
+      () => dagCbor.encode(Number.NaN),
+      'ERR_CBOR_UNSUPPORTED_TYPE'
+    )
     assertCborError(
       () => dagCbor.encode(Number.POSITIVE_INFINITY),
-      'unsupported-type'
+      'ERR_CBOR_UNSUPPORTED_TYPE'
     )
     assertCborError(
       () => dagCbor.encode(Number.NEGATIVE_INFINITY),
-      'unsupported-type'
+      'ERR_CBOR_UNSUPPORTED_TYPE'
     )
-    assertCborError(() => dagCbor.encode(undefined), 'unsupported-type')
-    assertCborError(() => dagCbor.encode({ a: undefined }), 'unsupported-type')
+    assertCborError(
+      () => dagCbor.encode(undefined),
+      'ERR_CBOR_UNSUPPORTED_TYPE'
+    )
+    assertCborError(
+      () => dagCbor.encode({ a: undefined }),
+      'ERR_CBOR_UNSUPPORTED_TYPE'
+    )
     assertCborError(
       () => dagCbor.decode(fromHex('fb7ff8000000000000')),
-      'unsupported-type'
+      'ERR_CBOR_UNSUPPORTED_TYPE'
     )
     assertCborError(
       () => dagCbor.decode(fromHex('fb7ff0000000000000')),
-      'unsupported-type'
+      'ERR_CBOR_UNSUPPORTED_TYPE'
     )
-    assertCborError(() => dagCbor.decode(fromHex('f7')), 'unsupported-type')
+    assertCborError(
+      () => dagCbor.decode(fromHex('f7')),
+      'ERR_CBOR_UNSUPPORTED_TYPE'
+    )
   })
 
   it('rejects non-canonical map key order, unknown tags, and malformed tag 42 on strict decode', () => {
     // Unsorted map: { "version": 1, "roots": [] } ("version" before "roots")
     const unsorted = coreEncode({ version: 1, roots: [] }, { sortKeys: false })
-    assertCborError(() => dagCbor.decode(unsorted), 'non-canonical')
+    assertCborError(() => dagCbor.decode(unsorted), 'ERR_CBOR_NON_CANONICAL')
     // Accepted with strict: false
     assert.deepEqual(dagCbor.decode(unsorted, { strict: false }), {
       version: 1,
@@ -164,7 +179,7 @@ describe('iso-cbor/dag (IPLD DAG-CBOR 0x71)', () => {
     // Non-42 tag rejected
     assertCborError(
       () => dagCbor.decode(coreEncode(new Tag(1, 12345))),
-      'invalid-tag'
+      'ERR_CBOR_INVALID_TAG'
     )
     // Tag 42 missing 0x00 multibase prefix rejected
     assertCborError(
@@ -172,17 +187,17 @@ describe('iso-cbor/dag (IPLD DAG-CBOR 0x71)', () => {
         dagCbor.decode(
           coreEncode(new Tag(42, new Uint8Array([0x01, 0x55, 0x12])))
         ),
-      'invalid-tag'
+      'ERR_CBOR_INVALID_TAG'
     )
     // Tag 42 empty after 0x00 rejected
     assertCborError(
       () => dagCbor.decode(coreEncode(new Tag(42, new Uint8Array([0x00])))),
-      'invalid-tag'
+      'ERR_CBOR_INVALID_TAG'
     )
     // Tag 42 wrapping non-bytes rejected
     assertCborError(
       () => dagCbor.decode(coreEncode(new Tag(42, 'not-bytes'))),
-      'invalid-tag'
+      'ERR_CBOR_INVALID_TAG'
     )
     // decodeFirst supports trailing bytes
     const encoded = dagCbor.encode({ a: 1 })
@@ -191,11 +206,26 @@ describe('iso-cbor/dag (IPLD DAG-CBOR 0x71)', () => {
   })
 
   it('rejects non-DAG-CBOR Tag, Simple, and Map values on encode and unassigned Simple on decode', () => {
-    assertCborError(() => dagCbor.encode(new Tag(1, 5)), 'unsupported-type')
-    assertCborError(() => dagCbor.encode(new Simple(16)), 'unsupported-type')
-    assertCborError(() => dagCbor.encode(new Map([[1, 2]])), 'unsupported-type')
-    assertCborError(() => dagCbor.decode(fromHex('f0')), 'invalid-simple')
-    assertCborError(() => dagCbor.decode(fromHex('f820')), 'invalid-simple')
+    assertCborError(
+      () => dagCbor.encode(new Tag(1, 5)),
+      'ERR_CBOR_UNSUPPORTED_TYPE'
+    )
+    assertCborError(
+      () => dagCbor.encode(new Simple(16)),
+      'ERR_CBOR_UNSUPPORTED_TYPE'
+    )
+    assertCborError(
+      () => dagCbor.encode(new Map([[1, 2]])),
+      'ERR_CBOR_UNSUPPORTED_TYPE'
+    )
+    assertCborError(
+      () => dagCbor.decode(fromHex('f0')),
+      'ERR_CBOR_INVALID_SIMPLE'
+    )
+    assertCborError(
+      () => dagCbor.decode(fromHex('f820')),
+      'ERR_CBOR_INVALID_SIMPLE'
+    )
   })
 
   it('supports rejectIntegralFloats on DAG-CBOR decode', () => {
@@ -206,17 +236,17 @@ describe('iso-cbor/dag (IPLD DAG-CBOR 0x71)', () => {
     assert.equal(dagCbor.decode(f64One), 1)
     assertCborError(
       () => dagCbor.decode(f64One, { rejectIntegralFloats: true }),
-      'non-canonical'
+      'ERR_CBOR_NON_CANONICAL'
     )
     assertCborError(
       () => dagCbor.decode(f64NegZero, { rejectIntegralFloats: true }),
-      'non-canonical'
+      'ERR_CBOR_NON_CANONICAL'
     )
     assert.equal(dagCbor.decode(f64Half, { rejectIntegralFloats: true }), 1.5)
 
     // Plain object with `{ asCID: undefined, bytes }` must not be misidentified as a CID
     const notCid = { asCID: undefined, bytes: new Uint8Array([1, 2, 3]) }
-    assertCborError(() => dagCbor.encode(notCid), 'unsupported-type')
+    assertCborError(() => dagCbor.encode(notCid), 'ERR_CBOR_UNSUPPORTED_TYPE')
   })
 
   it('handles large CIDs, detached decoded bytes, maxDepth on tag 42, and option caching safely', () => {
@@ -248,11 +278,14 @@ describe('iso-cbor/dag (IPLD DAG-CBOR 0x71)', () => {
 
     // maxDepth enforced on Tag 42 both on encode and decode
     const nested = [new dagCbor.CidLink(cidBytes)]
-    assertCborError(() => dagCbor.encode(nested, { maxDepth: 1 }), 'max-depth')
+    assertCborError(
+      () => dagCbor.encode(nested, { maxDepth: 1 }),
+      'ERR_CBOR_MAX_DEPTH'
+    )
     const nestedBytes = dagCbor.encode(nested, { maxDepth: 2 })
     assertCborError(
       () => dagCbor.decode(nestedBytes, { maxDepth: 1 }),
-      'max-depth'
+      'ERR_CBOR_MAX_DEPTH'
     )
     assert.ok(dagCbor.decode(nestedBytes, { maxDepth: 2 }))
 
@@ -260,14 +293,17 @@ describe('iso-cbor/dag (IPLD DAG-CBOR 0x71)', () => {
     assertCborError(
       () =>
         dagCbor.encode({ empty: true }, { encodeCid: () => new Uint8Array(0) }),
-      'invalid-tag'
+      'ERR_CBOR_INVALID_TAG'
     )
 
     // Mutating an unfrozen options object is never stale-cached
     /** @type {import('../src/types.js').DagCborDecodeOptions<unknown>} */
     const decOpts = { strict: true }
     const unsorted = coreEncode({ version: 1, roots: [] }, { sortKeys: false })
-    assertCborError(() => dagCbor.decode(unsorted, decOpts), 'non-canonical')
+    assertCborError(
+      () => dagCbor.decode(unsorted, decOpts),
+      'ERR_CBOR_NON_CANONICAL'
+    )
     decOpts.strict = false
     assert.deepEqual(dagCbor.decode(unsorted, decOpts), {
       version: 1,

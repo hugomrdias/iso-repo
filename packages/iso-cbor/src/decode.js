@@ -221,29 +221,35 @@ function readArgSlow(buf, len, info, strict) {
   let pos = slowPos.pos
   if (info === 24) {
     if (pos + 1 > len) {
-      throw new CborError('truncated', 'Unexpected end of CBOR input')
+      throw new CborError('ERR_CBOR_TRUNCATED', 'Unexpected end of CBOR input')
     }
     const v = buf[pos++]
     if (strict && v < 24) {
-      throw new CborError('non-canonical', 'Non-minimal CBOR uint8 encoding')
+      throw new CborError(
+        'ERR_CBOR_NON_CANONICAL',
+        'Non-minimal CBOR uint8 encoding'
+      )
     }
     slowPos.pos = pos
     return v
   }
   if (info === 25) {
     if (pos + 2 > len) {
-      throw new CborError('truncated', 'Unexpected end of CBOR input')
+      throw new CborError('ERR_CBOR_TRUNCATED', 'Unexpected end of CBOR input')
     }
     const v = (buf[pos++] << 8) | buf[pos++]
     if (strict && v < 0x100) {
-      throw new CborError('non-canonical', 'Non-minimal CBOR uint16 encoding')
+      throw new CborError(
+        'ERR_CBOR_NON_CANONICAL',
+        'Non-minimal CBOR uint16 encoding'
+      )
     }
     slowPos.pos = pos
     return v
   }
   if (info === 26) {
     if (pos + 4 > len) {
-      throw new CborError('truncated', 'Unexpected end of CBOR input')
+      throw new CborError('ERR_CBOR_TRUNCATED', 'Unexpected end of CBOR input')
     }
     const v =
       ((buf[pos++] << 24) |
@@ -252,14 +258,17 @@ function readArgSlow(buf, len, info, strict) {
         buf[pos++]) >>>
       0
     if (strict && v < 0x10000) {
-      throw new CborError('non-canonical', 'Non-minimal CBOR uint32 encoding')
+      throw new CborError(
+        'ERR_CBOR_NON_CANONICAL',
+        'Non-minimal CBOR uint32 encoding'
+      )
     }
     slowPos.pos = pos
     return v
   }
   if (info === 27) {
     if (pos + 8 > len) {
-      throw new CborError('truncated', 'Unexpected end of CBOR input')
+      throw new CborError('ERR_CBOR_TRUNCATED', 'Unexpected end of CBOR input')
     }
     const hi =
       ((buf[pos++] << 24) |
@@ -274,7 +283,10 @@ function readArgSlow(buf, len, info, strict) {
         buf[pos++]) >>>
       0
     if (strict && hi === 0) {
-      throw new CborError('non-canonical', 'Non-minimal CBOR uint64 encoding')
+      throw new CborError(
+        'ERR_CBOR_NON_CANONICAL',
+        'Non-minimal CBOR uint64 encoding'
+      )
     }
     slowPos.pos = pos
     if (hi <= 0x1f_ffff) {
@@ -282,7 +294,10 @@ function readArgSlow(buf, len, info, strict) {
     }
     return (BigInt(hi) << 32n) | BigInt(lo)
   }
-  throw new CborError('non-canonical', `Invalid CBOR additional info: ${info}`)
+  throw new CborError(
+    'ERR_CBOR_NON_CANONICAL',
+    `Invalid CBOR additional info: ${info}`
+  )
 }
 
 /**
@@ -297,7 +312,10 @@ function readArgSlow(buf, len, info, strict) {
 function readLengthSlow(buf, len, info, strict) {
   const arg = info < 24 ? info : readArgSlow(buf, len, info, strict)
   if (typeof arg === 'bigint' || arg > len - slowPos.pos) {
-    throw new CborError('truncated', 'CBOR declared length exceeds input')
+    throw new CborError(
+      'ERR_CBOR_TRUNCATED',
+      'CBOR declared length exceeds input'
+    )
   }
   return arg
 }
@@ -317,7 +335,7 @@ function readIndefiniteBytes(buf, len, strict) {
   for (;;) {
     if (slowPos.pos >= len) {
       throw new CborError(
-        'truncated',
+        'ERR_CBOR_TRUNCATED',
         'Unexpected end of indefinite-length byte string'
       )
     }
@@ -325,14 +343,14 @@ function readIndefiniteBytes(buf, len, strict) {
     if (b === 0xff) break
     if (b >>> 5 !== 2) {
       throw new CborError(
-        'indefinite-length',
+        'ERR_CBOR_INDEFINITE_LENGTH',
         'Indefinite byte string chunk must have major type 2'
       )
     }
     const chunkInfo = b & 0x1f
     if (chunkInfo === 31) {
       throw new CborError(
-        'indefinite-length',
+        'ERR_CBOR_INDEFINITE_LENGTH',
         'Nested indefinite byte string chunk is not well-formed'
       )
     }
@@ -364,7 +382,7 @@ function readIndefiniteString(buf, len, strict, rejectUtf8) {
   for (;;) {
     if (slowPos.pos >= len) {
       throw new CborError(
-        'truncated',
+        'ERR_CBOR_TRUNCATED',
         'Unexpected end of indefinite-length text string'
       )
     }
@@ -372,14 +390,14 @@ function readIndefiniteString(buf, len, strict, rejectUtf8) {
     if (b === 0xff) break
     if (b >>> 5 !== 3) {
       throw new CborError(
-        'indefinite-length',
+        'ERR_CBOR_INDEFINITE_LENGTH',
         'Indefinite text string chunk must have major type 3'
       )
     }
     const chunkInfo = b & 0x1f
     if (chunkInfo === 31) {
       throw new CborError(
-        'indefinite-length',
+        'ERR_CBOR_INDEFINITE_LENGTH',
         'Nested indefinite text string chunk is not well-formed'
       )
     }
@@ -404,7 +422,7 @@ function readLongObjectKey(buf, len, kInfo, cfg) {
   if (kInfo === 31) {
     if (!cfg.allowIndefinite) {
       throw new CborError(
-        'indefinite-length',
+        'ERR_CBOR_INDEFINITE_LENGTH',
         'Indefinite-length text strings are not permitted'
       )
     }
@@ -478,13 +496,13 @@ function finalizeTag(tagNum, value, cfg) {
   if (tagNum === 42 && cfg.decodeCid !== undefined) {
     if (!(value instanceof Uint8Array) || value.length < 2) {
       throw new CborError(
-        'invalid-tag',
+        'ERR_CBOR_INVALID_TAG',
         'DAG-CBOR tag 42 must wrap a non-empty byte string with 0x00 prefix'
       )
     }
     if (value[0] !== 0x00) {
       throw new CborError(
-        'invalid-tag',
+        'ERR_CBOR_INVALID_TAG',
         'DAG-CBOR tag 42 byte string must begin with 0x00 identity multibase prefix'
       )
     }
@@ -501,33 +519,36 @@ function finalizeTag(tagNum, value, cfg) {
   if (cfg.decodeBignumTags && (tagNum === 2 || tagNum === 3)) {
     if (!cfg.allowBigInt) {
       throw new CborError(
-        'unsupported-type',
+        'ERR_CBOR_UNSUPPORTED_TYPE',
         'BigInt bignum tags are not permitted by this CBOR profile'
       )
     }
     if (!(value instanceof Uint8Array)) {
       throw new CborError(
-        'invalid-tag',
+        'ERR_CBOR_INVALID_TAG',
         `CBOR bignum tag ${tagNum} must wrap a byte string`
       )
     }
     if (cfg.strictIntegers && value.length > 0 && value[0] === 0) {
       throw new CborError(
-        'non-canonical',
+        'ERR_CBOR_NON_CANONICAL',
         `CBOR bignum tag ${tagNum} has non-minimal leading zero bytes`
       )
     }
     const magnitude = decodeBigIntBytes(value)
     if (cfg.strictIntegers && magnitude < MIN_BIGNUM) {
       throw new CborError(
-        'non-canonical',
+        'ERR_CBOR_NON_CANONICAL',
         `CBOR bignum tag ${tagNum} fits in a 64-bit integer`
       )
     }
     return tagNum === 2 ? magnitude : -1n - magnitude
   }
   if (!cfg.allowUnknownTags) {
-    throw new CborError('invalid-tag', `Unsupported CBOR tag ${tagNum}`)
+    throw new CborError(
+      'ERR_CBOR_INVALID_TAG',
+      `Unsupported CBOR tag ${tagNum}`
+    )
   }
   return new Tag(tagNum, value)
 }
@@ -545,7 +566,7 @@ function readMajor7Slow(buf, len, info, cfg) {
   if (info === 23) {
     if (!cfg.allowUndefined) {
       throw new CborError(
-        'unsupported-type',
+        'ERR_CBOR_UNSUPPORTED_TYPE',
         'CBOR undefined (simple 23) is not permitted'
       )
     }
@@ -554,7 +575,7 @@ function readMajor7Slow(buf, len, info, cfg) {
   if (info < 20) {
     if (!cfg.allowSimpleValues) {
       throw new CborError(
-        'invalid-simple',
+        'ERR_CBOR_INVALID_SIMPLE',
         `Unassigned CBOR simple value ${info} is not permitted by this profile`
       )
     }
@@ -562,18 +583,21 @@ function readMajor7Slow(buf, len, info, cfg) {
   }
   if (info === 24) {
     if (slowPos.pos + 1 > len) {
-      throw new CborError('truncated', 'Unexpected end of CBOR simple value')
+      throw new CborError(
+        'ERR_CBOR_TRUNCATED',
+        'Unexpected end of CBOR simple value'
+      )
     }
     const sv = buf[slowPos.pos++]
     if (sv < 32) {
       throw new CborError(
-        'invalid-simple',
+        'ERR_CBOR_INVALID_SIMPLE',
         `Non-well-formed 2-byte CBOR simple value: ${sv}`
       )
     }
     if (!cfg.allowSimpleValues) {
       throw new CborError(
-        'invalid-simple',
+        'ERR_CBOR_INVALID_SIMPLE',
         `Unassigned CBOR simple value ${sv} is not permitted by this profile`
       )
     }
@@ -582,39 +606,45 @@ function readMajor7Slow(buf, len, info, cfg) {
   if (info === 25) {
     if (cfg.rejectFloats) {
       throw new CborError(
-        'unsupported-type',
+        'ERR_CBOR_UNSUPPORTED_TYPE',
         'CBOR floats are not permitted by this profile'
       )
     }
     if (cfg.requireFloat64) {
       throw new CborError(
-        'non-canonical',
+        'ERR_CBOR_NON_CANONICAL',
         'Float16 is not permitted; profile requires float64'
       )
     }
     if (slowPos.pos + 2 > len) {
-      throw new CborError('truncated', 'Unexpected end of CBOR float16')
+      throw new CborError(
+        'ERR_CBOR_TRUNCATED',
+        'Unexpected end of CBOR float16'
+      )
     }
     const u16 = (buf[slowPos.pos++] << 8) | buf[slowPos.pos++]
     const num = float16ToNumber(u16)
     if (Number.isNaN(num)) {
       if (!cfg.allowNaN) {
         throw new CborError(
-          'unsupported-type',
+          'ERR_CBOR_UNSUPPORTED_TYPE',
           'NaN is not permitted by this CBOR profile'
         )
       }
       if (cfg.strictFloats && u16 !== 0x7e00) {
-        throw new CborError('non-canonical', 'Non-canonical CBOR NaN encoding')
+        throw new CborError(
+          'ERR_CBOR_NON_CANONICAL',
+          'Non-canonical CBOR NaN encoding'
+        )
       }
     } else if (!Number.isFinite(num) && !cfg.allowInfinity) {
       throw new CborError(
-        'unsupported-type',
+        'ERR_CBOR_UNSUPPORTED_TYPE',
         'Infinity is not permitted by this CBOR profile'
       )
     } else if (cfg.rejectIntegralFloats && Number.isSafeInteger(num)) {
       throw new CborError(
-        'non-canonical',
+        'ERR_CBOR_NON_CANONICAL',
         'Integral float16 is not permitted; expected an integer encoding'
       )
     }
@@ -623,18 +653,21 @@ function readMajor7Slow(buf, len, info, cfg) {
   if (info === 26) {
     if (cfg.rejectFloats) {
       throw new CborError(
-        'unsupported-type',
+        'ERR_CBOR_UNSUPPORTED_TYPE',
         'CBOR floats are not permitted by this profile'
       )
     }
     if (cfg.requireFloat64) {
       throw new CborError(
-        'non-canonical',
+        'ERR_CBOR_NON_CANONICAL',
         'Float32 is not permitted; profile requires float64'
       )
     }
     if (slowPos.pos + 4 > len) {
-      throw new CborError('truncated', 'Unexpected end of CBOR float32')
+      throw new CborError(
+        'ERR_CBOR_TRUNCATED',
+        'Unexpected end of CBOR float32'
+      )
     }
     const view =
       slowPos.view ?? new DataView(buf.buffer, buf.byteOffset, buf.byteLength)
@@ -644,37 +677,37 @@ function readMajor7Slow(buf, len, info, cfg) {
     if (Number.isNaN(num)) {
       if (!cfg.allowNaN) {
         throw new CborError(
-          'unsupported-type',
+          'ERR_CBOR_UNSUPPORTED_TYPE',
           'NaN is not permitted by this CBOR profile'
         )
       }
       if (cfg.strictFloats) {
         throw new CborError(
-          'non-canonical',
+          'ERR_CBOR_NON_CANONICAL',
           'Non-canonical float32 NaN (must use float16 0xf97e00)'
         )
       }
     } else if (!Number.isFinite(num)) {
       if (!cfg.allowInfinity) {
         throw new CborError(
-          'unsupported-type',
+          'ERR_CBOR_UNSUPPORTED_TYPE',
           'Infinity is not permitted by this CBOR profile'
         )
       }
       if (cfg.strictFloats) {
         throw new CborError(
-          'non-canonical',
+          'ERR_CBOR_NON_CANONICAL',
           'Non-canonical float32 Infinity (must use float16)'
         )
       }
     } else if (cfg.strictFloats && numberToFloat16(num) !== -1) {
       throw new CborError(
-        'non-canonical',
+        'ERR_CBOR_NON_CANONICAL',
         'Non-minimal float32 (fits losslessly in float16)'
       )
     } else if (cfg.rejectIntegralFloats && Number.isSafeInteger(num)) {
       throw new CborError(
-        'non-canonical',
+        'ERR_CBOR_NON_CANONICAL',
         'Integral float32 is not permitted; expected an integer encoding'
       )
     }
@@ -683,12 +716,15 @@ function readMajor7Slow(buf, len, info, cfg) {
   if (info === 27) {
     if (cfg.rejectFloats) {
       throw new CborError(
-        'unsupported-type',
+        'ERR_CBOR_UNSUPPORTED_TYPE',
         'CBOR floats are not permitted by this profile'
       )
     }
     if (slowPos.pos + 8 > len) {
-      throw new CborError('truncated', 'Unexpected end of CBOR float64')
+      throw new CborError(
+        'ERR_CBOR_TRUNCATED',
+        'Unexpected end of CBOR float64'
+      )
     }
     const view =
       slowPos.view ?? new DataView(buf.buffer, buf.byteOffset, buf.byteLength)
@@ -698,26 +734,26 @@ function readMajor7Slow(buf, len, info, cfg) {
     if (Number.isNaN(num)) {
       if (!cfg.allowNaN) {
         throw new CborError(
-          'unsupported-type',
+          'ERR_CBOR_UNSUPPORTED_TYPE',
           'NaN is not permitted by this CBOR profile'
         )
       }
       if (cfg.strictFloats) {
         throw new CborError(
-          'non-canonical',
+          'ERR_CBOR_NON_CANONICAL',
           'Non-canonical float64 NaN (must use float16 0xf97e00)'
         )
       }
     } else if (!Number.isFinite(num)) {
       if (!cfg.allowInfinity) {
         throw new CborError(
-          'unsupported-type',
+          'ERR_CBOR_UNSUPPORTED_TYPE',
           'Infinity is not permitted by this CBOR profile'
         )
       }
       if (cfg.strictFloats) {
         throw new CborError(
-          'non-canonical',
+          'ERR_CBOR_NON_CANONICAL',
           'Non-canonical float64 Infinity (must use float16)'
         )
       }
@@ -726,19 +762,19 @@ function readMajor7Slow(buf, len, info, cfg) {
       (numberToFloat16(num) !== -1 || numberToFloat32(num) !== -1)
     ) {
       throw new CborError(
-        'non-canonical',
+        'ERR_CBOR_NON_CANONICAL',
         'Non-minimal float64 (fits losslessly in narrower float)'
       )
     } else if (cfg.rejectIntegralFloats && Number.isSafeInteger(num)) {
       throw new CborError(
-        'non-canonical',
+        'ERR_CBOR_NON_CANONICAL',
         'Integral float64 is not permitted; expected an integer encoding'
       )
     }
     return num
   }
   throw new CborError(
-    'invalid-simple',
+    'ERR_CBOR_INVALID_SIMPLE',
     `Invalid CBOR simple/float additional info: ${info}`
   )
 }
@@ -759,7 +795,7 @@ function decodeCore(input, cfg, exact) {
   }
   const len = input.length
   if (len === 0) {
-    throw new CborError('truncated', 'Empty CBOR input')
+    throw new CborError('ERR_CBOR_TRUNCATED', 'Empty CBOR input')
   }
   const strictInts = cfg.strictIntegers
   const rejectUtf8 = cfg.rejectInvalidUtf8
@@ -795,7 +831,10 @@ function decodeCore(input, cfg, exact) {
   try {
     decodeLoop: for (;;) {
       if (pos >= len) {
-        throw new CborError('truncated', 'Unexpected end of CBOR input')
+        throw new CborError(
+          'ERR_CBOR_TRUNCATED',
+          'Unexpected end of CBOR input'
+        )
       }
 
       const initial = input[pos]
@@ -814,7 +853,7 @@ function decodeCore(input, cfg, exact) {
           top--
         } else {
           throw new CborError(
-            'invalid-break',
+            'ERR_CBOR_INVALID_BREAK',
             'Unexpected CBOR break stop code (0xff)'
           )
         }
@@ -832,31 +871,40 @@ function decodeCore(input, cfg, exact) {
               value = info
             } else if (info === 24) {
               if (pos >= len) {
-                throw new CborError('truncated', 'Unexpected end of CBOR input')
+                throw new CborError(
+                  'ERR_CBOR_TRUNCATED',
+                  'Unexpected end of CBOR input'
+                )
               }
               const v = input[pos++]
               if (strictInts && v < 24) {
                 throw new CborError(
-                  'non-canonical',
+                  'ERR_CBOR_NON_CANONICAL',
                   'Non-minimal CBOR uint8 encoding'
                 )
               }
               value = v
             } else if (info === 25) {
               if (pos + 2 > len) {
-                throw new CborError('truncated', 'Unexpected end of CBOR input')
+                throw new CborError(
+                  'ERR_CBOR_TRUNCATED',
+                  'Unexpected end of CBOR input'
+                )
               }
               const v = (input[pos++] << 8) | input[pos++]
               if (strictInts && v < 0x100) {
                 throw new CborError(
-                  'non-canonical',
+                  'ERR_CBOR_NON_CANONICAL',
                   'Non-minimal CBOR uint16 encoding'
                 )
               }
               value = v
             } else if (info === 26) {
               if (pos + 4 > len) {
-                throw new CborError('truncated', 'Unexpected end of CBOR input')
+                throw new CborError(
+                  'ERR_CBOR_TRUNCATED',
+                  'Unexpected end of CBOR input'
+                )
               }
               const v =
                 ((input[pos++] << 24) |
@@ -866,7 +914,7 @@ function decodeCore(input, cfg, exact) {
                 0
               if (strictInts && v < 0x10000) {
                 throw new CborError(
-                  'non-canonical',
+                  'ERR_CBOR_NON_CANONICAL',
                   'Non-minimal CBOR uint32 encoding'
                 )
               }
@@ -877,7 +925,7 @@ function decodeCore(input, cfg, exact) {
               pos = slowPos.pos
               if (typeof arg === 'bigint' && !cfg.allowBigInt) {
                 throw new CborError(
-                  'unsupported-type',
+                  'ERR_CBOR_UNSUPPORTED_TYPE',
                   'CBOR integer exceeds JS safe integer range'
                 )
               }
@@ -890,31 +938,40 @@ function decodeCore(input, cfg, exact) {
               value = -1 - info
             } else if (info === 24) {
               if (pos >= len) {
-                throw new CborError('truncated', 'Unexpected end of CBOR input')
+                throw new CborError(
+                  'ERR_CBOR_TRUNCATED',
+                  'Unexpected end of CBOR input'
+                )
               }
               const v = input[pos++]
               if (strictInts && v < 24) {
                 throw new CborError(
-                  'non-canonical',
+                  'ERR_CBOR_NON_CANONICAL',
                   'Non-minimal CBOR uint8 encoding'
                 )
               }
               value = -1 - v
             } else if (info === 25) {
               if (pos + 2 > len) {
-                throw new CborError('truncated', 'Unexpected end of CBOR input')
+                throw new CborError(
+                  'ERR_CBOR_TRUNCATED',
+                  'Unexpected end of CBOR input'
+                )
               }
               const v = (input[pos++] << 8) | input[pos++]
               if (strictInts && v < 0x100) {
                 throw new CborError(
-                  'non-canonical',
+                  'ERR_CBOR_NON_CANONICAL',
                   'Non-minimal CBOR uint16 encoding'
                 )
               }
               value = -1 - v
             } else if (info === 26) {
               if (pos + 4 > len) {
-                throw new CborError('truncated', 'Unexpected end of CBOR input')
+                throw new CborError(
+                  'ERR_CBOR_TRUNCATED',
+                  'Unexpected end of CBOR input'
+                )
               }
               const v =
                 ((input[pos++] << 24) |
@@ -924,7 +981,7 @@ function decodeCore(input, cfg, exact) {
                 0
               if (strictInts && v < 0x10000) {
                 throw new CborError(
-                  'non-canonical',
+                  'ERR_CBOR_NON_CANONICAL',
                   'Non-minimal CBOR uint32 encoding'
                 )
               }
@@ -936,7 +993,7 @@ function decodeCore(input, cfg, exact) {
               if (typeof arg === 'bigint') {
                 if (!cfg.allowBigInt) {
                   throw new CborError(
-                    'unsupported-type',
+                    'ERR_CBOR_UNSUPPORTED_TYPE',
                     'CBOR negative integer exceeds JS safe integer range'
                   )
                 }
@@ -946,7 +1003,7 @@ function decodeCore(input, cfg, exact) {
                 if (neg < Number.MIN_SAFE_INTEGER) {
                   if (!cfg.allowBigInt) {
                     throw new CborError(
-                      'unsupported-type',
+                      'ERR_CBOR_UNSUPPORTED_TYPE',
                       'CBOR negative integer exceeds JS safe integer range'
                     )
                   }
@@ -962,7 +1019,7 @@ function decodeCore(input, cfg, exact) {
             if (info === 31) {
               if (!cfg.allowIndefinite) {
                 throw new CborError(
-                  'indefinite-length',
+                  'ERR_CBOR_INDEFINITE_LENGTH',
                   'Indefinite-length byte strings are not permitted'
                 )
               }
@@ -976,14 +1033,14 @@ function decodeCore(input, cfg, exact) {
               } else if (info === 24) {
                 if (pos >= len) {
                   throw new CborError(
-                    'truncated',
+                    'ERR_CBOR_TRUNCATED',
                     'Unexpected end of CBOR input'
                   )
                 }
                 byteLen = input[pos++]
                 if (strictInts && byteLen < 24) {
                   throw new CborError(
-                    'non-canonical',
+                    'ERR_CBOR_NON_CANONICAL',
                     'Non-minimal CBOR uint8 encoding'
                   )
                 }
@@ -994,7 +1051,7 @@ function decodeCore(input, cfg, exact) {
               }
               if (byteLen > len - pos) {
                 throw new CborError(
-                  'truncated',
+                  'ERR_CBOR_TRUNCATED',
                   'CBOR byte string exceeds input'
                 )
               }
@@ -1007,7 +1064,7 @@ function decodeCore(input, cfg, exact) {
             if (info === 31) {
               if (!cfg.allowIndefinite) {
                 throw new CborError(
-                  'indefinite-length',
+                  'ERR_CBOR_INDEFINITE_LENGTH',
                   'Indefinite-length text strings are not permitted'
                 )
               }
@@ -1021,14 +1078,14 @@ function decodeCore(input, cfg, exact) {
               } else if (info === 24) {
                 if (pos >= len) {
                   throw new CborError(
-                    'truncated',
+                    'ERR_CBOR_TRUNCATED',
                     'Unexpected end of CBOR input'
                   )
                 }
                 byteLen = input[pos++]
                 if (strictInts && byteLen < 24) {
                   throw new CborError(
-                    'non-canonical',
+                    'ERR_CBOR_NON_CANONICAL',
                     'Non-minimal CBOR uint8 encoding'
                   )
                 }
@@ -1039,7 +1096,7 @@ function decodeCore(input, cfg, exact) {
               }
               if (byteLen > len - pos) {
                 throw new CborError(
-                  'truncated',
+                  'ERR_CBOR_TRUNCATED',
                   'CBOR text string exceeds input'
                 )
               }
@@ -1061,7 +1118,7 @@ function decodeCore(input, cfg, exact) {
           case 4: {
             if (top + 2 > maxDepth) {
               throw new CborError(
-                'max-depth',
+                'ERR_CBOR_MAX_DEPTH',
                 `CBOR nesting exceeds maximum depth of ${maxDepth}`
               )
             }
@@ -1069,7 +1126,7 @@ function decodeCore(input, cfg, exact) {
             if (info === 31) {
               if (!cfg.allowIndefinite) {
                 throw new CborError(
-                  'indefinite-length',
+                  'ERR_CBOR_INDEFINITE_LENGTH',
                   'Indefinite-length arrays are not permitted'
                 )
               }
@@ -1084,7 +1141,7 @@ function decodeCore(input, cfg, exact) {
               }
               if (arrLen > len - pos || arrLen > MAX_INT32) {
                 throw new CborError(
-                  'truncated',
+                  'ERR_CBOR_TRUNCATED',
                   'CBOR array length exceeds input'
                 )
               }
@@ -1119,7 +1176,7 @@ function decodeCore(input, cfg, exact) {
           case 5: {
             if (top + 2 > maxDepth) {
               throw new CborError(
-                'max-depth',
+                'ERR_CBOR_MAX_DEPTH',
                 `CBOR nesting exceeds maximum depth of ${maxDepth}`
               )
             }
@@ -1127,7 +1184,7 @@ function decodeCore(input, cfg, exact) {
             if (info === 31) {
               if (!cfg.allowIndefinite) {
                 throw new CborError(
-                  'indefinite-length',
+                  'ERR_CBOR_INDEFINITE_LENGTH',
                   'Indefinite-length maps are not permitted'
                 )
               }
@@ -1147,7 +1204,7 @@ function decodeCore(input, cfg, exact) {
                 arg * 2 > len - pos
               ) {
                 throw new CborError(
-                  'truncated',
+                  'ERR_CBOR_TRUNCATED',
                   'CBOR map declared length exceeds remaining input'
                 )
               }
@@ -1187,7 +1244,10 @@ function decodeCore(input, cfg, exact) {
             // Plain object map (`useMaps: false`): read first key inline.
             if (mapRem === -1) {
               if (pos >= len) {
-                throw new CborError('truncated', 'Unexpected end of CBOR map')
+                throw new CborError(
+                  'ERR_CBOR_TRUNCATED',
+                  'Unexpected end of CBOR map'
+                )
               }
               if (input[pos] === 0xff) {
                 pos++
@@ -1196,19 +1256,22 @@ function decodeCore(input, cfg, exact) {
               }
             }
             if (pos >= len) {
-              throw new CborError('truncated', 'Unexpected end of CBOR map key')
+              throw new CborError(
+                'ERR_CBOR_TRUNCATED',
+                'Unexpected end of CBOR map key'
+              )
             }
             const kStart = pos
             const kHead = input[pos++]
             if (kHead === 0xff) {
               throw new CborError(
-                'invalid-break',
+                'ERR_CBOR_INVALID_BREAK',
                 'Unexpected CBOR break stop code (0xff)'
               )
             }
             if (kHead >>> 5 !== 3) {
               throw new CborError(
-                'unsupported-type',
+                'ERR_CBOR_UNSUPPORTED_TYPE',
                 'CBOR map key must be a text string when useMaps is false'
               )
             }
@@ -1218,7 +1281,7 @@ function decodeCore(input, cfg, exact) {
             if (kInfo < 24) {
               if (kInfo > len - pos) {
                 throw new CborError(
-                  'truncated',
+                  'ERR_CBOR_TRUNCATED',
                   'CBOR text string exceeds input'
                 )
               }
@@ -1264,7 +1327,7 @@ function decodeCore(input, cfg, exact) {
           case 6: {
             if (info === 31) {
               throw new CborError(
-                'indefinite-length',
+                'ERR_CBOR_INDEFINITE_LENGTH',
                 'Indefinite-length additional info is invalid for CBOR tags'
               )
             }
@@ -1273,12 +1336,15 @@ function decodeCore(input, cfg, exact) {
               tagNum = info
             } else if (info === 24) {
               if (pos >= len) {
-                throw new CborError('truncated', 'Unexpected end of CBOR input')
+                throw new CborError(
+                  'ERR_CBOR_TRUNCATED',
+                  'Unexpected end of CBOR input'
+                )
               }
               tagNum = input[pos++]
               if (strictInts && tagNum < 24) {
                 throw new CborError(
-                  'non-canonical',
+                  'ERR_CBOR_NON_CANONICAL',
                   'Non-minimal CBOR uint8 encoding'
                 )
               }
@@ -1289,13 +1355,16 @@ function decodeCore(input, cfg, exact) {
             }
             if (top + 2 > maxDepth) {
               throw new CborError(
-                'max-depth',
+                'ERR_CBOR_MAX_DEPTH',
                 `CBOR nesting exceeds maximum depth of ${maxDepth}`
               )
             }
             if (tagNum === 42 && cfg.decodeCid !== undefined) {
               if (pos >= len) {
-                throw new CborError('truncated', 'Unexpected end of CBOR input')
+                throw new CborError(
+                  'ERR_CBOR_TRUNCATED',
+                  'Unexpected end of CBOR input'
+                )
               }
               const bHead = input[pos]
               if (bHead >>> 5 === 2) {
@@ -1308,14 +1377,14 @@ function decodeCore(input, cfg, exact) {
                   } else if (bInfo === 24) {
                     if (nextPos >= len) {
                       throw new CborError(
-                        'truncated',
+                        'ERR_CBOR_TRUNCATED',
                         'Unexpected end of CBOR input'
                       )
                     }
                     bLen = input[nextPos++]
                     if (strictInts && bLen < 24) {
                       throw new CborError(
-                        'non-canonical',
+                        'ERR_CBOR_NON_CANONICAL',
                         'Non-minimal CBOR uint8 encoding'
                       )
                     }
@@ -1326,19 +1395,19 @@ function decodeCore(input, cfg, exact) {
                   }
                   if (bLen > len - nextPos) {
                     throw new CborError(
-                      'truncated',
+                      'ERR_CBOR_TRUNCATED',
                       'CBOR byte string exceeds input'
                     )
                   }
                   if (bLen < 2) {
                     throw new CborError(
-                      'invalid-tag',
+                      'ERR_CBOR_INVALID_TAG',
                       'DAG-CBOR tag 42 must wrap a non-empty byte string with 0x00 prefix'
                     )
                   }
                   if (input[nextPos] !== 0x00) {
                     throw new CborError(
-                      'invalid-tag',
+                      'ERR_CBOR_INVALID_TAG',
                       'DAG-CBOR tag 42 byte string must begin with 0x00 identity multibase prefix'
                     )
                   }
@@ -1394,7 +1463,10 @@ function decodeCore(input, cfg, exact) {
             break
           }
           default:
-            throw new CborError('non-canonical', 'Invalid CBOR major type')
+            throw new CborError(
+              'ERR_CBOR_NON_CANONICAL',
+              'Invalid CBOR major type'
+            )
         }
       }
 
@@ -1417,7 +1489,10 @@ function decodeCore(input, cfg, exact) {
           const rem = sRem[top]
           if (rem === -1) {
             if (pos >= len) {
-              throw new CborError('truncated', 'Unexpected end of CBOR map')
+              throw new CborError(
+                'ERR_CBOR_TRUNCATED',
+                'Unexpected end of CBOR map'
+              )
             }
             if (input[pos] === 0xff) {
               pos++
@@ -1440,19 +1515,22 @@ function decodeCore(input, cfg, exact) {
           }
 
           if (pos >= len) {
-            throw new CborError('truncated', 'Unexpected end of CBOR map key')
+            throw new CborError(
+              'ERR_CBOR_TRUNCATED',
+              'Unexpected end of CBOR map key'
+            )
           }
           const kStart = pos
           const kHead = input[pos++]
           if (kHead === 0xff) {
             throw new CborError(
-              'invalid-break',
+              'ERR_CBOR_INVALID_BREAK',
               'Unexpected CBOR break stop code (0xff)'
             )
           }
           if (kHead >>> 5 !== 3) {
             throw new CborError(
-              'unsupported-type',
+              'ERR_CBOR_UNSUPPORTED_TYPE',
               'CBOR map key must be a text string when useMaps is false'
             )
           }
@@ -1461,7 +1539,10 @@ function decodeCore(input, cfg, exact) {
           let nextKey
           if (kInfo < 24) {
             if (kInfo > len - pos) {
-              throw new CborError('truncated', 'CBOR text string exceeds input')
+              throw new CborError(
+                'ERR_CBOR_TRUNCATED',
+                'CBOR text string exceeds input'
+              )
             }
             if (kInfo === 0) {
               nextKey = ''
@@ -1506,23 +1587,32 @@ function decodeCore(input, cfg, exact) {
               )
             }
             if (cmp === 0) {
-              throw new CborError('duplicate-key', 'Duplicate key in CBOR map')
+              throw new CborError(
+                'ERR_CBOR_DUPLICATE_KEY',
+                'Duplicate key in CBOR map'
+              )
             }
             if (cmp > 0) {
               throw new CborError(
-                'non-canonical',
+                'ERR_CBOR_NON_CANONICAL',
                 'CBOR map keys are not in canonical order'
               )
             }
             // Non-minimal or indefinite key encodings can differ in raw bytes
             // while decoding to the same JS string key.
             if (!strictObjKeys && rejectDup && Object.hasOwn(obj, nextKey)) {
-              throw new CborError('duplicate-key', 'Duplicate key in CBOR map')
+              throw new CborError(
+                'ERR_CBOR_DUPLICATE_KEY',
+                'Duplicate key in CBOR map'
+              )
             }
             sPrevStart[top] = kStart
             sPrevEnd[top] = pos
           } else if (rejectDup && Object.hasOwn(obj, nextKey)) {
-            throw new CborError('duplicate-key', 'Duplicate key in CBOR map')
+            throw new CborError(
+              'ERR_CBOR_DUPLICATE_KEY',
+              'Duplicate key in CBOR map'
+            )
           }
 
           sPendingKey[top] = nextKey
@@ -1577,13 +1667,13 @@ function decodeCore(input, cfg, exact) {
                       )
                 if (cmp === 0) {
                   throw new CborError(
-                    'duplicate-key',
+                    'ERR_CBOR_DUPLICATE_KEY',
                     'Duplicate key in CBOR map'
                   )
                 }
                 if (cmp > 0) {
                   throw new CborError(
-                    'non-canonical',
+                    'ERR_CBOR_NON_CANONICAL',
                     'CBOR map keys are not in canonical order'
                   )
                 }
@@ -1598,7 +1688,7 @@ function decodeCore(input, cfg, exact) {
                 map.has(value)
               ) {
                 throw new CborError(
-                  'duplicate-key',
+                  'ERR_CBOR_DUPLICATE_KEY',
                   'Duplicate key in CBOR map'
                 )
               }
@@ -1609,7 +1699,7 @@ function decodeCore(input, cfg, exact) {
               if (isPrimitive) {
                 if (map.has(value)) {
                   throw new CborError(
-                    'duplicate-key',
+                    'ERR_CBOR_DUPLICATE_KEY',
                     'Duplicate key in CBOR map'
                   )
                 }
@@ -1621,7 +1711,7 @@ function decodeCore(input, cfg, exact) {
                   sComplexKeys[top] = seen
                 } else if (seen.has(sig)) {
                   throw new CborError(
-                    'duplicate-key',
+                    'ERR_CBOR_DUPLICATE_KEY',
                     'Duplicate key in CBOR map'
                   )
                 } else {
@@ -1662,7 +1752,7 @@ function decodeCore(input, cfg, exact) {
       if (exact) {
         if (pos !== len) {
           throw new CborError(
-            'trailing-bytes',
+            'ERR_CBOR_TRAILING_BYTES',
             `Unexpected trailing bytes after CBOR value (${len - pos} extra bytes)`
           )
         }
@@ -1715,7 +1805,7 @@ export function decodeFirst(input, options) {
 /**
  * Decode a single complete CBOR data item from `input`.
  *
- * Throws `CborError('trailing-bytes')` if extra bytes remain after the decoded item.
+ * Throws `CborError('ERR_CBOR_TRAILING_BYTES')` if extra bytes remain after the decoded item.
  *
  * @template [T=unknown]
  * @param {Uint8Array} input

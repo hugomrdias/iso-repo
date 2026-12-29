@@ -161,13 +161,13 @@ export class CborScanner {
     // major type are well-formed (RFC 8949 §3.2.3).
     if (parentTop === INDEF_BSTR && major !== 2) {
       throw new CborError(
-        'indefinite-length',
+        'ERR_CBOR_INDEFINITE_LENGTH',
         'Indefinite byte string chunk must have major type 2'
       )
     }
     if (parentTop === INDEF_TSTR && major !== 3) {
       throw new CborError(
-        'indefinite-length',
+        'ERR_CBOR_INDEFINITE_LENGTH',
         'Indefinite text string chunk must have major type 3'
       )
     }
@@ -176,7 +176,7 @@ export class CborScanner {
     if (major === 7) {
       if (info === 24 && argBytes[argOffset] < 32) {
         throw new CborError(
-          'invalid-simple',
+          'ERR_CBOR_INVALID_SIMPLE',
           'Non-well-formed 2-byte CBOR simple value'
         )
       }
@@ -190,12 +190,18 @@ export class CborScanner {
     if (extra === 1) {
       val = argBytes[argOffset]
       if (this.#strictIntegers && val < 24) {
-        throw new CborError('non-canonical', 'Non-minimal CBOR uint8 argument')
+        throw new CborError(
+          'ERR_CBOR_NON_CANONICAL',
+          'Non-minimal CBOR uint8 argument'
+        )
       }
     } else if (extra === 2) {
       val = (argBytes[argOffset] << 8) | argBytes[argOffset + 1]
       if (this.#strictIntegers && val < 0x100) {
-        throw new CborError('non-canonical', 'Non-minimal CBOR uint16 argument')
+        throw new CborError(
+          'ERR_CBOR_NON_CANONICAL',
+          'Non-minimal CBOR uint16 argument'
+        )
       }
     } else if (extra === 4) {
       val =
@@ -205,7 +211,10 @@ export class CborScanner {
           argBytes[argOffset + 3]) >>>
         0
       if (this.#strictIntegers && val < 0x10000) {
-        throw new CborError('non-canonical', 'Non-minimal CBOR uint32 argument')
+        throw new CborError(
+          'ERR_CBOR_NON_CANONICAL',
+          'Non-minimal CBOR uint32 argument'
+        )
       }
     } else if (extra === 8) {
       const hi =
@@ -221,7 +230,10 @@ export class CborScanner {
           argBytes[argOffset + 7]) >>>
         0
       if (this.#strictIntegers && hi === 0) {
-        throw new CborError('non-canonical', 'Non-minimal CBOR uint64 argument')
+        throw new CborError(
+          'ERR_CBOR_NON_CANONICAL',
+          'Non-minimal CBOR uint64 argument'
+        )
       }
       if (hi > 0x1f_ffff) {
         overflowUint32 = true
@@ -243,7 +255,7 @@ export class CborScanner {
     if (major === 2 || major === 3) {
       if (overflowUint32 || val > remainingBudget) {
         throw new CborError(
-          'max-bytes',
+          'ERR_CBOR_MAX_BYTES',
           'CBOR string length exceeds maximum byte budget'
         )
       }
@@ -260,7 +272,7 @@ export class CborScanner {
       const subItems = major === 6 ? 1 : major === 5 ? val * 2 : val
       if ((major !== 6 && overflowUint32) || subItems > remainingBudget) {
         throw new CborError(
-          'max-bytes',
+          'ERR_CBOR_MAX_BYTES',
           'CBOR container size exceeds maximum byte budget'
         )
       }
@@ -271,7 +283,7 @@ export class CborScanner {
       const currentDepth = stack.length - 1
       if (currentDepth + 1 > this.#maxDepth) {
         throw new CborError(
-          'max-depth',
+          'ERR_CBOR_MAX_DEPTH',
           `CBOR nesting exceeds maximum depth of ${this.#maxDepth}`
         )
       }
@@ -305,7 +317,7 @@ export class CborScanner {
         this.#totalBytes += take
         if (this.#totalBytes > this.#maxBytes) {
           throw new CborError(
-            'max-bytes',
+            'ERR_CBOR_MAX_BYTES',
             'CBOR item exceeds maximum byte budget'
           )
         }
@@ -334,7 +346,7 @@ export class CborScanner {
         this.#totalBytes += take
         if (this.#totalBytes > this.#maxBytes) {
           throw new CborError(
-            'max-bytes',
+            'ERR_CBOR_MAX_BYTES',
             'CBOR item exceeds maximum byte budget'
           )
         }
@@ -364,7 +376,7 @@ export class CborScanner {
       // 3. Read next CBOR initial byte.
       if (this.#totalBytes + 1 > this.#maxBytes) {
         throw new CborError(
-          'max-bytes',
+          'ERR_CBOR_MAX_BYTES',
           'CBOR item exceeds maximum byte budget'
         )
       }
@@ -393,7 +405,7 @@ export class CborScanner {
           continue
         }
         throw new CborError(
-          'invalid-break',
+          'ERR_CBOR_INVALID_BREAK',
           'Unexpected CBOR break stop code (0xff)'
         )
       }
@@ -405,13 +417,13 @@ export class CborScanner {
       if (info === 31) {
         if (!this.#allowIndefinite) {
           throw new CborError(
-            'indefinite-length',
+            'ERR_CBOR_INDEFINITE_LENGTH',
             'Indefinite-length CBOR items are not permitted'
           )
         }
         if (major < 2 || major > 5) {
           throw new CborError(
-            'indefinite-length',
+            'ERR_CBOR_INDEFINITE_LENGTH',
             `Indefinite length is invalid for CBOR major type ${major}`
           )
         }
@@ -419,14 +431,14 @@ export class CborScanner {
         const parentTop = stack.length > 0 ? stack[stack.length - 1] : 0
         if (parentTop === INDEF_BSTR || parentTop === INDEF_TSTR) {
           throw new CborError(
-            'indefinite-length',
+            'ERR_CBOR_INDEFINITE_LENGTH',
             'Nested indefinite string chunk is not well-formed'
           )
         }
         const currentDepth = stack.length - 1
         if (currentDepth + 1 > this.#maxDepth) {
           throw new CborError(
-            'max-depth',
+            'ERR_CBOR_MAX_DEPTH',
             `CBOR nesting exceeds maximum depth of ${this.#maxDepth}`
           )
         }
@@ -445,7 +457,7 @@ export class CborScanner {
       else if (info === 27) extra = 8
       else {
         throw new CborError(
-          'non-canonical',
+          'ERR_CBOR_NON_CANONICAL',
           `Invalid CBOR additional info: ${info}`
         )
       }
@@ -455,7 +467,7 @@ export class CborScanner {
       } else if (pos + extra <= len) {
         if (this.#totalBytes + extra > this.#maxBytes) {
           throw new CborError(
-            'max-bytes',
+            'ERR_CBOR_MAX_BYTES',
             'CBOR item exceeds maximum byte budget'
           )
         }
@@ -472,7 +484,7 @@ export class CborScanner {
         if (avail > 0) {
           if (this.#totalBytes + avail > this.#maxBytes) {
             throw new CborError(
-              'max-bytes',
+              'ERR_CBOR_MAX_BYTES',
               'CBOR item exceeds maximum byte budget'
             )
           }

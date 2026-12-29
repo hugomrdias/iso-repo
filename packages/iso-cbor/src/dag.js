@@ -49,7 +49,10 @@ export class CidLink {
    */
   constructor(bytes) {
     if (!(bytes instanceof Uint8Array) || bytes.length === 0) {
-      throw new CborError('invalid-tag', 'CID link bytes must be non-empty')
+      throw new CborError(
+        'ERR_CBOR_INVALID_TAG',
+        'CID link bytes must be non-empty'
+      )
     }
     this.bytes = bytes
   }
