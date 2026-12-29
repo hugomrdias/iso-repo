@@ -72,14 +72,17 @@ function writeRecordSection(
   for (let i = 0; i < records.length; i++) {
     const rr = records[i]
     if (!rr || typeof rr !== 'object') {
-      throw new DnsError('invalid-packet', 'Invalid DNS resource record')
+      throw new DnsError(
+        'ERR_DNS_INVALID_PACKET',
+        'Invalid DNS resource record'
+      )
     }
     const typeCode = resolveRecordType(rr.type)
 
     if (typeCode === RECORD_TYPE.OPT) {
       if (!allowOpt || sawOpt) {
         throw new DnsError(
-          'invalid-packet',
+          'ERR_DNS_INVALID_PACKET',
           allowOpt
             ? 'DNS packet cannot contain more than one EDNS0 OPT record'
             : 'EDNS0 OPT record is only permitted in additionals'
@@ -89,7 +92,7 @@ function writeRecordSection(
       const opt = /** @type {OptRecordInput} */ (rr)
       if (opt.name !== undefined && opt.name !== '' && opt.name !== '.') {
         throw new DnsError(
-          'invalid-packet',
+          'ERR_DNS_INVALID_PACKET',
           'EDNS0 OPT record name must be root "."'
         )
       }
@@ -103,7 +106,7 @@ function writeRecordSection(
         extRcode !== packetExtendedRcode
       ) {
         throw new DnsError(
-          'invalid-packet',
+          'ERR_DNS_INVALID_PACKET',
           'OPT extendedRcode conflicts with packet rcode'
         )
       }
@@ -129,7 +132,10 @@ function writeRecordSection(
       }
       const rdlen = writer.pos - rdataStart
       if (rdlen > 0xffff) {
-        throw new DnsError('packet-too-large', 'OPT RDATA exceeds 65535 bytes')
+        throw new DnsError(
+          'ERR_DNS_PACKET_TOO_LARGE',
+          'OPT RDATA exceeds 65535 bytes'
+        )
       }
       writer.setU16(rdlenPos, rdlen)
       continue
@@ -146,7 +152,7 @@ function writeRecordSection(
             RECORD_CLASS,
             std.class,
             0xffff,
-            'invalid-packet',
+            'ERR_DNS_INVALID_PACKET',
             'record class'
           )
     if (std.flush === true) {
@@ -174,7 +180,7 @@ function writeRecordSection(
     const rdlen = writer.pos - rdataStart
     if (rdlen > 0xffff) {
       throw new DnsError(
-        'packet-too-large',
+        'ERR_DNS_PACKET_TOO_LARGE',
         'Resource record RDATA exceeds 65535 bytes'
       )
     }
@@ -193,7 +199,7 @@ function writeRecordSection(
  */
 function encodeInternal(packet, options, baseOffset) {
   if (!packet || typeof packet !== 'object') {
-    throw new DnsError('invalid-input', 'DNS packet must be an object')
+    throw new DnsError('ERR_DNS_INVALID_INPUT', 'DNS packet must be an object')
   }
 
   const id = assertUint(packet.id ?? 0, 0xffff, 'packet id')
@@ -206,7 +212,7 @@ function encodeInternal(packet, options, baseOffset) {
     flags &= ~FLAGS.QR
   } else if (packet.type !== undefined) {
     throw new DnsError(
-      'invalid-packet',
+      'ERR_DNS_INVALID_PACKET',
       'Packet type must be "query" or "response"'
     )
   }
@@ -216,7 +222,7 @@ function encodeInternal(packet, options, baseOffset) {
       OPCODE,
       packet.opcode,
       0x0f,
-      'invalid-packet',
+      'ERR_DNS_INVALID_PACKET',
       'opcode'
     )
     flags = (flags & ~0x7800) | (op << 11)
@@ -235,7 +241,7 @@ function encodeInternal(packet, options, baseOffset) {
       RCODE,
       packet.rcode,
       0x0fff,
-      'invalid-packet',
+      'ERR_DNS_INVALID_PACKET',
       'rcode'
     )
     flags = (flags & ~0x000f) | (rc & 0x0f)
@@ -251,7 +257,10 @@ function encodeInternal(packet, options, baseOffset) {
       options.maxBytes < 12 ||
       options.maxBytes > cap
     ) {
-      throw new DnsError('invalid-input', 'Invalid encode maxBytes option')
+      throw new DnsError(
+        'ERR_DNS_INVALID_INPUT',
+        'Invalid encode maxBytes option'
+      )
     }
     maxPacketBytes = options.maxBytes
   }
@@ -268,7 +277,10 @@ function encodeInternal(packet, options, baseOffset) {
     !Array.isArray(authorities) ||
     !Array.isArray(additionals)
   ) {
-    throw new DnsError('invalid-packet', 'Packet sections must be arrays')
+    throw new DnsError(
+      'ERR_DNS_INVALID_PACKET',
+      'Packet sections must be arrays'
+    )
   }
   if (
     questions.length > 0xffff ||
@@ -276,7 +288,10 @@ function encodeInternal(packet, options, baseOffset) {
     authorities.length > 0xffff ||
     additionals.length > 0xffff
   ) {
-    throw new DnsError('packet-too-large', 'Section record count exceeds 65535')
+    throw new DnsError(
+      'ERR_DNS_PACKET_TOO_LARGE',
+      'Section record count exceeds 65535'
+    )
   }
 
   const totalRr = answers.length + authorities.length + additionals.length
@@ -317,7 +332,7 @@ function encodeInternal(packet, options, baseOffset) {
     for (let i = 0; i < questions.length; i++) {
       const q = questions[i]
       if (!q || typeof q !== 'object') {
-        throw new DnsError('invalid-packet', 'Invalid DNS question')
+        throw new DnsError('ERR_DNS_INVALID_PACKET', 'Invalid DNS question')
       }
       writeName(writer, q.name, compression, baseOffset)
       writer.u16(resolveRecordType(q.type))
@@ -328,7 +343,7 @@ function encodeInternal(packet, options, baseOffset) {
               RECORD_CLASS,
               q.class,
               0xffff,
-              'invalid-packet',
+              'ERR_DNS_INVALID_PACKET',
               'record class'
             )
       if (q.qu === true) {
@@ -377,7 +392,7 @@ function encodeInternal(packet, options, baseOffset) {
 
     if (packetExtendedRcode > 0 && !sawOpt) {
       throw new DnsError(
-        'invalid-packet',
+        'ERR_DNS_INVALID_PACKET',
         'Extended RCODE (> 15) requires an EDNS0 OPT record in additionals'
       )
     }
@@ -386,7 +401,7 @@ function encodeInternal(packet, options, baseOffset) {
       const pktLen = writer.pos - 2
       if (pktLen > 0xffff) {
         throw new DnsError(
-          'packet-too-large',
+          'ERR_DNS_PACKET_TOO_LARGE',
           'TCP-framed DNS packet exceeds 65535 bytes'
         )
       }

@@ -43,7 +43,7 @@ describe('DNS domain names (iso-dns/name)', () => {
 
     assert.throws(
       () => encodeName('example.com', new Uint8Array(5), 0),
-      (err) => err instanceof DnsError && err.code === 'truncated'
+      (err) => err instanceof DnsError && err.code === 'ERR_DNS_TRUNCATED'
     )
   })
 
@@ -61,13 +61,13 @@ describe('DNS domain names (iso-dns/name)', () => {
     const l64 = 'a'.repeat(64)
     assert.throws(
       () => encodeName(`${l64}.com`),
-      (err) => err instanceof DnsError && err.code === 'invalid-label'
+      (err) => err instanceof DnsError && err.code === 'ERR_DNS_INVALID_LABEL'
     )
     // 256 wire octets -> rejected
     const tooLong = `${l63}.${l63}.${l63}.${'b'.repeat(62)}`
     assert.throws(
       () => encodeName(tooLong),
-      (err) => err instanceof DnsError && err.code === 'name-too-long'
+      (err) => err instanceof DnsError && err.code === 'ERR_DNS_NAME_TOO_LONG'
     )
   })
 
@@ -127,7 +127,7 @@ describe('DNS domain names (iso-dns/name)', () => {
     // Disallowing pointers rejects compressed names
     assert.throws(
       () => decodeName(raw, 15, { allowPointers: false }),
-      (err) => err instanceof DnsError && err.code === 'invalid-pointer'
+      (err) => err instanceof DnsError && err.code === 'ERR_DNS_INVALID_POINTER'
     )
   })
 
@@ -146,19 +146,19 @@ describe('DNS domain names (iso-dns/name)', () => {
     for (const bad of badNames) {
       assert.throws(
         () => encodeName(bad),
-        (err) => err instanceof DnsError && err.code === 'invalid-name',
-        `Expected invalid-name for ${JSON.stringify(bad)}`
+        (err) => err instanceof DnsError && err.code === 'ERR_DNS_INVALID_NAME',
+        `Expected ERR_DNS_INVALID_NAME for ${JSON.stringify(bad)}`
       )
     }
 
     // Reserved label types (0b01xxxxxx and 0b10xxxxxx)
     assert.throws(
       () => decodeName(new Uint8Array([0x41, 0x00])),
-      (err) => err instanceof DnsError && err.code === 'invalid-label'
+      (err) => err instanceof DnsError && err.code === 'ERR_DNS_INVALID_LABEL'
     )
     assert.throws(
       () => decodeName(new Uint8Array([0x80, 0x00])),
-      (err) => err instanceof DnsError && err.code === 'invalid-label'
+      (err) => err instanceof DnsError && err.code === 'ERR_DNS_INVALID_LABEL'
     )
   })
 })

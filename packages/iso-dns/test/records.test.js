@@ -464,7 +464,7 @@ describe('RFC 1035 / 6891 / 8484 / 9460 wire packet codec', () => {
     // Extended RCODE > 15 without OPT must throw
     assert.throws(
       () => encode({ type: 'response', rcode: RCODE.BADVERS }),
-      (err) => err instanceof DnsError && err.code === 'invalid-packet'
+      (err) => err instanceof DnsError && err.code === 'ERR_DNS_INVALID_PACKET'
     )
 
     // Explicit packet.rcode (including NOERROR=0) conflicting with OPT extendedRcode must throw
@@ -475,7 +475,7 @@ describe('RFC 1035 / 6891 / 8484 / 9460 wire packet codec', () => {
           rcode: 'NOERROR',
           additionals: [{ type: 'OPT', extendedRcode: 1 }],
         }),
-      (err) => err instanceof DnsError && err.code === 'invalid-packet'
+      (err) => err instanceof DnsError && err.code === 'ERR_DNS_INVALID_PACKET'
     )
     assert.throws(
       () =>
@@ -484,7 +484,7 @@ describe('RFC 1035 / 6891 / 8484 / 9460 wire packet codec', () => {
           rcode: 'NXDOMAIN',
           additionals: [{ type: 'OPT', extendedRcode: 2 }],
         }),
-      (err) => err instanceof DnsError && err.code === 'invalid-packet'
+      (err) => err instanceof DnsError && err.code === 'ERR_DNS_INVALID_PACKET'
     )
     // Omitted packet.rcode inherits OPT extendedRcode cleanly
     const fromOpt = decode(
@@ -591,7 +591,7 @@ describe('RFC 1035 / 6891 / 8484 / 9460 wire packet codec', () => {
     )
     assert.throws(
       () => decode(badHttps),
-      (err) => err instanceof DnsError && err.code === 'invalid-pointer'
+      (err) => err instanceof DnsError && err.code === 'ERR_DNS_INVALID_POINTER'
     )
 
     // Craft an NSEC record with compressed nextDomain -> rejected by default (RFC 4034 §4.1.1)
@@ -603,7 +603,7 @@ describe('RFC 1035 / 6891 / 8484 / 9460 wire packet codec', () => {
     )
     assert.throws(
       () => decode(badNsec),
-      (err) => err instanceof DnsError && err.code === 'invalid-pointer'
+      (err) => err instanceof DnsError && err.code === 'ERR_DNS_INVALID_POINTER'
     )
     // mDNS (RFC 6762 §18.14) permits compressed NSEC nextDomain when opted in
     const mdnsNsec = decode(badNsec, { allowCompressedNsec: true })
@@ -673,7 +673,7 @@ describe('RFC 1035 / 6891 / 8484 / 9460 wire packet codec', () => {
     )
     assert.throws(
       () => decode(badQuery),
-      (err) => err instanceof DnsError && err.code === 'invalid-rdata'
+      (err) => err instanceof DnsError && err.code === 'ERR_DNS_INVALID_RDATA'
     )
   })
 

@@ -28,7 +28,7 @@ describe('DNS wire codec security & strictness', () => {
     const selfLoop = fromHex('0001 0100 0001 0000 0000 0000 c00c 0001 0001')
     assert.throws(
       () => decode(selfLoop),
-      (err) => err instanceof DnsError && err.code === 'pointer-loop'
+      (err) => err instanceof DnsError && err.code === 'ERR_DNS_POINTER_LOOP'
     )
 
     // 2. Label followed by self-loop back to label start (offset 12)
@@ -37,7 +37,7 @@ describe('DNS wire codec security & strictness', () => {
     )
     assert.throws(
       () => decode(labelLoop),
-      (err) => err instanceof DnsError && err.code === 'pointer-loop'
+      (err) => err instanceof DnsError && err.code === 'ERR_DNS_POINTER_LOOP'
     )
 
     // 3. Pointer jumping into middle of current label (12: 0x03 'f' 'o' 'o', 16: ptr->14)
@@ -46,7 +46,7 @@ describe('DNS wire codec security & strictness', () => {
     )
     assert.throws(
       () => decode(midLabelLoop),
-      (err) => err instanceof DnsError && err.code === 'pointer-loop'
+      (err) => err instanceof DnsError && err.code === 'ERR_DNS_POINTER_LOOP'
     )
 
     // 4. Two-hop cycle: offset 12 -> offset 14 -> offset 12
@@ -55,11 +55,11 @@ describe('DNS wire codec security & strictness', () => {
     )
     assert.throws(
       () => decode(twoHopCycle),
-      (err) => err instanceof DnsError && err.code === 'invalid-pointer'
+      (err) => err instanceof DnsError && err.code === 'ERR_DNS_INVALID_POINTER'
     )
     assert.throws(
       () => decode(twoHopCycle, { allowForwardPointers: true }),
-      (err) => err instanceof DnsError && err.code === 'pointer-loop'
+      (err) => err instanceof DnsError && err.code === 'ERR_DNS_POINTER_LOOP'
     )
 
     // 5. Three-hop cycle with allowForwardPointers: true
@@ -67,26 +67,26 @@ describe('DNS wire codec security & strictness', () => {
     const threeHop = new Uint8Array([0xc0, 0x02, 0xc0, 0x04, 0xc0, 0x00])
     assert.throws(
       () => decodeName(threeHop, 0, { allowForwardPointers: true }),
-      (err) => err instanceof DnsError && err.code === 'pointer-loop'
+      (err) => err instanceof DnsError && err.code === 'ERR_DNS_POINTER_LOOP'
     )
 
     // 6. Pointer jumping into 12-byte header (offset 0 or offset 11)
     const headerPtr = fromHex('0001 0100 0001 0000 0000 0000 c000 0001 0001')
     assert.throws(
       () => decode(headerPtr),
-      (err) => err instanceof DnsError && err.code === 'invalid-pointer'
+      (err) => err instanceof DnsError && err.code === 'ERR_DNS_INVALID_POINTER'
     )
     const headerEndPtr = fromHex('0001 0100 0001 0000 0000 0000 c00b 0001 0001')
     assert.throws(
       () => decode(headerEndPtr),
-      (err) => err instanceof DnsError && err.code === 'invalid-pointer'
+      (err) => err instanceof DnsError && err.code === 'ERR_DNS_INVALID_POINTER'
     )
 
     // 7. Pointer out of packet bounds
     const oobPtr = fromHex('0001 0100 0001 0000 0000 0000 c0ff 0001 0001')
     assert.throws(
       () => decode(oobPtr),
-      (err) => err instanceof DnsError && err.code === 'invalid-pointer'
+      (err) => err instanceof DnsError && err.code === 'ERR_DNS_INVALID_POINTER'
     )
   })
 
@@ -101,7 +101,7 @@ describe('DNS wire codec security & strictness', () => {
     }
     assert.throws(
       () => decodeName(chain, chain.byteLength - 2, { maxPointers: 64 }),
-      (err) => err instanceof DnsError && err.code === 'max-pointers'
+      (err) => err instanceof DnsError && err.code === 'ERR_DNS_MAX_POINTERS'
     )
 
     // Amplification exceeding 255-byte uncompressed wire length:
@@ -131,7 +131,7 @@ describe('DNS wire codec security & strictness', () => {
     }
     assert.throws(
       () => decodeName(ampBuf, prevOff),
-      (err) => err instanceof DnsError && err.code === 'name-too-long'
+      (err) => err instanceof DnsError && err.code === 'ERR_DNS_NAME_TOO_LONG'
     )
   })
 
@@ -301,24 +301,24 @@ describe('DNS wire codec security & strictness', () => {
     // maxBytes
     assert.throws(
       () => decode(query, { maxBytes: query.byteLength - 1 }),
-      (err) => err instanceof DnsError && err.code === 'max-bytes'
+      (err) => err instanceof DnsError && err.code === 'ERR_DNS_MAX_BYTES'
     )
 
     // maxRecords
     assert.throws(
       () => decode(query, { maxRecords: 0 }),
-      (err) => err instanceof DnsError && err.code === 'max-records'
+      (err) => err instanceof DnsError && err.code === 'ERR_DNS_MAX_RECORDS'
     )
 
     // 12-byte record-count bomb (QDCOUNT=65535, ANCOUNT=65535)
     const countBomb = fromHex('0001 0000 ffff ffff ffff ffff')
     assert.throws(
       () => decode(countBomb),
-      (err) => err instanceof DnsError && err.code === 'max-records'
+      (err) => err instanceof DnsError && err.code === 'ERR_DNS_MAX_RECORDS'
     )
     assert.throws(
       () => decode(countBomb, { maxRecords: 1_000_000 }),
-      (err) => err instanceof DnsError && err.code === 'truncated'
+      (err) => err instanceof DnsError && err.code === 'ERR_DNS_TRUNCATED'
     )
 
     // Trailing bytes rejected by default, allowed with option
@@ -328,7 +328,7 @@ describe('DNS wire codec security & strictness', () => {
     withTrailing[query.byteLength + 1] = 0xad
     assert.throws(
       () => decode(withTrailing),
-      (err) => err instanceof DnsError && err.code === 'trailing-bytes'
+      (err) => err instanceof DnsError && err.code === 'ERR_DNS_TRAILING_BYTES'
     )
     assert.equal(decode(withTrailing, { allowTrailingBytes: true }).id, 1)
 
@@ -341,7 +341,7 @@ describe('DNS wire codec security & strictness', () => {
     tcpTrailing.set(tcp)
     assert.throws(
       () => streamDecode(tcpTrailing),
-      (err) => err instanceof DnsError && err.code === 'trailing-bytes'
+      (err) => err instanceof DnsError && err.code === 'ERR_DNS_TRAILING_BYTES'
     )
     assert.equal(streamDecode(tcpTrailing, { allowTrailingBytes: true }).id, 7)
   })
@@ -363,7 +363,8 @@ describe('DNS wire codec security & strictness', () => {
             type: 'response',
             answers: [{ name: 'a.test', type: 'A', data: badV4 }],
           }),
-        (err) => err instanceof DnsError && err.code === 'invalid-rdata',
+        (err) =>
+          err instanceof DnsError && err.code === 'ERR_DNS_INVALID_RDATA',
         `Expected invalid IPv4 for ${badV4}`
       )
     }
@@ -387,7 +388,8 @@ describe('DNS wire codec security & strictness', () => {
             type: 'response',
             answers: [{ name: 'a.test', type: 'AAAA', data: badV6 }],
           }),
-        (err) => err instanceof DnsError && err.code === 'invalid-rdata',
+        (err) =>
+          err instanceof DnsError && err.code === 'ERR_DNS_INVALID_RDATA',
         `Expected invalid IPv6 for ${badV6}`
       )
     }
@@ -398,7 +400,7 @@ describe('DNS wire codec security & strictness', () => {
     )
     assert.throws(
       () => decode(badARdlen),
-      (err) => err instanceof DnsError && err.code === 'invalid-rdata'
+      (err) => err instanceof DnsError && err.code === 'ERR_DNS_INVALID_RDATA'
     )
 
     // RDATA with trailing garbage byte inside CNAME
@@ -407,7 +409,7 @@ describe('DNS wire codec security & strictness', () => {
     )
     assert.throws(
       () => decode(cnameGarbage),
-      (err) => err instanceof DnsError && err.code === 'invalid-rdata'
+      (err) => err instanceof DnsError && err.code === 'ERR_DNS_INVALID_RDATA'
     )
 
     // NSEC with trailing zero octet in bitmap
@@ -416,7 +418,7 @@ describe('DNS wire codec security & strictness', () => {
     )
     assert.throws(
       () => decode(badNsecBitmap),
-      (err) => err instanceof DnsError && err.code === 'invalid-rdata'
+      (err) => err instanceof DnsError && err.code === 'ERR_DNS_INVALID_RDATA'
     )
 
     // SVCB with out-of-order SvcParam keys (key 3 before key 1)
@@ -428,19 +430,19 @@ describe('DNS wire codec security & strictness', () => {
     )
     assert.throws(
       () => decode(badSvcbOrder),
-      (err) => err instanceof DnsError && err.code === 'invalid-rdata'
+      (err) => err instanceof DnsError && err.code === 'ERR_DNS_INVALID_RDATA'
     )
 
-    // OPT in answers section -> invalid-packet
+    // OPT in answers section -> ERR_DNS_INVALID_PACKET
     const optInAnswers = fromHex(
       '0001 8000 0000 0001 0000 0000 00 0029 04d0 00008000 0000'
     )
     assert.throws(
       () => decode(optInAnswers),
-      (err) => err instanceof DnsError && err.code === 'invalid-packet'
+      (err) => err instanceof DnsError && err.code === 'ERR_DNS_INVALID_PACKET'
     )
 
-    // Duplicate OPT in additionals -> invalid-packet
+    // Duplicate OPT in additionals -> ERR_DNS_INVALID_PACKET
     const dupOpt = fromHex(
       '0001 8000 0000 0000 0000 0002' +
         '00 0029 04d0 00008000 0000' +
@@ -448,16 +450,16 @@ describe('DNS wire codec security & strictness', () => {
     )
     assert.throws(
       () => decode(dupOpt),
-      (err) => err instanceof DnsError && err.code === 'invalid-packet'
+      (err) => err instanceof DnsError && err.code === 'ERR_DNS_INVALID_PACKET'
     )
 
-    // OPT with non-root name -> invalid-packet
+    // OPT with non-root name -> ERR_DNS_INVALID_PACKET
     const nonRootOpt = fromHex(
       '0001 8000 0000 0000 0000 0001' + '0161 00 0029 04d0 00008000 0000'
     )
     assert.throws(
       () => decode(nonRootOpt),
-      (err) => err instanceof DnsError && err.code === 'invalid-packet'
+      (err) => err instanceof DnsError && err.code === 'ERR_DNS_INVALID_PACKET'
     )
   })
 
@@ -472,7 +474,8 @@ describe('DNS wire codec security & strictness', () => {
             { name: 'b.test', type: 65280, data: bigChunk },
           ],
         }),
-      (err) => err instanceof DnsError && err.code === 'packet-too-large'
+      (err) =>
+        err instanceof DnsError && err.code === 'ERR_DNS_PACKET_TOO_LARGE'
     )
     assert.throws(
       () =>
@@ -483,7 +486,8 @@ describe('DNS wire codec security & strictness', () => {
             { name: 'b.test', type: 65280, data: bigChunk },
           ],
         }),
-      (err) => err instanceof DnsError && err.code === 'packet-too-large'
+      (err) =>
+        err instanceof DnsError && err.code === 'ERR_DNS_PACKET_TOO_LARGE'
     )
     assert.throws(
       () =>
@@ -493,7 +497,8 @@ describe('DNS wire codec security & strictness', () => {
           },
           { maxBytes: 20 }
         ),
-      (err) => err instanceof DnsError && err.code === 'packet-too-large'
+      (err) =>
+        err instanceof DnsError && err.code === 'ERR_DNS_PACKET_TOO_LARGE'
     )
     const q = encode(
       { questions: [{ name: 'www.example.com', type: 'A' }] },
@@ -510,7 +515,8 @@ describe('DNS wire codec security & strictness', () => {
             { name: 'txt.test', type: 'TXT', data: 'a'.repeat(100_000) },
           ],
         }),
-      (err) => err instanceof DnsError && err.code === 'packet-too-large'
+      (err) =>
+        err instanceof DnsError && err.code === 'ERR_DNS_PACKET_TOO_LARGE'
     )
 
     // Oversized escaped label fails immediately at byte 64 without accumulating the whole string
@@ -521,7 +527,7 @@ describe('DNS wire codec security & strictness', () => {
         }),
       (err) =>
         err instanceof DnsError &&
-        err.code === 'invalid-label' &&
+        err.code === 'ERR_DNS_INVALID_LABEL' &&
         err.offset < 100
     )
   })
@@ -563,7 +569,7 @@ describe('DNS wire codec security & strictness', () => {
             },
           ],
         }),
-      (err) => err instanceof DnsError && err.code === 'invalid-rdata'
+      (err) => err instanceof DnsError && err.code === 'ERR_DNS_INVALID_RDATA'
     )
 
     // Encode: mandatory referencing missing key -> rejected
@@ -586,7 +592,7 @@ describe('DNS wire codec security & strictness', () => {
             },
           ],
         }),
-      (err) => err instanceof DnsError && err.code === 'invalid-rdata'
+      (err) => err instanceof DnsError && err.code === 'ERR_DNS_INVALID_RDATA'
     )
 
     // Decode: no-default-alpn without alpn in ServiceMode -> rejected
@@ -597,7 +603,7 @@ describe('DNS wire codec security & strictness', () => {
     )
     assert.throws(
       () => decode(badNoDefaultAlpn),
-      (err) => err instanceof DnsError && err.code === 'invalid-rdata'
+      (err) => err instanceof DnsError && err.code === 'ERR_DNS_INVALID_RDATA'
     )
 
     // Decode: mandatory=[port(3)] without port in ServiceMode -> rejected
@@ -608,7 +614,7 @@ describe('DNS wire codec security & strictness', () => {
     )
     assert.throws(
       () => decode(badMandatory),
-      (err) => err instanceof DnsError && err.code === 'invalid-rdata'
+      (err) => err instanceof DnsError && err.code === 'ERR_DNS_INVALID_RDATA'
     )
 
     // Decode: invalid UTF-8 bytes in ALPN (0x8a 0x8a) or CAA rejected instead of silent U+FFFD
@@ -619,7 +625,7 @@ describe('DNS wire codec security & strictness', () => {
     )
     assert.throws(
       () => decode(badAlpnUtf8),
-      (err) => err instanceof DnsError && err.code === 'invalid-rdata'
+      (err) => err instanceof DnsError && err.code === 'ERR_DNS_INVALID_RDATA'
     )
     const badCaaUtf8 = fromHex(
       '0001 8000 0000 0001 0000 0000 00 0101 0001 0000003c 0009' +
@@ -627,7 +633,7 @@ describe('DNS wire codec security & strictness', () => {
     )
     assert.throws(
       () => decode(badCaaUtf8),
-      (err) => err instanceof DnsError && err.code === 'invalid-rdata'
+      (err) => err instanceof DnsError && err.code === 'ERR_DNS_INVALID_RDATA'
     )
   })
 
@@ -645,7 +651,8 @@ describe('DNS wire codec security & strictness', () => {
               { name: 'a.test', type: /** @type {any} */ (protoKey) },
             ],
           }),
-        (err) => err instanceof DnsError && err.code === 'invalid-packet'
+        (err) =>
+          err instanceof DnsError && err.code === 'ERR_DNS_INVALID_PACKET'
       )
       assert.throws(
         () =>
@@ -658,15 +665,18 @@ describe('DNS wire codec security & strictness', () => {
               },
             ],
           }),
-        (err) => err instanceof DnsError && err.code === 'invalid-packet'
+        (err) =>
+          err instanceof DnsError && err.code === 'ERR_DNS_INVALID_PACKET'
       )
       assert.throws(
         () => encode({ opcode: /** @type {any} */ (protoKey) }),
-        (err) => err instanceof DnsError && err.code === 'invalid-packet'
+        (err) =>
+          err instanceof DnsError && err.code === 'ERR_DNS_INVALID_PACKET'
       )
       assert.throws(
         () => encode({ rcode: /** @type {any} */ (protoKey) }),
-        (err) => err instanceof DnsError && err.code === 'invalid-packet'
+        (err) =>
+          err instanceof DnsError && err.code === 'ERR_DNS_INVALID_PACKET'
       )
       assert.throws(
         () =>
@@ -689,7 +699,7 @@ describe('DNS wire codec security & strictness', () => {
               },
             ],
           }),
-        (err) => err instanceof DnsError && err.code === 'invalid-rdata'
+        (err) => err instanceof DnsError && err.code === 'ERR_DNS_INVALID_RDATA'
       )
     }
   })
@@ -759,6 +769,64 @@ describe('DNS wire codec security & strictness', () => {
           ],
         }),
       (err) => err instanceof DnsError && !err.message.includes(secret)
+    )
+  })
+
+  it('supports DnsError.is() and conditional cause forwarding', () => {
+    const err = new DnsError('ERR_DNS_INVALID_INPUT', 'Invalid input')
+    assert.equal(DnsError.is(err), true)
+    assert.equal(err.name, 'DnsError')
+    assert.equal(err.code, 'ERR_DNS_INVALID_INPUT')
+    assert.equal(err.offset, 0)
+    assert.equal('cause' in err, false)
+
+    const rootCause = new TypeError('root failure')
+    const withCause = new DnsError('ERR_DNS_INVALID_RDATA', 'Invalid RDATA', {
+      offset: 12,
+      cause: rootCause,
+    })
+    assert.equal(DnsError.is(withCause), true)
+    assert.equal('cause' in withCause, true)
+    assert.equal(withCause.cause, rootCause)
+    assert.equal(withCause.offset, 12)
+
+    // Cross-realm / dual-package symbol-marked object
+    const sym = Symbol.for('iso-repo/dns-error')
+    assert.equal(DnsError.is({ [sym]: true }), true)
+    assert.equal(
+      Object.prototype.propertyIsEnumerable.call(DnsError.prototype, sym),
+      false
+    )
+
+    // Non-errors
+    assert.equal(DnsError.is(new Error('other')), false)
+    assert.equal(DnsError.is(null), false)
+    assert.equal(DnsError.is(undefined), false)
+    assert.equal(DnsError.is('ERR_DNS_INVALID_INPUT'), false)
+    assert.equal(DnsError.is({}), false)
+
+    // Rethrown IPv4 and UTF-8 errors forward the underlying cause
+    assert.throws(
+      () =>
+        encode({
+          type: 'response',
+          answers: [{ name: 'a.test', type: 'A', data: '999.0.0.1' }],
+        }),
+      (thrown) =>
+        DnsError.is(thrown) &&
+        thrown.code === 'ERR_DNS_INVALID_RDATA' &&
+        thrown.cause instanceof Error
+    )
+    const badCaaUtf8 = fromHex(
+      '0001 8000 0000 0001 0000 0000 00 0101 0001 0000003c 0009' +
+        '00 05 6973737565 8a8a'
+    )
+    assert.throws(
+      () => decode(badCaaUtf8),
+      (thrown) =>
+        DnsError.is(thrown) &&
+        thrown.code === 'ERR_DNS_INVALID_RDATA' &&
+        thrown.cause instanceof TypeError
     )
   })
 })
