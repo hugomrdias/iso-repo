@@ -128,7 +128,7 @@ function scanLineFlow(buf, start, end, flowDepth, maxDepth) {
       flowDepth++
       if (flowDepth > maxDepth) {
         throw new YamlError(
-          'max-depth',
+          'ERR_YAML_MAX_DEPTH',
           `YAML nesting exceeds maxDepth (${maxDepth})`
         )
       }
@@ -271,7 +271,7 @@ export class YamlScanner {
   update(chunk) {
     if (this.#finished) {
       throw new YamlError(
-        'syntax',
+        'ERR_YAML_SYNTAX',
         'Cannot call update() after finish() without reset()'
       )
     }
@@ -282,12 +282,16 @@ export class YamlScanner {
     } else if (chunk instanceof Uint8Array) {
       try {
         text = this.#decoder.decode(chunk, { stream: true })
-      } catch {
-        throw new YamlError('invalid-utf8', 'Invalid UTF-8 byte sequence')
+      } catch (cause) {
+        throw new YamlError(
+          'ERR_YAML_INVALID_UTF8',
+          'Invalid UTF-8 byte sequence',
+          { cause }
+        )
       }
     } else {
       throw new YamlError(
-        'unsupported-type',
+        'ERR_YAML_UNSUPPORTED_TYPE',
         'Scanner chunk must be a string or Uint8Array'
       )
     }
@@ -317,8 +321,12 @@ export class YamlScanner {
     let tail = ''
     try {
       tail = this.#decoder.decode()
-    } catch {
-      throw new YamlError('invalid-utf8', 'Invalid UTF-8 byte sequence at EOF')
+    } catch (cause) {
+      throw new YamlError(
+        'ERR_YAML_INVALID_UTF8',
+        'Invalid UTF-8 byte sequence at EOF',
+        { cause }
+      )
     }
     if (tail.length > 0) this.#consumeText(tail, emitted)
     if (this.#lineCarry.length > 0) {
@@ -377,7 +385,7 @@ export class YamlScanner {
         this.#docBytes + utf8ByteLength(this.#lineCarry) > this.#maxBytes
       ) {
         throw new YamlError(
-          'max-bytes',
+          'ERR_YAML_MAX_BYTES',
           `Document exceeds maximum byte length (${this.#maxBytes})`
         )
       }
@@ -510,7 +518,7 @@ export class YamlScanner {
       this.#docBytes += utf8ByteLength(chunk)
       if (this.#docBytes > this.#maxBytes) {
         throw new YamlError(
-          'max-bytes',
+          'ERR_YAML_MAX_BYTES',
           `Document exceeds maximum byte length (${this.#maxBytes})`
         )
       }
@@ -524,7 +532,7 @@ export class YamlScanner {
   #emitCurrentDoc(emitted) {
     if (this.#documentCount >= this.#maxDocuments) {
       throw new YamlError(
-        'max-documents',
+        'ERR_YAML_MAX_DOCUMENTS',
         `YAML stream exceeds maxDocuments (${this.#maxDocuments})`
       )
     }
@@ -627,7 +635,7 @@ export function scanDocumentEnd(input, offset = 0, options = undefined) {
         : utf8ByteLength(input.slice(lineStart, nextPos))
       if (docBytes > maxBytes) {
         throw new YamlError(
-          'max-bytes',
+          'ERR_YAML_MAX_BYTES',
           `Document exceeds maximum byte length (${maxBytes})`
         )
       }

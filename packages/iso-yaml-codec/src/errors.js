@@ -8,6 +8,8 @@
  * @import { YamlErrorCode } from './types.js'
  */
 
+const symbol = Symbol.for('iso-repo/yaml-error')
+
 /**
  * Error thrown on malformed, disallowed, or resource-exceeding YAML input/output.
  *
@@ -28,28 +30,39 @@ export class YamlError extends Error {
   /**
    * @param {YamlErrorCode} code
    * @param {string} message
-   * @param {number} [line=0] - 1-based line number (`0` if not applicable).
-   * @param {number} [column=0] - 1-based column number (`0` if not applicable).
-   * @param {number} [offset=-1] - 0-based code-unit or byte offset (`-1` if not applicable).
-   * @param {ErrorOptions} [options]
+   * @param {{ line?: number, column?: number, offset?: number, cause?: unknown }} [details]
    */
-  constructor(
-    code,
-    message,
-    line = 0,
-    column = 0,
-    offset = -1,
-    options = undefined
-  ) {
+  constructor(code, message, details) {
+    const line = details?.line ?? 0
+    const column = details?.column ?? 0
+    const offset = details?.offset ?? -1
     const loc = line > 0 ? ` (line ${line}, column ${column})` : ''
-    super(`${message}${loc}`, options)
+    super(
+      `${message}${loc}`,
+      details?.cause === undefined ? undefined : { cause: details.cause }
+    )
     this.name = 'YamlError'
     this.code = code
     this.line = line
     this.column = column
     this.offset = offset
   }
+
+  /**
+   * Cross-realm and dual-package-safe check for {@link YamlError} instances.
+   *
+   * @param {unknown} value
+   * @returns {value is YamlError}
+   */
+  static is(value) {
+    return (
+      value instanceof YamlError ||
+      (typeof value === 'object' && value !== null && symbol in value)
+    )
+  }
 }
+
+Object.defineProperty(YamlError.prototype, symbol, { value: true })
 
 /**
  * Compute 1-based `{ line, column }` for `offset` in `src`.
@@ -90,5 +103,5 @@ export function computeLineCol(src, offset) {
  */
 export function yamlErrorAt(code, message, src, offset) {
   const { line, column } = computeLineCol(src, offset)
-  return new YamlError(code, message, line, column, offset)
+  return new YamlError(code, message, { line, column, offset })
 }

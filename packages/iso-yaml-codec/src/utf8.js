@@ -58,11 +58,9 @@ export function utf8ByteLength(str) {
 function decodeUtf32(bytes, littleEndian) {
   if (bytes.byteLength % 4 !== 0) {
     throw new YamlError(
-      'invalid-utf8',
+      'ERR_YAML_INVALID_UTF8',
       'Truncated UTF-32 byte sequence',
-      1,
-      1,
-      0
+      { line: 1, column: 1, offset: 0 }
     )
   }
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
@@ -71,11 +69,9 @@ function decodeUtf32(bytes, littleEndian) {
     const cp = view.getUint32(i, littleEndian)
     if (cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
       throw new YamlError(
-        'invalid-utf8',
+        'ERR_YAML_INVALID_UTF8',
         'Invalid Unicode scalar value in UTF-32 input',
-        1,
-        1,
-        i
+        { line: 1, column: 1, offset: i }
       )
     }
     out += String.fromCodePoint(cp)
@@ -96,11 +92,9 @@ export function decodeBytes(bytes, maxBytes, rejectInvalidUtf8) {
   const len = bytes.byteLength
   if (len > maxBytes) {
     throw new YamlError(
-      'max-bytes',
+      'ERR_YAML_MAX_BYTES',
       `Input exceeds maximum byte length (${maxBytes})`,
-      1,
-      1,
-      0
+      { line: 1, column: 1, offset: 0 }
     )
   }
   if (len === 0) return ''
@@ -129,13 +123,11 @@ export function decodeBytes(bytes, maxBytes, rejectInvalidUtf8) {
           fatal: rejectInvalidUtf8,
           ignoreBOM: true,
         }).decode(bytes.subarray(2))
-      } catch {
+      } catch (cause) {
         throw new YamlError(
-          'invalid-utf8',
+          'ERR_YAML_INVALID_UTF8',
           'Invalid UTF-16BE byte sequence',
-          1,
-          1,
-          0
+          { line: 1, column: 1, offset: 0, cause }
         )
       }
     }
@@ -145,13 +137,11 @@ export function decodeBytes(bytes, maxBytes, rejectInvalidUtf8) {
           fatal: rejectInvalidUtf8,
           ignoreBOM: true,
         }).decode(bytes.subarray(2))
-      } catch {
+      } catch (cause) {
         throw new YamlError(
-          'invalid-utf8',
+          'ERR_YAML_INVALID_UTF8',
           'Invalid UTF-16LE byte sequence',
-          1,
-          1,
-          0
+          { line: 1, column: 1, offset: 0, cause }
         )
       }
     }
@@ -161,8 +151,17 @@ export function decodeBytes(bytes, maxBytes, rejectInvalidUtf8) {
     return (rejectInvalidUtf8 ? fatalUtf8Decoder : lenientUtf8Decoder).decode(
       bytes
     )
-  } catch {
-    throw new YamlError('invalid-utf8', 'Invalid UTF-8 byte sequence', 1, 1, 0)
+  } catch (cause) {
+    throw new YamlError(
+      'ERR_YAML_INVALID_UTF8',
+      'Invalid UTF-8 byte sequence',
+      {
+        line: 1,
+        column: 1,
+        offset: 0,
+        cause,
+      }
+    )
   }
 }
 
@@ -180,20 +179,16 @@ export function normalizeInput(input, maxBytes, rejectInvalidUtf8) {
     if (maxBytes !== Number.POSITIVE_INFINITY) {
       if (input.length > maxBytes) {
         throw new YamlError(
-          'max-bytes',
+          'ERR_YAML_MAX_BYTES',
           `Input exceeds maximum byte length (${maxBytes})`,
-          1,
-          1,
-          0
+          { line: 1, column: 1, offset: 0 }
         )
       }
       if (input.length * 3 > maxBytes && utf8ByteLength(input) > maxBytes) {
         throw new YamlError(
-          'max-bytes',
+          'ERR_YAML_MAX_BYTES',
           `Input exceeds maximum byte length (${maxBytes})`,
-          1,
-          1,
-          0
+          { line: 1, column: 1, offset: 0 }
         )
       }
     }
@@ -203,7 +198,7 @@ export function normalizeInput(input, maxBytes, rejectInvalidUtf8) {
     return decodeBytes(input, maxBytes, rejectInvalidUtf8)
   }
   throw new YamlError(
-    'unsupported-type',
+    'ERR_YAML_UNSUPPORTED_TYPE',
     'YAML input must be a string or Uint8Array'
   )
 }

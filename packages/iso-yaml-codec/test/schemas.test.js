@@ -89,11 +89,26 @@ sexagesimalAsString: 1:20:30
     assert.deepEqual(doc, { a: null, b: true, c: false, d: -42, e: 3.14 })
 
     // Non-JSON plain scalars are rejected under JSON schema
-    assertYamlError(() => parse('~', jsonParseOptions), 'invalid-scalar')
-    assertYamlError(() => parse('True', jsonParseOptions), 'invalid-scalar')
-    assertYamlError(() => parse('hello', jsonParseOptions), 'invalid-scalar')
-    assertYamlError(() => parse('010', jsonParseOptions), 'invalid-scalar')
-    assertYamlError(() => parse('.inf', jsonParseOptions), 'invalid-scalar')
+    assertYamlError(
+      () => parse('~', jsonParseOptions),
+      'ERR_YAML_INVALID_SCALAR'
+    )
+    assertYamlError(
+      () => parse('True', jsonParseOptions),
+      'ERR_YAML_INVALID_SCALAR'
+    )
+    assertYamlError(
+      () => parse('hello', jsonParseOptions),
+      'ERR_YAML_INVALID_SCALAR'
+    )
+    assertYamlError(
+      () => parse('010', jsonParseOptions),
+      'ERR_YAML_INVALID_SCALAR'
+    )
+    assertYamlError(
+      () => parse('.inf', jsonParseOptions),
+      'ERR_YAML_INVALID_SCALAR'
+    )
   })
 
   it('supports Failsafe Schema (YAML 1.2.2 §10.1)', () => {
@@ -130,7 +145,7 @@ sexagesimalAsString: 1:20:30
     // Strict default rejects unknown tags
     assertYamlError(
       () => parse('!custom foo', strictParseOptions),
-      'invalid-tag'
+      'ERR_YAML_INVALID_TAG'
     )
 
     // Preserve mode wraps in YamlTag
@@ -201,7 +216,10 @@ child:
       { a: 1 },
       { b: 2 },
     ])
-    assertYamlError(() => parse('---\na: 1\n---\nb: 2\n'), 'multiple-documents')
+    assertYamlError(
+      () => parse('---\na: 1\n---\nb: 2\n'),
+      'ERR_YAML_MULTIPLE_DOCUMENTS'
+    )
   })
 
   it('accepts Uint8Array with UTF-8, UTF-8 BOM, UTF-16LE/BE BOM, and UTF-32 BOM', () => {

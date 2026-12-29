@@ -94,7 +94,8 @@ describe('YAML 1.2 stringify & stringifyAll', () => {
     // Reject NaN/Infinity under canonicalStringifyOptions
     assert.throws(
       () => stringify(Number.NaN, canonicalStringifyOptions),
-      (err) => err instanceof YamlError && err.code === 'unsupported-type'
+      (err) =>
+        err instanceof YamlError && err.code === 'ERR_YAML_UNSUPPORTED_TYPE'
     )
 
     // Map with complex keys
@@ -130,7 +131,8 @@ describe('YAML 1.2 stringify & stringifyAll', () => {
     cyclic.self = cyclic
     assert.throws(
       () => stringify(cyclic),
-      (err) => err instanceof YamlError && err.code === 'circular-reference'
+      (err) =>
+        err instanceof YamlError && err.code === 'ERR_YAML_CIRCULAR_REFERENCE'
     )
 
     /** @type {any} */
@@ -138,7 +140,7 @@ describe('YAML 1.2 stringify & stringifyAll', () => {
     for (let i = 0; i < 20; i++) deep = { next: deep }
     assert.throws(
       () => stringify(deep, { maxDepth: 10 }),
-      (err) => err instanceof YamlError && err.code === 'max-depth'
+      (err) => err instanceof YamlError && err.code === 'ERR_YAML_MAX_DEPTH'
     )
   })
 

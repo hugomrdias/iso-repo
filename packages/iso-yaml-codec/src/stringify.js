@@ -211,7 +211,7 @@ function formatScalar(val, indentLevel, cfg, inFlow, isKey) {
     if (Number.isNaN(num)) {
       if (!cfg.allowNaN || cfg.schema === 'json') {
         throw new YamlError(
-          'unsupported-type',
+          'ERR_YAML_UNSUPPORTED_TYPE',
           'NaN is not allowed in the current YAML stringify configuration'
         )
       }
@@ -220,7 +220,7 @@ function formatScalar(val, indentLevel, cfg, inFlow, isKey) {
     if (!Number.isFinite(num)) {
       if (!cfg.allowInfinity || cfg.schema === 'json') {
         throw new YamlError(
-          'unsupported-type',
+          'ERR_YAML_UNSUPPORTED_TYPE',
           'Infinity is not allowed in the current YAML stringify configuration'
         )
       }
@@ -246,7 +246,7 @@ function formatScalar(val, indentLevel, cfg, inFlow, isKey) {
     return formatInlineString(str, cfg, inFlow)
   }
   throw new YamlError(
-    'unsupported-type',
+    'ERR_YAML_UNSUPPORTED_TYPE',
     `Unsupported value type for YAML serialization: ${t}`
   )
 }
@@ -294,7 +294,7 @@ function isEmptyCollection(val, cfg) {
 function writeNode(value, depth, cfg, seen, inFlow) {
   if (depth > cfg.maxDepth) {
     throw new YamlError(
-      'max-depth',
+      'ERR_YAML_MAX_DEPTH',
       `YAML stringify nesting exceeds maxDepth (${cfg.maxDepth})`
     )
   }
@@ -321,7 +321,7 @@ function writeNode(value, depth, cfg, seen, inFlow) {
   if (value === undefined) {
     if (!cfg.skipUndefined) {
       throw new YamlError(
-        'unsupported-type',
+        'ERR_YAML_UNSUPPORTED_TYPE',
         'Cannot serialize undefined when skipUndefined is false'
       )
     }
@@ -335,7 +335,7 @@ function writeNode(value, depth, cfg, seen, inFlow) {
   const objRef = /** @type {object} */ (value)
   if (seen.has(objRef)) {
     throw new YamlError(
-      'circular-reference',
+      'ERR_YAML_CIRCULAR_REFERENCE',
       'Circular object reference cannot be serialized to YAML'
     )
   }
@@ -352,7 +352,7 @@ function writeNode(value, depth, cfg, seen, inFlow) {
     }
     if (value instanceof Date) {
       throw new YamlError(
-        'unsupported-type',
+        'ERR_YAML_UNSUPPORTED_TYPE',
         'Date objects require an encodeTag handler or ISO string conversion'
       )
     }
@@ -362,7 +362,7 @@ function writeNode(value, depth, cfg, seen, inFlow) {
       value instanceof Uint8Array
     ) {
       throw new YamlError(
-        'unsupported-type',
+        'ERR_YAML_UNSUPPORTED_TYPE',
         'Unsupported built-in object type; register an encodeTag handler to serialize it'
       )
     }
@@ -395,7 +395,7 @@ function writeArray(arr, depth, cfg, seen, inFlow) {
       const item = arr[i]
       if (item === undefined && !cfg.skipUndefined) {
         throw new YamlError(
-          'unsupported-type',
+          'ERR_YAML_UNSUPPORTED_TYPE',
           'Cannot serialize undefined array element when skipUndefined is false'
         )
       }
@@ -418,7 +418,7 @@ function writeArray(arr, depth, cfg, seen, inFlow) {
     const item = arr[i]
     if (item === undefined && !cfg.skipUndefined) {
       throw new YamlError(
-        'unsupported-type',
+        'ERR_YAML_UNSUPPORTED_TYPE',
         'Cannot serialize undefined array element when skipUndefined is false'
       )
     }
@@ -490,7 +490,7 @@ function writeObject(obj, depth, cfg, seen, inFlow) {
     if (v === undefined) {
       if (cfg.skipUndefined) continue
       throw new YamlError(
-        'unsupported-type',
+        'ERR_YAML_UNSUPPORTED_TYPE',
         'Cannot serialize undefined object property when skipUndefined is false'
       )
     }
@@ -539,7 +539,7 @@ function writeMap(map, depth, cfg, seen, inFlow) {
     if (v === undefined) {
       if (cfg.skipUndefined) continue
       throw new YamlError(
-        'unsupported-type',
+        'ERR_YAML_UNSUPPORTED_TYPE',
         'Cannot serialize undefined Map value when skipUndefined is false'
       )
     }
