@@ -2,6 +2,7 @@ import { webcrypto } from 'iso-base/crypto'
 import { utf8 } from 'iso-base/utf8'
 import { concat } from 'iso-base/utils'
 import { DIDKey } from 'iso-did/key'
+import { PasskeyError } from './errors.js'
 
 /**
  * COSE Keys
@@ -59,7 +60,10 @@ export function getCoseKeyType(key) {
     }
 
     default: {
-      throw new Error(`COSE key type ${type} is not supported`)
+      throw new PasskeyError(
+        'ERR_PASSKEY_UNSUPPORTED_COSE_KEY',
+        `COSE key type ${type} is not supported`
+      )
     }
   }
 }
@@ -98,7 +102,10 @@ export function mapCoseAlgToWebCryptoAlg(alg) {
     return 'SHA-512'
   }
 
-  throw new Error(`Could not map COSE alg value of ${alg} to a WebCrypto alg`)
+  throw new PasskeyError(
+    'ERR_PASSKEY_UNSUPPORTED_COSE_ALG',
+    `Could not map COSE alg value of ${alg} to a WebCrypto alg`
+  )
 }
 
 /**
@@ -123,7 +130,10 @@ export function didFromCose(key) {
     }
 
     default: {
-      throw new Error('cose key type not supported')
+      throw new PasskeyError(
+        'ERR_PASSKEY_UNSUPPORTED_COSE_KEY',
+        'COSE key type is not supported'
+      )
     }
   }
 }

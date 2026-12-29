@@ -2,6 +2,7 @@
 import { base64url } from 'iso-base/rfc4648'
 import { utf8 } from 'iso-base/utf8'
 import { decode, decodeFirst, permissiveDecodeOptions, Tag } from 'iso-cbor'
+import { PasskeyError } from './errors.js'
 
 /**
  * Real WebAuthn authenticators occasionally emit non-canonical CBOR (such as
@@ -36,11 +37,17 @@ function cborMapsToObjects(value) {
         typeof key !== 'bigint' &&
         !(typeof key === 'number' && Number.isInteger(key))
       ) {
-        throw new Error('CBOR map key must be a string or integer')
+        throw new PasskeyError(
+          'ERR_PASSKEY_INVALID_ATTESTATION',
+          'CBOR map key must be a string or integer'
+        )
       }
       const prop = String(key)
       if (Object.hasOwn(obj, prop)) {
-        throw new Error('Duplicate key in CBOR map')
+        throw new PasskeyError(
+          'ERR_PASSKEY_INVALID_ATTESTATION',
+          'Duplicate key in CBOR map'
+        )
       }
       const converted = cborMapsToObjects(entryValue)
       if (prop === '__proto__') {
@@ -73,11 +80,17 @@ function cborMapsToObjects(value) {
 export function parseAttestationObject(buf) {
   const decoded = decode(new Uint8Array(buf), WEBAUTHN_CBOR_OPTIONS)
   if (!(decoded instanceof Map)) {
-    throw new Error('Attestation object must be a CBOR map')
+    throw new PasskeyError(
+      'ERR_PASSKEY_INVALID_ATTESTATION',
+      'Attestation object must be a CBOR map'
+    )
   }
   const o = cborMapsToObjects(decoded)
   if (!(o.authData instanceof Uint8Array)) {
-    throw new Error('Attestation object is missing authData bytes')
+    throw new PasskeyError(
+      'ERR_PASSKEY_INVALID_ATTESTATION',
+      'Attestation object is missing authData bytes'
+    )
   }
 
   return /** @type {import('./types').AttestationObject} */ ({
@@ -101,7 +114,8 @@ export function parseAuthenticatorData(data) {
       : new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
 
   if (bytes.byteLength < 37) {
-    throw new Error(
+    throw new PasskeyError(
+      'ERR_PASSKEY_INVALID_AUTH_DATA',
       `Authenticator data has ${bytes.byteLength} bytes, expected at least 37 bytes.`
     )
   }
@@ -140,7 +154,8 @@ export function parseAuthenticatorData(data) {
 
   if (flags.at) {
     if (bytes.byteLength < pointer + 18) {
-      throw new Error(
+      throw new PasskeyError(
+        'ERR_PASSKEY_INVALID_AUTH_DATA',
         'Authenticator data truncated before attested credential header'
       )
     }
@@ -151,7 +166,10 @@ export function parseAuthenticatorData(data) {
     pointer += 2
 
     if (bytes.byteLength < pointer + credIDLen) {
-      throw new Error('Authenticator data truncated inside credential ID')
+      throw new PasskeyError(
+        'ERR_PASSKEY_INVALID_AUTH_DATA',
+        'Authenticator data truncated inside credential ID'
+      )
     }
 
     credentialID = bytes.slice(pointer, (pointer += credIDLen))
@@ -161,7 +179,10 @@ export function parseAuthenticatorData(data) {
       WEBAUTHN_CBOR_OPTIONS
     )
     if (!(decodedKey instanceof Map)) {
-      throw new Error('Credential public key must be a CBOR map')
+      throw new PasskeyError(
+        'ERR_PASSKEY_INVALID_AUTH_DATA',
+        'Credential public key must be a CBOR map'
+      )
     }
 
     credentialPublicKeyBytes = bytes.slice(pointer, pointer + bytesRead)
@@ -178,7 +199,10 @@ export function parseAuthenticatorData(data) {
       WEBAUTHN_CBOR_OPTIONS
     )
     if (!(decodedExtensions instanceof Map)) {
-      throw new Error('Extensions data must be a CBOR map')
+      throw new PasskeyError(
+        'ERR_PASSKEY_INVALID_AUTH_DATA',
+        'Extensions data must be a CBOR map'
+      )
     }
 
     extensionsDataBytes = bytes.slice(pointer, pointer + bytesRead)
@@ -188,7 +212,10 @@ export function parseAuthenticatorData(data) {
 
   // Pointer should be at the end of the authenticator data, otherwise too much data was sent
   if (bytes.byteLength > pointer) {
-    throw new Error('Leftover bytes detected while parsing authenticator data')
+    throw new PasskeyError(
+      'ERR_PASSKEY_INVALID_AUTH_DATA',
+      'Leftover bytes detected while parsing authenticator data'
+    )
   }
 
   return {

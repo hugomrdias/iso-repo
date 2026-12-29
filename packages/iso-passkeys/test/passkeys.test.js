@@ -6,6 +6,7 @@ import { utf8 } from 'iso-base/utf8'
 import { concat } from 'iso-base/utils'
 import { encode } from 'iso-cbor'
 import { didFromCose, getCoseKeyType, hash } from '../src/cose.js'
+import { PasskeyError } from '../src/errors.js'
 import {
   parseAttestationObject,
   parseAuthenticatorData,
@@ -853,5 +854,29 @@ describe('parseAuthenticatorData & parseAttestationObject', () => {
     )
     assert.equal(/** @type {any} */ ({}).polluted, undefined)
     assert.equal(Object.hasOwn(protoParsed.extensionsData, '__proto__'), true)
+  })
+
+  it('should throw structured PasskeyError with static is() and optional cause', () => {
+    assert.throws(
+      () => parseAuthenticatorData(new Uint8Array(10)),
+      (err) => {
+        assert.ok(PasskeyError.is(err))
+        assert.equal(err.code, 'ERR_PASSKEY_INVALID_AUTH_DATA')
+        assert.equal('cause' in err, false)
+        return true
+      }
+    )
+
+    const root = new Error('root')
+    const withCause = new PasskeyError('ERR_PASSKEY_AUTH_FAILED', 'failed', {
+      cause: root,
+    })
+    assert.equal(withCause.cause, root)
+    assert.equal(
+      PasskeyError.is({ [Symbol.for('iso-repo/passkey-error')]: true }),
+      true
+    )
+    assert.equal(PasskeyError.is(new Error('nope')), false)
+    assert.equal(PasskeyError.is(null), false)
   })
 })

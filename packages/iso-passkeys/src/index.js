@@ -1,4 +1,5 @@
 import { abortService } from './abort.js'
+import { PasskeyError } from './errors.js'
 import {
   parseAuthenticationCredential,
   parseCreationOptionsFromJSON,
@@ -7,6 +8,7 @@ import {
 } from './parsing.js'
 import { supports } from './utils.js'
 
+export { PasskeyError } from './errors.js'
 export { supports } from './utils.js'
 
 const credentials =
@@ -23,16 +25,25 @@ const credentials =
  */
 export async function credentialsGet(options) {
   if (!supports.webauthn) {
-    throw new Error('Webauthn not supported.')
+    throw new PasskeyError(
+      'ERR_PASSKEY_NOT_SUPPORTED',
+      'WebAuthn not supported.'
+    )
   }
 
   if (options?.mediation === 'conditional') {
     if (!supports.conditionalMediation) {
-      throw new Error('Conditional mediation not supported.')
+      throw new PasskeyError(
+        'ERR_PASSKEY_CONDITIONAL_MEDIATION_NOT_SUPPORTED',
+        'Conditional mediation not supported.'
+      )
     }
 
     if (options.publicKey?.allowCredentials?.length !== 0) {
-      throw new Error('Conditional mediation require empty allow credentials.')
+      throw new PasskeyError(
+        'ERR_PASSKEY_INVALID_OPTIONS',
+        'Conditional mediation requires empty allowCredentials.'
+      )
     }
 
     const webauthnInputs = document.querySelectorAll(
@@ -41,8 +52,9 @@ export async function credentialsGet(options) {
 
     // WebAuthn autofill requires at least one valid input
     if (webauthnInputs.length === 0) {
-      throw new Error(
-        'Conditional mediation at least one input with `"webauthn"` in its `autocomplete` attribute.'
+      throw new PasskeyError(
+        'ERR_PASSKEY_INVALID_OPTIONS',
+        'Conditional mediation requires at least one input with `"webauthn"` in its `autocomplete` attribute.'
       )
     }
   }
@@ -56,7 +68,7 @@ export async function credentialsGet(options) {
   })
 
   if (!credential) {
-    throw new Error('Authentication failed.')
+    throw new PasskeyError('ERR_PASSKEY_AUTH_FAILED', 'Authentication failed.')
   }
 
   return parseAuthenticationCredential(credential)
@@ -71,7 +83,10 @@ export async function credentialsGet(options) {
  */
 export async function credentialsCreate(options) {
   if (!supports.webauthn) {
-    throw new Error('Webauthn not supported.')
+    throw new PasskeyError(
+      'ERR_PASSKEY_NOT_SUPPORTED',
+      'WebAuthn not supported.'
+    )
   }
   const credential = await credentials.create({
     signal: options?.signal ?? abortService.createSignal(),
@@ -81,7 +96,10 @@ export async function credentialsCreate(options) {
   })
 
   if (!credential) {
-    throw new Error('Registration failed.')
+    throw new PasskeyError(
+      'ERR_PASSKEY_REGISTRATION_FAILED',
+      'Registration failed.'
+    )
   }
 
   return parseRegistrationCredential(credential)

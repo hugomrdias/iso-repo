@@ -8,6 +8,7 @@ import {
   hash,
   mapCoseAlgToWebCryptoAlg,
 } from './cose.js'
+import { PasskeyError } from './errors.js'
 
 /**
  * @typedef {{ authenticatorDataBytes: Uint8Array<ArrayBuffer>, clientDataBytes: Uint8Array<ArrayBuffer>, signature:Uint8Array<ArrayBuffer> }} AuthData
@@ -89,7 +90,10 @@ export async function validateOKP(data, key) {
   const x = key[COSEKEYS_MAP.x]
 
   if (crv !== 6) {
-    throw new Error(`unsupported curve ${crv}`)
+    throw new PasskeyError(
+      'ERR_PASSKEY_UNSUPPORTED_CURVE',
+      `Unsupported curve ${crv}`
+    )
   }
 
   return ed.verifyAsync(signature, sigBase, x)
@@ -117,7 +121,10 @@ export function validateAuth(data, pubKey) {
     }
 
     default: {
-      throw new Error('cose key type not supported')
+      throw new PasskeyError(
+        'ERR_PASSKEY_UNSUPPORTED_COSE_KEY',
+        'COSE key type is not supported'
+      )
     }
   }
 }
