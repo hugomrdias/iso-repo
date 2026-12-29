@@ -26,17 +26,14 @@ export {
  * @returns {value is DohError}
  */
 export function isDohError(value) {
-  return value instanceof Error && symbol in value
+  return (
+    value instanceof DohError ||
+    (typeof value === 'object' && value !== null && symbol in value)
+  )
 }
 
 export class DohError extends Error {
-  /** @type {boolean} */
-  [symbol] = true
-
   name = 'DohError'
-
-  /** @type {unknown} */
-  cause
 
   /** @type {import('./types.js').DoHResponse} */
   data
@@ -47,9 +44,11 @@ export class DohError extends Error {
    * @param {ErrorOptions & {data: import('./types.js').DoHResponse}} options
    */
   constructor(message, options) {
-    super(message, options)
+    super(
+      message,
+      options.cause === undefined ? undefined : { cause: options.cause }
+    )
 
-    this.cause = options.cause
     this.data = options.data
   }
 
@@ -63,6 +62,8 @@ export class DohError extends Error {
     return isDohError(value) && value.name === 'DohError'
   }
 }
+
+Object.defineProperty(DohError.prototype, symbol, { value: true })
 
 /**
  * DoH Status to Description
