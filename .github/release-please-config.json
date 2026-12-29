@@ -1,5 +1,5 @@
 {
-  "separate-pull-requests": true,
+  "separate-pull-requests": false,
   "always-update": true,
   "packages": {
     "packages/iso-asn1": {},
