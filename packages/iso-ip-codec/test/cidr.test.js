@@ -87,12 +87,12 @@ describe('CIDR parsing, formatting, and normalization', () => {
     assert.equal(parseCidr('192.168.1.0/24', { strict: true }).prefix, 24)
     assertErrorCode(
       () => parseCidr('192.168.1.1/24', { strict: true }),
-      'invalid-cidr'
+      'ERR_IP_INVALID_CIDR'
     )
     assert.equal(parseCidr('2001:db8::/32', { strict: true }).prefix, 32)
     assertErrorCode(
       () => parseCidr('2001:db8::1/32', { strict: true }),
-      'invalid-cidr'
+      'ERR_IP_INVALID_CIDR'
     )
 
     const invalid = [
@@ -112,7 +112,7 @@ describe('CIDR parsing, formatting, and normalization', () => {
       'fe80::1%eth0/64',
     ]
     for (const bad of invalid) {
-      assertErrorCode(() => parseCidr(bad), 'invalid-cidr')
+      assertErrorCode(() => parseCidr(bad), 'ERR_IP_INVALID_CIDR')
     }
   })
 })
@@ -163,9 +163,12 @@ describe('cidrContains & cidrOverlaps', () => {
     assert.equal(cidrContains('10.0.0.0/8', '::/0'), false)
     assertErrorCode(
       () => cidrContains('10.0.0.0/8', '0177.0.0.1'),
-      'invalid-ip'
+      'ERR_IP_INVALID_IP'
     )
-    assertErrorCode(() => cidrContains('::/0', 'not-an-ip'), 'invalid-ip')
+    assertErrorCode(
+      () => cidrContains('::/0', 'not-an-ip'),
+      'ERR_IP_INVALID_IP'
+    )
 
     // Partial or tampered CIDR objects must be rejected instead of coercing mask to 0
     const missingMask = /** @type {any} */ ({
@@ -173,24 +176,33 @@ describe('cidrContains & cidrOverlaps', () => {
       network: 0x0a000000,
       prefix: 8,
     })
-    assertErrorCode(() => cidrContains(missingMask, '8.8.8.8'), 'invalid-cidr')
-    assertErrorCode(() => formatCidr(missingMask), 'invalid-cidr')
+    assertErrorCode(
+      () => cidrContains(missingMask, '8.8.8.8'),
+      'ERR_IP_INVALID_CIDR'
+    )
+    assertErrorCode(() => formatCidr(missingMask), 'ERR_IP_INVALID_CIDR')
     assertErrorCode(
       () => cidrOverlaps(missingMask, '10.0.0.0/8'),
-      'invalid-cidr'
+      'ERR_IP_INVALID_CIDR'
     )
 
     const tamperedMask = /** @type {any} */ ({
       ...parseCidr('10.0.0.0/8'),
       mask: 0,
     })
-    assertErrorCode(() => cidrContains(tamperedMask, '8.8.8.8'), 'invalid-cidr')
+    assertErrorCode(
+      () => cidrContains(tamperedMask, '8.8.8.8'),
+      'ERR_IP_INVALID_CIDR'
+    )
 
     const tamperedV6 = /** @type {any} */ ({
       ...parseCidr('2001:db8::/32'),
       mask: 0n,
     })
-    assertErrorCode(() => cidrContains(tamperedV6, '::1'), 'invalid-cidr')
+    assertErrorCode(
+      () => cidrContains(tamperedV6, '::1'),
+      'ERR_IP_INVALID_CIDR'
+    )
   })
 
   it('detects overlapping and disjoint CIDRs', () => {
@@ -256,18 +268,21 @@ describe('Reverse DNS (in-addr.arpa / ip6.arpa)', () => {
       '4321:0:1:2:3:4:567:89ab'
     )
 
-    assertErrorCode(() => reverseDnsToIp('example.com'), 'invalid-reverse-dns')
+    assertErrorCode(
+      () => reverseDnsToIp('example.com'),
+      'ERR_IP_INVALID_REVERSE_DNS'
+    )
     assertErrorCode(
       () => reverseDnsToIp('01.2.0.192.in-addr.arpa'),
-      'invalid-reverse-dns'
+      'ERR_IP_INVALID_REVERSE_DNS'
     )
     assertErrorCode(
       () => reverseDnsToIp('1.2.3.ip6.arpa'),
-      'invalid-reverse-dns'
+      'ERR_IP_INVALID_REVERSE_DNS'
     )
     assertErrorCode(
       () => reverseDnsToIp(`z.${v6Ptr.slice(2)}`),
-      'invalid-reverse-dns'
+      'ERR_IP_INVALID_REVERSE_DNS'
     )
   })
 })

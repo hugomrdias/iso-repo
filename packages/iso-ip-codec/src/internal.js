@@ -198,7 +198,7 @@ export function parseIpv4Raw(str, start, end) {
  */
 export function assertValidZoneIdSlice(str, start, end) {
   if (start >= end) {
-    throw new IpError('invalid-zone-id', 'Empty IPv6 zone identifier')
+    throw new IpError('ERR_IP_INVALID_ZONE_ID', 'Empty IPv6 zone identifier')
   }
   for (let i = start; i < end; i++) {
     const c = str.charCodeAt(i)
@@ -210,14 +210,17 @@ export function assertValidZoneIdSlice(str, start, end) {
       c === 0x5b ||
       c === 0x5d
     ) {
-      throw new IpError('invalid-zone-id', 'Invalid IPv6 zone identifier')
+      throw new IpError(
+        'ERR_IP_INVALID_ZONE_ID',
+        'Invalid IPv6 zone identifier'
+      )
     }
   }
 }
 
 /**
  * Find the end index before an optional `%zone` suffix, throwing
- * `IpError('invalid-zone-id')` if disallowed or malformed.
+ * `IpError('ERR_IP_INVALID_ZONE_ID')` if disallowed or malformed.
  *
  * @param {string} str
  * @param {boolean} allowZoneId
@@ -230,7 +233,7 @@ export function resolveIpv6End(str, allowZoneId) {
   }
   if (!allowZoneId) {
     throw new IpError(
-      'invalid-zone-id',
+      'ERR_IP_INVALID_ZONE_ID',
       'IPv6 zone identifiers are disallowed by default'
     )
   }
@@ -255,7 +258,7 @@ export function parseIpv6WithZone(str, allowZoneId, groupsOut) {
   }
   const end = resolveIpv6End(str, allowZoneId)
   if (end === str.length || !parseIpv6Raw(str, 0, end, groupsOut)) {
-    throw new IpError('invalid-ipv6', 'Invalid IPv6 address')
+    throw new IpError('ERR_IP_INVALID_IPV6', 'Invalid IPv6 address')
   }
   return end
 }
@@ -505,10 +508,13 @@ export function bigIntToGroups(value, groupsOut) {
  */
 export function assertBufferRange(bytes, offset, needed) {
   if (!(bytes instanceof Uint8Array)) {
-    throw new IpError('invalid-buffer', 'Expected a Uint8Array')
+    throw new IpError('ERR_IP_INVALID_BUFFER', 'Expected a Uint8Array')
   }
   if (offset >>> 0 !== offset || offset + needed > bytes.length) {
-    throw new IpError('invalid-buffer', 'Buffer offset or length out of bounds')
+    throw new IpError(
+      'ERR_IP_INVALID_BUFFER',
+      'Buffer offset or length out of bounds'
+    )
   }
 }
 
@@ -520,11 +526,11 @@ export function assertBufferRange(bytes, offset, needed) {
  */
 export function assertExactBuffer(bytes, expectedLength) {
   if (!(bytes instanceof Uint8Array)) {
-    throw new IpError('invalid-buffer', 'Expected a Uint8Array')
+    throw new IpError('ERR_IP_INVALID_BUFFER', 'Expected a Uint8Array')
   }
   if (bytes.length !== expectedLength) {
     throw new IpError(
-      'invalid-length',
+      'ERR_IP_INVALID_LENGTH',
       `Expected a ${expectedLength}-byte Uint8Array`
     )
   }

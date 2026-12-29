@@ -462,7 +462,7 @@ function parseEntryIntoWords(cidrOrIp) {
     const slash = cidrOrIp.indexOf('/')
     const isCidr = slash !== -1
     if (isCidr && (slash === 0 || cidrOrIp.indexOf('/', slash + 1) !== -1)) {
-      throw new IpError('invalid-cidr', 'Invalid CIDR notation')
+      throw new IpError('ERR_IP_INVALID_CIDR', 'Invalid CIDR notation')
     }
     const addrEnd = isCidr ? slash : cidrOrIp.length
     const colon = cidrOrIp.indexOf(':')
@@ -476,7 +476,7 @@ function parseEntryIntoWords(cidrOrIp) {
         !parseIpv6Raw(cidrOrIp, 0, addrEnd, SCRATCH_GROUPS)
       ) {
         throw new IpError(
-          isCidr ? 'invalid-cidr' : 'invalid-ip',
+          isCidr ? 'ERR_IP_INVALID_CIDR' : 'ERR_IP_INVALID_IP',
           isCidr ? 'Invalid IPv6 CIDR' : 'Invalid IPv6 address'
         )
       }
@@ -490,7 +490,7 @@ function parseEntryIntoWords(cidrOrIp) {
     const v4 = parseIpv4Raw(cidrOrIp, 0, addrEnd)
     if (prefix === -1 || v4 === -1) {
       throw new IpError(
-        isCidr ? 'invalid-cidr' : 'invalid-ip',
+        isCidr ? 'ERR_IP_INVALID_CIDR' : 'ERR_IP_INVALID_IP',
         isCidr ? 'Invalid IPv4 CIDR' : 'Invalid IPv4 address'
       )
     }
@@ -509,7 +509,7 @@ function parseEntryIntoWords(cidrOrIp) {
         cidrOrIp.network < 0 ||
         cidrOrIp.network > 0xffffffff
       ) {
-        throw new IpError('invalid-cidr', 'Invalid IPv4 CIDR object')
+        throw new IpError('ERR_IP_INVALID_CIDR', 'Invalid IPv4 CIDR object')
       }
       SCRATCH_WORDS[0] = cidrOrIp.network >>> 0
       return { version: 4, prefix: cidrOrIp.prefix }
@@ -523,7 +523,7 @@ function parseEntryIntoWords(cidrOrIp) {
         cidrOrIp.network < 0n ||
         cidrOrIp.network > MAX_UINT128
       ) {
-        throw new IpError('invalid-cidr', 'Invalid IPv6 CIDR object')
+        throw new IpError('ERR_IP_INVALID_CIDR', 'Invalid IPv6 CIDR object')
       }
       bigIntToGroups(cidrOrIp.network, SCRATCH_GROUPS)
       groupsToWords(SCRATCH_GROUPS, SCRATCH_WORDS)
@@ -531,7 +531,7 @@ function parseEntryIntoWords(cidrOrIp) {
     }
   }
 
-  throw new IpError('invalid-cidr', 'Invalid CIDR or IP value')
+  throw new IpError('ERR_IP_INVALID_CIDR', 'Invalid CIDR or IP value')
 }
 
 /**
@@ -545,14 +545,14 @@ function parseQueryIntoWords(ip) {
   if (typeof ip === 'string') {
     if (ip.includes(':')) {
       if (!parseIpv6Raw(ip, 0, ip.length, SCRATCH_GROUPS)) {
-        throw new IpError('invalid-ipv6', 'Invalid IPv6 address')
+        throw new IpError('ERR_IP_INVALID_IPV6', 'Invalid IPv6 address')
       }
       groupsToWords(SCRATCH_GROUPS, SCRATCH_WORDS)
       return 6
     }
     const v4 = parseIpv4Raw(ip, 0, ip.length)
     if (v4 === -1) {
-      throw new IpError('invalid-ip', 'Invalid IP address')
+      throw new IpError('ERR_IP_INVALID_IP', 'Invalid IP address')
     }
     SCRATCH_WORDS[0] = v4
     return 4
@@ -567,10 +567,10 @@ function parseQueryIntoWords(ip) {
       bytesToWords(ip, SCRATCH_WORDS)
       return 6
     }
-    throw new IpError('invalid-length', 'IP byte length must be 4 or 16')
+    throw new IpError('ERR_IP_INVALID_LENGTH', 'IP byte length must be 4 or 16')
   }
 
-  throw new IpError('invalid-ip', 'Invalid IP address')
+  throw new IpError('ERR_IP_INVALID_IP', 'Invalid IP address')
 }
 
 /**
@@ -729,7 +729,7 @@ export class IpTrie {
     if (typeof ip === 'string' && !ip.includes(':')) {
       const v4 = parseIpv4Raw(ip, 0, ip.length)
       if (v4 === -1) {
-        throw new IpError('invalid-ip', 'Invalid IP address')
+        throw new IpError('ERR_IP_INVALID_IP', 'Invalid IP address')
       }
       const vi = this.#v4.matchIpv4(v4)
       return vi === 0 ? undefined : this.#v4.values[vi - 1]
