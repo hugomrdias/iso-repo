@@ -65,7 +65,7 @@ describe('iso-asn1/pem (RFC 7468)', () => {
     // decodePem rejects multiple blocks even with allowExplanatoryText: true
     assert.throws(
       () => decodePem(bundle, { allowExplanatoryText: true }),
-      (err) => err instanceof Asn1Error && err.code === 'INVALID_PEM'
+      (err) => err instanceof Asn1Error && err.code === 'ERR_ASN1_INVALID_PEM'
     )
   })
 
@@ -76,7 +76,8 @@ describe('iso-asn1/pem (RFC 7468)', () => {
         decodePem(
           '-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PRIVATE KEY-----\n'
         ),
-      (err) => err instanceof Asn1Error && err.code === 'PEM_LABEL_MISMATCH'
+      (err) =>
+        err instanceof Asn1Error && err.code === 'ERR_ASN1_PEM_LABEL_MISMATCH'
     )
 
     // Unexpected label
@@ -85,13 +86,14 @@ describe('iso-asn1/pem (RFC 7468)', () => {
         decodePem(encodePem('PUBLIC KEY', new Uint8Array([1, 2, 3])), {
           expectedLabel: 'CERTIFICATE',
         }),
-      (err) => err instanceof Asn1Error && err.code === 'PEM_UNEXPECTED_LABEL'
+      (err) =>
+        err instanceof Asn1Error && err.code === 'ERR_ASN1_PEM_UNEXPECTED_LABEL'
     )
 
     // Missing END boundary
     assert.throws(
       () => decodePem('-----BEGIN CERTIFICATE-----\nAAAA\n'),
-      (err) => err instanceof Asn1Error && err.code === 'INVALID_PEM'
+      (err) => err instanceof Asn1Error && err.code === 'ERR_ASN1_INVALID_PEM'
     )
 
     // Legacy RFC 1421 Proc-Type header rejected in strict body
@@ -100,48 +102,54 @@ describe('iso-asn1/pem (RFC 7468)', () => {
         decodePem(
           '-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\n\nAAAA\n-----END RSA PRIVATE KEY-----\n'
         ),
-      (err) => err instanceof Asn1Error && err.code === 'INVALID_BASE64'
+      (err) =>
+        err instanceof Asn1Error && err.code === 'ERR_ASN1_INVALID_BASE64'
     )
 
     // Non-canonical non-zero base64 padding bits ("AB==" has low 4 bits = 0001 != 0)
     assert.throws(
       () => decodePem('-----BEGIN TEST-----\nAB==\n-----END TEST-----\n'),
-      (err) => err instanceof Asn1Error && err.code === 'INVALID_BASE64'
+      (err) =>
+        err instanceof Asn1Error && err.code === 'ERR_ASN1_INVALID_BASE64'
     )
     // "AAB=" has low 2 bits = 01 != 0
     assert.throws(
       () => decodePem('-----BEGIN TEST-----\nAAB=\n-----END TEST-----\n'),
-      (err) => err instanceof Asn1Error && err.code === 'INVALID_BASE64'
+      (err) =>
+        err instanceof Asn1Error && err.code === 'ERR_ASN1_INVALID_BASE64'
     )
 
     // Embedded space/tab/form-feed in strict PEM base64 body rejected
     assert.throws(
       () => decodePem('-----BEGIN TEST-----\nAA ==\n-----END TEST-----\n'),
-      (err) => err instanceof Asn1Error && err.code === 'INVALID_BASE64'
+      (err) =>
+        err instanceof Asn1Error && err.code === 'ERR_ASN1_INVALID_BASE64'
     )
     assert.throws(
       () => decodePem('-----BEGIN TEST-----\nAA\t==\n-----END TEST-----\n'),
-      (err) => err instanceof Asn1Error && err.code === 'INVALID_BASE64'
+      (err) =>
+        err instanceof Asn1Error && err.code === 'ERR_ASN1_INVALID_BASE64'
     )
 
     // Invalid base64 length (not divisible by 4)
     assert.throws(
       () => decodePem('-----BEGIN TEST-----\nAAA\n-----END TEST-----\n'),
-      (err) => err instanceof Asn1Error && err.code === 'INVALID_BASE64'
+      (err) =>
+        err instanceof Asn1Error && err.code === 'ERR_ASN1_INVALID_BASE64'
     )
 
     // Header injection / invalid label in encodePem
     assert.throws(
       () => encodePem('BAD\nLABEL', new Uint8Array([1])),
-      (err) => err instanceof Asn1Error && err.code === 'INVALID_PEM'
+      (err) => err instanceof Asn1Error && err.code === 'ERR_ASN1_INVALID_PEM'
     )
     assert.throws(
       () => encodePem(' LEADING SPACE', new Uint8Array([1])),
-      (err) => err instanceof Asn1Error && err.code === 'INVALID_PEM'
+      (err) => err instanceof Asn1Error && err.code === 'ERR_ASN1_INVALID_PEM'
     )
     assert.throws(
       () => encodePem('DOUBLE  SPACE', new Uint8Array([1])),
-      (err) => err instanceof Asn1Error && err.code === 'INVALID_PEM'
+      (err) => err instanceof Asn1Error && err.code === 'ERR_ASN1_INVALID_PEM'
     )
 
     // Malformed BEGIN line (e.g. trailing space) in a bundle must throw instead of silently dropping a cert
@@ -149,13 +157,13 @@ describe('iso-asn1/pem (RFC 7468)', () => {
     const malformedBundle = `${validPem}\n-----BEGIN CERTIFICATE----- \nAQID\n-----END CERTIFICATE-----\n`
     assert.throws(
       () => decodePemAll(malformedBundle),
-      (err) => err instanceof Asn1Error && err.code === 'INVALID_PEM'
+      (err) => err instanceof Asn1Error && err.code === 'ERR_ASN1_INVALID_PEM'
     )
 
     // Leading/trailing non-whitespace rejected by default in decodePem
     assert.throws(
       () => decodePem(`garbage\n${encodePem('TEST', new Uint8Array([1]))}`),
-      (err) => err instanceof Asn1Error && err.code === 'INVALID_PEM'
+      (err) => err instanceof Asn1Error && err.code === 'ERR_ASN1_INVALID_PEM'
     )
 
     // Resource limits and lineLength overflow guard
@@ -164,21 +172,23 @@ describe('iso-asn1/pem (RFC 7468)', () => {
         encodePem('TEST', new Uint8Array([1, 2, 3]), {
           lineLength: 4294967296,
         }),
-      (err) => err instanceof Asn1Error && err.code === 'INVALID_INPUT'
+      (err) => err instanceof Asn1Error && err.code === 'ERR_ASN1_INVALID_INPUT'
     )
     assert.throws(
       () => encodePem('TEST', new Uint8Array([1, 2, 3]), { lineLength: 2 }),
-      (err) => err instanceof Asn1Error && err.code === 'INVALID_INPUT'
+      (err) => err instanceof Asn1Error && err.code === 'ERR_ASN1_INVALID_INPUT'
     )
     const smallPem = encodePem('TEST', new Uint8Array(100))
     assert.throws(
       () => decodePem(smallPem, { maxBytes: 20 }),
-      (err) => err instanceof Asn1Error && err.code === 'MAX_BYTES_EXCEEDED'
+      (err) =>
+        err instanceof Asn1Error && err.code === 'ERR_ASN1_MAX_BYTES_EXCEEDED'
     )
     assert.throws(
       () =>
         decodePemAll(`${smallPem}\n${smallPem}\n${smallPem}`, { maxBlocks: 2 }),
-      (err) => err instanceof Asn1Error && err.code === 'MAX_NODES_EXCEEDED'
+      (err) =>
+        err instanceof Asn1Error && err.code === 'ERR_ASN1_MAX_NODES_EXCEEDED'
     )
   })
 })

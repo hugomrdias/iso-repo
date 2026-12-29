@@ -128,8 +128,10 @@ function utf8BytesToString(bytes) {
   }
   try {
     return utf8Decoder.decode(bytes)
-  } catch {
-    throw new Asn1Error('INVALID_UTF8', 'Invalid UTF-8')
+  } catch (err) {
+    throw new Asn1Error('ERR_ASN1_INVALID_UTF8', 'Invalid UTF-8', {
+      cause: err,
+    })
   }
 }
 
@@ -179,9 +181,9 @@ function unwrapPrimitive(input, expectedTag) {
     input.tagNumber !== expectedTag
   ) {
     throw new Asn1Error(
-      'UNEXPECTED_TAG',
+      'ERR_ASN1_UNEXPECTED_TAG',
       `Expected universal tag 0x${expectedTag.toString(16)}`,
-      input.offset
+      { offset: input.offset }
     )
   }
   return { bytes: input.value, offset: input.offset }
@@ -249,9 +251,9 @@ function parseTzOffsetMs(bytes, pos, end, offset, strict) {
     }
   }
   throw new Asn1Error(
-    strict ? 'NON_CANONICAL_TIME' : 'INVALID_TIME',
+    strict ? 'ERR_ASN1_NON_CANONICAL_TIME' : 'ERR_ASN1_INVALID_TIME',
     'Invalid ASN.1 time timezone',
-    offset
+    { offset }
   )
 }
 
@@ -295,13 +297,15 @@ function parseUtcTimeSpan(bytes, start, end, offset, strict, toDate) {
   if (strict) {
     if (len !== 13 || bytes[end - 1] !== 90) {
       throw new Asn1Error(
-        'NON_CANONICAL_TIME',
+        'ERR_ASN1_NON_CANONICAL_TIME',
         'DER UTCTime must be YYMMDDHHMMSSZ',
-        offset
+        { offset }
       )
     }
   } else if (len < 11) {
-    throw new Asn1Error('INVALID_TIME', 'UTCTime too short', offset)
+    throw new Asn1Error('ERR_ASN1_INVALID_TIME', 'UTCTime too short', {
+      offset,
+    })
   }
 
   const yy = read2Digits(bytes, start)
@@ -310,7 +314,9 @@ function parseUtcTimeSpan(bytes, start, end, offset, strict, toDate) {
   const hour = read2Digits(bytes, start + 6)
   const minute = read2Digits(bytes, start + 8)
   if (yy < 0 || month < 0 || day < 0 || hour < 0 || minute < 0) {
-    throw new Asn1Error('INVALID_TIME', 'Invalid UTCTime digits', offset)
+    throw new Asn1Error('ERR_ASN1_INVALID_TIME', 'Invalid UTCTime digits', {
+      offset,
+    })
   }
 
   let pos = start + 10
@@ -318,7 +324,9 @@ function parseUtcTimeSpan(bytes, start, end, offset, strict, toDate) {
   if (strict) {
     second = read2Digits(bytes, pos)
     if (second < 0) {
-      throw new Asn1Error('INVALID_TIME', 'Invalid UTCTime digits', offset)
+      throw new Asn1Error('ERR_ASN1_INVALID_TIME', 'Invalid UTCTime digits', {
+        offset,
+      })
     }
     pos += 2
   } else if (pos + 2 <= end) {
@@ -331,7 +339,9 @@ function parseUtcTimeSpan(bytes, start, end, offset, strict, toDate) {
 
   const year = yy >= 50 ? 1900 + yy : 2000 + yy
   if (!isValidCalendarDate(year, month, day, hour, minute, second)) {
-    throw new Asn1Error('INVALID_TIME', 'Invalid UTCTime date', offset)
+    throw new Asn1Error('ERR_ASN1_INVALID_TIME', 'Invalid UTCTime date', {
+      offset,
+    })
   }
   const tzOffsetMs = strict
     ? 0
@@ -357,9 +367,9 @@ function parseGeneralizedTimeSpan(bytes, start, end, offset, strict, toDate) {
   const len = end - start
   if (len < 15 || (strict && bytes[end - 1] !== 90)) {
     throw new Asn1Error(
-      strict ? 'NON_CANONICAL_TIME' : 'INVALID_TIME',
+      strict ? 'ERR_ASN1_NON_CANONICAL_TIME' : 'ERR_ASN1_INVALID_TIME',
       'Invalid GeneralizedTime',
-      offset
+      { offset }
     )
   }
 
@@ -380,14 +390,18 @@ function parseGeneralizedTimeSpan(bytes, start, end, offset, strict, toDate) {
     second < 0
   ) {
     throw new Asn1Error(
-      'INVALID_TIME',
+      'ERR_ASN1_INVALID_TIME',
       'Invalid GeneralizedTime digits',
-      offset
+      { offset }
     )
   }
   const year = yHi * 100 + yLo
   if (!isValidCalendarDate(year, month, day, hour, minute, second)) {
-    throw new Asn1Error('INVALID_TIME', 'Invalid GeneralizedTime date', offset)
+    throw new Asn1Error(
+      'ERR_ASN1_INVALID_TIME',
+      'Invalid GeneralizedTime date',
+      { offset }
+    )
   }
 
   let pos = start + 14
@@ -408,16 +422,16 @@ function parseGeneralizedTimeSpan(bytes, start, end, offset, strict, toDate) {
     }
     if (pos === fracStart) {
       throw new Asn1Error(
-        strict ? 'NON_CANONICAL_TIME' : 'INVALID_TIME',
+        strict ? 'ERR_ASN1_NON_CANONICAL_TIME' : 'ERR_ASN1_INVALID_TIME',
         'Empty fractional seconds',
-        offset
+        { offset }
       )
     }
     if (strict && bytes[pos - 1] === 48) {
       throw new Asn1Error(
-        'NON_CANONICAL_TIME',
+        'ERR_ASN1_NON_CANONICAL_TIME',
         'Trailing zero in GeneralizedTime fraction',
-        offset
+        { offset }
       )
     }
   }
@@ -463,14 +477,16 @@ export function decodeBoolean(input, options) {
   const strict = options?.strict ?? true
   const { bytes, offset } = unwrapPrimitive(input, Tag.BOOLEAN)
   if (bytes.length !== 1) {
-    throw new Asn1Error('INVALID_BOOLEAN', 'BOOLEAN must be 1 byte', offset)
+    throw new Asn1Error('ERR_ASN1_INVALID_BOOLEAN', 'BOOLEAN must be 1 byte', {
+      offset,
+    })
   }
   const b = bytes[0]
   if (strict && b !== 0x00 && b !== 0xff) {
     throw new Asn1Error(
-      'NON_CANONICAL_BOOLEAN',
+      'ERR_ASN1_NON_CANONICAL_BOOLEAN',
       'DER BOOLEAN must be 0x00 or 0xff',
-      offset
+      { offset }
     )
   }
   return b !== 0
@@ -497,9 +513,9 @@ export function decodeInteger(input, options) {
       (input.tagNumber !== Tag.INTEGER && input.tagNumber !== Tag.ENUMERATED)
     ) {
       throw new Asn1Error(
-        'UNEXPECTED_TAG',
+        'ERR_ASN1_UNEXPECTED_TAG',
         'Expected INTEGER or ENUMERATED',
-        input.offset
+        { offset: input.offset }
       )
     }
     bytes = input.value
@@ -508,7 +524,7 @@ export function decodeInteger(input, options) {
 
   const len = bytes.length
   if (len === 0) {
-    throw new Asn1Error('INVALID_INTEGER', 'Empty INTEGER', offset)
+    throw new Asn1Error('ERR_ASN1_INVALID_INTEGER', 'Empty INTEGER', { offset })
   }
   if (strict && len >= 2) {
     const b0 = bytes[0]
@@ -518,9 +534,9 @@ export function decodeInteger(input, options) {
       (b0 === 0xff && (b1 & 0x80) !== 0)
     ) {
       throw new Asn1Error(
-        'NON_CANONICAL_INTEGER',
+        'ERR_ASN1_NON_CANONICAL_INTEGER',
         'Non-canonical INTEGER',
-        offset
+        { offset }
       )
     }
   }
@@ -551,16 +567,16 @@ export function decodeIntegerBytes(input, options) {
   const len = bytes.length
   if (len === 0 || (bytes[0] & 0x80) !== 0) {
     throw new Asn1Error(
-      'INVALID_INTEGER',
+      'ERR_ASN1_INVALID_INTEGER',
       'Expected non-negative INTEGER',
-      offset
+      { offset }
     )
   }
   if (strict && len >= 2 && bytes[0] === 0x00 && (bytes[1] & 0x80) === 0) {
     throw new Asn1Error(
-      'NON_CANONICAL_INTEGER',
+      'ERR_ASN1_NON_CANONICAL_INTEGER',
       'Non-canonical INTEGER',
-      offset
+      { offset }
     )
   }
   let start = 0
@@ -595,7 +611,7 @@ export function encodeIntegerBytes(value) {
   let v
   if (typeof value === 'number') {
     if (!Number.isSafeInteger(value)) {
-      throw new Asn1Error('INVALID_INTEGER', 'Expected safe integer')
+      throw new Asn1Error('ERR_ASN1_INVALID_INTEGER', 'Expected safe integer')
     }
     if (value >= -128 && value <= 127) {
       return new Uint8Array([value & 0xff])
@@ -607,7 +623,7 @@ export function encodeIntegerBytes(value) {
     }
     v = value
   } else {
-    throw new Asn1Error('INVALID_INTEGER', 'Unsupported INTEGER value')
+    throw new Asn1Error('ERR_ASN1_INVALID_INTEGER', 'Unsupported INTEGER value')
   }
 
   /** @type {number[]} */
@@ -648,14 +664,16 @@ export function decodeBitString(input, options) {
   const strict = options?.strict ?? true
   const { bytes, offset } = unwrapPrimitive(input, Tag.BIT_STRING)
   if (bytes.length === 0) {
-    throw new Asn1Error('INVALID_BIT_STRING', 'Empty BIT STRING', offset)
+    throw new Asn1Error('ERR_ASN1_INVALID_BIT_STRING', 'Empty BIT STRING', {
+      offset,
+    })
   }
   const unusedBits = bytes[0]
   if (unusedBits > 7 || (bytes.length === 1 && unusedBits !== 0)) {
     throw new Asn1Error(
-      'INVALID_BIT_STRING',
+      'ERR_ASN1_INVALID_BIT_STRING',
       'Invalid BIT STRING unused bits',
-      offset
+      { offset }
     )
   }
   if (
@@ -664,9 +682,9 @@ export function decodeBitString(input, options) {
     (bytes[bytes.length - 1] & ((1 << unusedBits) - 1)) !== 0
   ) {
     throw new Asn1Error(
-      'NON_CANONICAL_BIT_STRING',
+      'ERR_ASN1_NON_CANONICAL_BIT_STRING',
       'Non-zero BIT STRING padding bits',
-      offset
+      { offset }
     )
   }
   return { bytes: bytes.subarray(1), unusedBits }
@@ -689,9 +707,9 @@ export function decodeOctetString(input, options) {
   ) {
     if (options?.strict ?? true) {
       throw new Asn1Error(
-        'CONSTRUCTED_STRING_IN_DER',
+        'ERR_ASN1_CONSTRUCTED_STRING_IN_DER',
         'Constructed OCTET STRING in DER',
-        input.offset
+        { offset: input.offset }
       )
     }
     /** @type {Uint8Array[]} */
@@ -706,9 +724,9 @@ export function decodeOctetString(input, options) {
         cur.tagNumber !== Tag.OCTET_STRING
       ) {
         throw new Asn1Error(
-          'UNEXPECTED_TAG',
+          'ERR_ASN1_UNEXPECTED_TAG',
           'Expected OCTET STRING chunk',
-          cur.offset
+          { offset: cur.offset }
         )
       }
       if (cur.constructed) {
@@ -743,7 +761,7 @@ export function decodeOctetString(input, options) {
 export function decodeUtf8String(input) {
   const { bytes, offset } = unwrapPrimitive(input, Tag.UTF8_STRING)
   if (!isValidUtf8(bytes, 0, bytes.length)) {
-    throw new Asn1Error('INVALID_UTF8', 'Invalid UTF-8', offset)
+    throw new Asn1Error('ERR_ASN1_INVALID_UTF8', 'Invalid UTF-8', { offset })
   }
   return utf8BytesToString(bytes)
 }
@@ -757,16 +775,18 @@ export function decodeUtf8String(input) {
 export function decodeString(node) {
   if (node.tagClass !== TagClass.UNIVERSAL || node.constructed) {
     throw new Asn1Error(
-      'UNEXPECTED_TAG',
+      'ERR_ASN1_UNEXPECTED_TAG',
       'Expected primitive string',
-      node.offset
+      { offset: node.offset }
     )
   }
   const bytes = node.value
   switch (node.tagNumber) {
     case Tag.UTF8_STRING: {
       if (!isValidUtf8(bytes, 0, bytes.length)) {
-        throw new Asn1Error('INVALID_UTF8', 'Invalid UTF-8', node.offset)
+        throw new Asn1Error('ERR_ASN1_INVALID_UTF8', 'Invalid UTF-8', {
+          offset: node.offset,
+        })
       }
       return utf8BytesToString(bytes)
     }
@@ -777,7 +797,9 @@ export function decodeString(node) {
       let out = ''
       for (let i = 0; i < bytes.length; i++) {
         if (bytes[i] >= 0x80) {
-          throw new Asn1Error('INVALID_STRING', 'Non-ASCII byte', node.offset)
+          throw new Asn1Error('ERR_ASN1_INVALID_STRING', 'Non-ASCII byte', {
+            offset: node.offset,
+          })
         }
         out += String.fromCharCode(bytes[i])
       }
@@ -795,20 +817,18 @@ export function decodeString(node) {
     }
     case Tag.BMP_STRING: {
       if ((bytes.length & 1) !== 0) {
-        throw new Asn1Error(
-          'INVALID_STRING',
-          'Odd BMPString length',
-          node.offset
-        )
+        throw new Asn1Error('ERR_ASN1_INVALID_STRING', 'Odd BMPString length', {
+          offset: node.offset,
+        })
       }
       let out = ''
       for (let i = 0; i < bytes.length; i += 2) {
         const cu = (bytes[i] << 8) | bytes[i + 1]
         if (cu >= 0xd800 && cu <= 0xdfff) {
           throw new Asn1Error(
-            'INVALID_STRING',
+            'ERR_ASN1_INVALID_STRING',
             'Surrogate in BMPString',
-            node.offset
+            { offset: node.offset }
           )
         }
         out += String.fromCharCode(cu)
@@ -818,9 +838,9 @@ export function decodeString(node) {
     case Tag.UNIVERSAL_STRING: {
       if ((bytes.length & 3) !== 0) {
         throw new Asn1Error(
-          'INVALID_STRING',
+          'ERR_ASN1_INVALID_STRING',
           'Invalid UniversalString length',
-          node.offset
+          { offset: node.offset }
         )
       }
       let out = ''
@@ -832,9 +852,9 @@ export function decodeString(node) {
           bytes[i + 3]
         if (cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
           throw new Asn1Error(
-            'INVALID_STRING',
+            'ERR_ASN1_INVALID_STRING',
             'Invalid UniversalString code point',
-            node.offset
+            { offset: node.offset }
           )
         }
         out += String.fromCodePoint(cp)
@@ -843,9 +863,9 @@ export function decodeString(node) {
     }
     default: {
       throw new Asn1Error(
-        'UNEXPECTED_TAG',
+        'ERR_ASN1_UNEXPECTED_TAG',
         `Unsupported string tag 0x${node.tagNumber.toString(16)}`,
-        node.offset
+        { offset: node.offset }
       )
     }
   }
@@ -910,9 +930,9 @@ export function decodeTime(node, options) {
     }
   }
   throw new Asn1Error(
-    'UNEXPECTED_TAG',
+    'ERR_ASN1_UNEXPECTED_TAG',
     'Expected UTCTime or GeneralizedTime',
-    node.offset
+    { offset: node.offset }
   )
 }
 
@@ -982,14 +1002,17 @@ export function asn1BitString(bytes, unusedBits = 0) {
     unusedBits > 7 ||
     (bytes.length === 0 && unusedBits !== 0)
   ) {
-    throw new Asn1Error('INVALID_BIT_STRING', 'Invalid BIT STRING unused bits')
+    throw new Asn1Error(
+      'ERR_ASN1_INVALID_BIT_STRING',
+      'Invalid BIT STRING unused bits'
+    )
   }
   if (
     unusedBits > 0 &&
     (bytes[bytes.length - 1] & ((1 << unusedBits) - 1)) !== 0
   ) {
     throw new Asn1Error(
-      'NON_CANONICAL_BIT_STRING',
+      'ERR_ASN1_NON_CANONICAL_BIT_STRING',
       'Non-zero BIT STRING padding bits'
     )
   }
@@ -1064,7 +1087,10 @@ export function asn1PrintableString(str) {
       c === 61 ||
       c === 63
     if (!ok) {
-      throw new Asn1Error('INVALID_STRING', 'Invalid PrintableString character')
+      throw new Asn1Error(
+        'ERR_ASN1_INVALID_STRING',
+        'Invalid PrintableString character'
+      )
     }
     out[i] = c
   }
@@ -1082,7 +1108,7 @@ export function asn1Ia5String(str) {
   for (let i = 0; i < str.length; i++) {
     const c = str.charCodeAt(i)
     if (c > 0x7f) {
-      throw new Asn1Error('INVALID_STRING', 'Non-ASCII in IA5String')
+      throw new Asn1Error('ERR_ASN1_INVALID_STRING', 'Non-ASCII in IA5String')
     }
     out[i] = c
   }
@@ -1097,11 +1123,14 @@ export function asn1Ia5String(str) {
  */
 export function asn1UtcTime(date) {
   if (!(date instanceof Date) || Number.isNaN(date.getTime())) {
-    throw new Asn1Error('INVALID_TIME', 'Invalid Date')
+    throw new Asn1Error('ERR_ASN1_INVALID_TIME', 'Invalid Date')
   }
   const year = date.getUTCFullYear()
   if (year < 1950 || year > 2049) {
-    throw new Asn1Error('INVALID_TIME', 'UTCTime year must be 1950..2049')
+    throw new Asn1Error(
+      'ERR_ASN1_INVALID_TIME',
+      'UTCTime year must be 1950..2049'
+    )
   }
   const out = new Uint8Array(13)
   write2Digits(out, 0, year % 100)
@@ -1118,11 +1147,14 @@ export function asn1UtcTime(date) {
  */
 export function asn1GeneralizedTime(date) {
   if (!(date instanceof Date) || Number.isNaN(date.getTime())) {
-    throw new Asn1Error('INVALID_TIME', 'Invalid Date')
+    throw new Asn1Error('ERR_ASN1_INVALID_TIME', 'Invalid Date')
   }
   const year = date.getUTCFullYear()
   if (year < 0 || year > 9999) {
-    throw new Asn1Error('INVALID_TIME', 'GeneralizedTime year out of range')
+    throw new Asn1Error(
+      'ERR_ASN1_INVALID_TIME',
+      'GeneralizedTime year out of range'
+    )
   }
   const ms = date.getUTCMilliseconds()
   const frac = ms > 0 ? String(ms).padStart(3, '0').replace(/0+$/, '') : ''

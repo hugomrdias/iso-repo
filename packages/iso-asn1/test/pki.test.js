@@ -204,7 +204,7 @@ describe('iso-asn1/pki — WebCrypto SPKI, PKCS#8, and ECDSA interop', () => {
           privateKey: priv34,
           publicKey: pub32,
         }),
-      (err) => err instanceof Asn1Error && err.code === 'INVALID_PKCS8'
+      (err) => err instanceof Asn1Error && err.code === 'ERR_ASN1_INVALID_PKCS8'
     )
   })
 
@@ -221,7 +221,8 @@ describe('iso-asn1/pki — WebCrypto SPKI, PKCS#8, and ECDSA interop', () => {
     // All-zero r or s rejected
     assert.throws(
       () => ecdsaRawToDer(new Uint8Array(64), 32),
-      (err) => err instanceof Asn1Error && err.code === 'INVALID_SIGNATURE'
+      (err) =>
+        err instanceof Asn1Error && err.code === 'ERR_ASN1_INVALID_SIGNATURE'
     )
   })
 })
@@ -505,7 +506,8 @@ describe('iso-asn1/pki — X.509 Certificate & PKCS#10 CSR parsing + WebCrypto v
     )
     assert.throws(
       () => parseCertificate(mismatchCert),
-      (err) => err instanceof Asn1Error && err.code === 'INVALID_CERTIFICATE'
+      (err) =>
+        err instanceof Asn1Error && err.code === 'ERR_ASN1_INVALID_CERTIFICATE'
     )
 
     // 2. Duplicate extension OID
@@ -531,7 +533,8 @@ describe('iso-asn1/pki — X.509 Certificate & PKCS#10 CSR parsing + WebCrypto v
     )
     assert.throws(
       () => parseCertificate(dupExtCert),
-      (err) => err instanceof Asn1Error && err.code === 'INVALID_CERTIFICATE'
+      (err) =>
+        err instanceof Asn1Error && err.code === 'ERR_ASN1_INVALID_CERTIFICATE'
     )
 
     // 3. Explicit DEFAULT critical: false in strict DER
@@ -565,7 +568,8 @@ describe('iso-asn1/pki — X.509 Certificate & PKCS#10 CSR parsing + WebCrypto v
     )
     assert.throws(
       () => parseCertificate(badCritCert),
-      (err) => err instanceof Asn1Error && err.code === 'INVALID_CERTIFICATE'
+      (err) =>
+        err instanceof Asn1Error && err.code === 'ERR_ASN1_INVALID_CERTIFICATE'
     )
 
     // 4. Valid v1 cert (no [0] version, no extensions)
@@ -597,7 +601,7 @@ describe('iso-asn1/pki — X.509 Certificate & PKCS#10 CSR parsing + WebCrypto v
     )
     assert.throws(
       () => parseCsr(badCsr),
-      (err) => err instanceof Asn1Error && err.code === 'INVALID_CSR'
+      (err) => err instanceof Asn1Error && err.code === 'ERR_ASN1_INVALID_CSR'
     )
 
     // 6. ENUMERATED (0x0a) must be rejected for PKCS#8, X.509 cert, and CSR version fields
@@ -622,7 +626,7 @@ describe('iso-asn1/pki — X.509 Certificate & PKCS#10 CSR parsing + WebCrypto v
     )
     assert.throws(
       () => decodePkcs8(badEnumPkcs8),
-      (err) => err instanceof Asn1Error && err.code === 'INVALID_PKCS8'
+      (err) => err instanceof Asn1Error && err.code === 'ERR_ASN1_INVALID_PKCS8'
     )
     const badEnumCert = encode(
       asn1Sequence([
@@ -641,7 +645,8 @@ describe('iso-asn1/pki — X.509 Certificate & PKCS#10 CSR parsing + WebCrypto v
     )
     assert.throws(
       () => parseCertificate(badEnumCert),
-      (err) => err instanceof Asn1Error && err.code === 'INVALID_CERTIFICATE'
+      (err) =>
+        err instanceof Asn1Error && err.code === 'ERR_ASN1_INVALID_CERTIFICATE'
     )
     const badEnumCsr = encode(
       asn1Sequence([
@@ -652,7 +657,7 @@ describe('iso-asn1/pki — X.509 Certificate & PKCS#10 CSR parsing + WebCrypto v
     )
     assert.throws(
       () => parseCsr(badEnumCsr),
-      (err) => err instanceof Asn1Error && err.code === 'INVALID_CSR'
+      (err) => err instanceof Asn1Error && err.code === 'ERR_ASN1_INVALID_CSR'
     )
 
     // 7. Duplicate or multi-valued CSR extensionRequest attributes must be rejected
@@ -680,7 +685,7 @@ describe('iso-asn1/pki — X.509 Certificate & PKCS#10 CSR parsing + WebCrypto v
     )
     assert.throws(
       () => parseCsr(dupExtReqCsr),
-      (err) => err instanceof Asn1Error && err.code === 'INVALID_CSR'
+      (err) => err instanceof Asn1Error && err.code === 'ERR_ASN1_INVALID_CSR'
     )
 
     const multiValExtReqCsr = encode(
@@ -706,7 +711,7 @@ describe('iso-asn1/pki — X.509 Certificate & PKCS#10 CSR parsing + WebCrypto v
     )
     assert.throws(
       () => parseCsr(multiValExtReqCsr),
-      (err) => err instanceof Asn1Error && err.code === 'INVALID_CSR'
+      (err) => err instanceof Asn1Error && err.code === 'ERR_ASN1_INVALID_CSR'
     )
 
     // 8. PKCS#8 encodePkcs8 canonically sorts [0] IMPLICIT SET OF attributes,
@@ -732,7 +737,8 @@ describe('iso-asn1/pki — X.509 Certificate & PKCS#10 CSR parsing + WebCrypto v
     assert.throws(
       () => decodePkcs8(unsortedPkcs8),
       (err) =>
-        err instanceof Asn1Error && err.code === 'NON_CANONICAL_SET_ORDER'
+        err instanceof Asn1Error &&
+        err.code === 'ERR_ASN1_NON_CANONICAL_SET_ORDER'
     )
 
     const unsortedCsr = encode(
@@ -750,7 +756,8 @@ describe('iso-asn1/pki — X.509 Certificate & PKCS#10 CSR parsing + WebCrypto v
     assert.throws(
       () => parseCsr(unsortedCsr),
       (err) =>
-        err instanceof Asn1Error && err.code === 'NON_CANONICAL_SET_ORDER'
+        err instanceof Asn1Error &&
+        err.code === 'ERR_ASN1_NON_CANONICAL_SET_ORDER'
     )
 
     // 9. Constructed implicit SAN primitive tags ([7] IP, [2] DNS, etc.) must be rejected
@@ -786,7 +793,8 @@ describe('iso-asn1/pki — X.509 Certificate & PKCS#10 CSR parsing + WebCrypto v
     )
     assert.throws(
       () => parseCertificate(spoofedSanCert),
-      (err) => err instanceof Asn1Error && err.code === 'INVALID_CERTIFICATE'
+      (err) =>
+        err instanceof Asn1Error && err.code === 'ERR_ASN1_INVALID_CERTIFICATE'
     )
 
     // 10. CSR Attribute.values is SET OF — unsorted distinct-tag values (e.g. [0] constructed 0xa0 before [1] primitive 0x81) rejected in strict DER
@@ -819,7 +827,8 @@ describe('iso-asn1/pki — X.509 Certificate & PKCS#10 CSR parsing + WebCrypto v
     assert.throws(
       () => parseCsr(unsortedAttrValuesCsr),
       (err) =>
-        err instanceof Asn1Error && err.code === 'NON_CANONICAL_SET_ORDER'
+        err instanceof Asn1Error &&
+        err.code === 'ERR_ASN1_NON_CANONICAL_SET_ORDER'
     )
 
     // 11. EC SPKI/PKCS#8 encoding without namedCurve or explicit parameters must throw
@@ -829,7 +838,7 @@ describe('iso-asn1/pki — X.509 Certificate & PKCS#10 CSR parsing + WebCrypto v
           algorithm: Oid.EC_PUBLIC_KEY,
           publicKey: new Uint8Array(65),
         }),
-      (err) => err instanceof Asn1Error && err.code === 'INVALID_SPKI'
+      (err) => err instanceof Asn1Error && err.code === 'ERR_ASN1_INVALID_SPKI'
     )
     assert.throws(
       () =>
@@ -837,7 +846,7 @@ describe('iso-asn1/pki — X.509 Certificate & PKCS#10 CSR parsing + WebCrypto v
           algorithm: Oid.EC_PUBLIC_KEY,
           privateKey: new Uint8Array(32),
         }),
-      (err) => err instanceof Asn1Error && err.code === 'INVALID_PKCS8'
+      (err) => err instanceof Asn1Error && err.code === 'ERR_ASN1_INVALID_PKCS8'
     )
 
     // 12. Non-string X.500 DN AttributeValue (e.g. x500UniqueIdentifier BIT STRING) falls back to RFC 4514 #hex

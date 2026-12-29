@@ -290,7 +290,8 @@ describe('DER TLV codec & universal value helpers', () => {
     assert.equal(toHex(decodeIntegerBytes(decode(fromHex('020100')))), '00')
     assert.throws(
       () => decodeIntegerBytes(decode(fromHex('0201ff'))),
-      (err) => err instanceof Asn1Error && err.code === 'INVALID_INTEGER'
+      (err) =>
+        err instanceof Asn1Error && err.code === 'ERR_ASN1_INVALID_INTEGER'
     )
   })
 
@@ -439,7 +440,8 @@ describe('DER TLV codec & universal value helpers', () => {
     const ber = fromHex('3080 02810101 2480 04026162 04026364 0000 0000')
     assert.throws(
       () => decode(ber),
-      (err) => err instanceof Asn1Error && err.code === 'INDEFINITE_LENGTH'
+      (err) =>
+        err instanceof Asn1Error && err.code === 'ERR_ASN1_INDEFINITE_LENGTH'
     )
 
     const node = decode(ber, berDecodeOptions)

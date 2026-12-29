@@ -85,9 +85,9 @@ function assertDerSetOrder(bytes, children) {
       ) > 0
     ) {
       throw new Asn1Error(
-        'NON_CANONICAL_SET_ORDER',
+        'ERR_ASN1_NON_CANONICAL_SET_ORDER',
         'DER SET not in canonical order',
-        b.offset
+        { offset: b.offset }
       )
     }
   }
@@ -117,16 +117,16 @@ function validateUniversalPrimitive(
     case Tag.BOOLEAN: {
       if (len !== 1) {
         throw new Asn1Error(
-          'INVALID_BOOLEAN',
+          'ERR_ASN1_INVALID_BOOLEAN',
           'BOOLEAN must be 1 byte',
-          tlvOffset
+          { offset: tlvOffset }
         )
       }
       if (strict && bytes[cStart] !== 0x00 && bytes[cStart] !== 0xff) {
         throw new Asn1Error(
-          'NON_CANONICAL_BOOLEAN',
+          'ERR_ASN1_NON_CANONICAL_BOOLEAN',
           'DER BOOLEAN must be 0x00 or 0xff',
-          tlvOffset
+          { offset: tlvOffset }
         )
       }
       return
@@ -134,7 +134,9 @@ function validateUniversalPrimitive(
     case Tag.INTEGER:
     case Tag.ENUMERATED: {
       if (len === 0) {
-        throw new Asn1Error('INVALID_INTEGER', 'Empty INTEGER', tlvOffset)
+        throw new Asn1Error('ERR_ASN1_INVALID_INTEGER', 'Empty INTEGER', {
+          offset: tlvOffset,
+        })
       }
       if (strict && len >= 2) {
         const b0 = bytes[cStart]
@@ -144,9 +146,9 @@ function validateUniversalPrimitive(
           (b0 === 0xff && (b1 & 0x80) !== 0)
         ) {
           throw new Asn1Error(
-            'NON_CANONICAL_INTEGER',
+            'ERR_ASN1_NON_CANONICAL_INTEGER',
             'Non-canonical INTEGER',
-            tlvOffset
+            { offset: tlvOffset }
           )
         }
       }
@@ -154,14 +156,16 @@ function validateUniversalPrimitive(
     }
     case Tag.BIT_STRING: {
       if (len === 0) {
-        throw new Asn1Error('INVALID_BIT_STRING', 'Empty BIT STRING', tlvOffset)
+        throw new Asn1Error('ERR_ASN1_INVALID_BIT_STRING', 'Empty BIT STRING', {
+          offset: tlvOffset,
+        })
       }
       const unused = bytes[cStart]
       if (unused > 7 || (len === 1 && unused !== 0)) {
         throw new Asn1Error(
-          'INVALID_BIT_STRING',
+          'ERR_ASN1_INVALID_BIT_STRING',
           'Invalid BIT STRING unused bits',
-          tlvOffset
+          { offset: tlvOffset }
         )
       }
       if (
@@ -170,9 +174,9 @@ function validateUniversalPrimitive(
         (bytes[cEnd - 1] & ((1 << unused) - 1)) !== 0
       ) {
         throw new Asn1Error(
-          'NON_CANONICAL_BIT_STRING',
+          'ERR_ASN1_NON_CANONICAL_BIT_STRING',
           'Non-zero BIT STRING padding bits',
-          tlvOffset
+          { offset: tlvOffset }
         )
       }
       return
@@ -180,26 +184,36 @@ function validateUniversalPrimitive(
     case Tag.NULL: {
       if (len !== 0) {
         throw new Asn1Error(
-          'INVALID_NULL',
+          'ERR_ASN1_INVALID_NULL',
           'NULL must have length 0',
-          tlvOffset
+          { offset: tlvOffset }
         )
       }
       return
     }
     case Tag.OBJECT_IDENTIFIER: {
       if (len === 0 || (bytes[cEnd - 1] & 0x80) !== 0) {
-        throw new Asn1Error('INVALID_OID', 'Invalid OID', tlvOffset)
+        throw new Asn1Error('ERR_ASN1_INVALID_OID', 'Invalid OID', {
+          offset: tlvOffset,
+        })
       }
       let subLen = 0
       for (let i = cStart; i < cEnd; i++) {
         const b = bytes[i]
         if (subLen === 0 && strict && b === 0x80) {
-          throw new Asn1Error('NON_CANONICAL_OID', 'Non-canonical OID', i)
+          throw new Asn1Error(
+            'ERR_ASN1_NON_CANONICAL_OID',
+            'Non-canonical OID',
+            { offset: i }
+          )
         }
         subLen++
         if (subLen > MAX_OID_SUBID_BYTES) {
-          throw new Asn1Error('INVALID_OID', 'OID subidentifier too long', i)
+          throw new Asn1Error(
+            'ERR_ASN1_INVALID_OID',
+            'OID subidentifier too long',
+            { offset: i }
+          )
         }
         if ((b & 0x80) === 0) {
           subLen = 0
@@ -209,7 +223,9 @@ function validateUniversalPrimitive(
     }
     case Tag.UTF8_STRING: {
       if (strict && !isValidUtf8(bytes, cStart, cEnd)) {
-        throw new Asn1Error('INVALID_UTF8', 'Invalid UTF-8', tlvOffset)
+        throw new Asn1Error('ERR_ASN1_INVALID_UTF8', 'Invalid UTF-8', {
+          offset: tlvOffset,
+        })
       }
       return
     }
@@ -241,7 +257,9 @@ function validateUniversalPrimitive(
  */
 export function decodeFirst(bytes, offset = 0, options = undefined) {
   if (!(bytes instanceof Uint8Array)) {
-    throw new Asn1Error('INVALID_INPUT', 'Expected Uint8Array', 0)
+    throw new Asn1Error('ERR_ASN1_INVALID_INPUT', 'Expected Uint8Array', {
+      offset: 0,
+    })
   }
 
   const strict = options?.strict ?? true
@@ -253,13 +271,21 @@ export function decodeFirst(bytes, offset = 0, options = undefined) {
 
   const totalLen = bytes.length
   if (totalLen > maxBytes) {
-    throw new Asn1Error('MAX_BYTES_EXCEEDED', 'Input exceeds maxBytes', 0)
+    throw new Asn1Error(
+      'ERR_ASN1_MAX_BYTES_EXCEEDED',
+      'Input exceeds maxBytes',
+      { offset: 0 }
+    )
   }
   if (!Number.isInteger(offset) || offset < 0 || offset > totalLen) {
-    throw new Asn1Error('INVALID_INPUT', 'Invalid byte offset', 0)
+    throw new Asn1Error('ERR_ASN1_INVALID_INPUT', 'Invalid byte offset', {
+      offset: 0,
+    })
   }
   if (offset === totalLen) {
-    throw new Asn1Error('TRUNCATED', 'Unexpected end of input', offset)
+    throw new Asn1Error('ERR_ASN1_TRUNCATED', 'Unexpected end of input', {
+      offset,
+    })
   }
 
   /**
@@ -290,7 +316,9 @@ export function decodeFirst(bytes, offset = 0, options = undefined) {
     const parent = stack.length > 0 ? stack[stack.length - 1] : undefined
     const limit = parent === undefined ? totalLen : parent.effectiveEnd
     if (pos >= limit) {
-      throw new Asn1Error('TRUNCATED', 'Unexpected end of container', pos)
+      throw new Asn1Error('ERR_ASN1_TRUNCATED', 'Unexpected end of container', {
+        offset: pos,
+      })
     }
 
     const tlvOffset = pos
@@ -301,19 +329,27 @@ export function decodeFirst(bytes, offset = 0, options = undefined) {
 
     if (tagNumber === 31) {
       if (pos >= limit) {
-        throw new Asn1Error('TRUNCATED', 'Truncated tag', tlvOffset)
+        throw new Asn1Error('ERR_ASN1_TRUNCATED', 'Truncated tag', {
+          offset: tlvOffset,
+        })
       }
       if (strict && bytes[pos] === 0x80) {
-        throw new Asn1Error('NON_CANONICAL_TAG', 'Non-canonical tag', tlvOffset)
+        throw new Asn1Error('ERR_ASN1_NON_CANONICAL_TAG', 'Non-canonical tag', {
+          offset: tlvOffset,
+        })
       }
       tagNumber = 0
       while (true) {
         if (pos >= limit) {
-          throw new Asn1Error('TRUNCATED', 'Unterminated tag', tlvOffset)
+          throw new Asn1Error('ERR_ASN1_TRUNCATED', 'Unterminated tag', {
+            offset: tlvOffset,
+          })
         }
         const octet = bytes[pos++]
         if (tagNumber > 0x00ffffff) {
-          throw new Asn1Error('TAG_OVERFLOW', 'Tag overflow', tlvOffset)
+          throw new Asn1Error('ERR_ASN1_TAG_OVERFLOW', 'Tag overflow', {
+            offset: tlvOffset,
+          })
         }
         tagNumber = (tagNumber << 7) | (octet & 0x7f)
         if ((octet & 0x80) === 0) {
@@ -321,12 +357,16 @@ export function decodeFirst(bytes, offset = 0, options = undefined) {
         }
       }
       if (strict && tagNumber < 31) {
-        throw new Asn1Error('NON_CANONICAL_TAG', 'Non-canonical tag', tlvOffset)
+        throw new Asn1Error('ERR_ASN1_NON_CANONICAL_TAG', 'Non-canonical tag', {
+          offset: tlvOffset,
+        })
       }
     }
 
     if (pos >= limit) {
-      throw new Asn1Error('TRUNCATED', 'Unexpected end in length', pos)
+      throw new Asn1Error('ERR_ASN1_TRUNCATED', 'Unexpected end in length', {
+        offset: pos,
+      })
     }
 
     const lenOffset = pos
@@ -339,36 +379,38 @@ export function decodeFirst(bytes, offset = 0, options = undefined) {
     } else if (firstLen === 0x80) {
       if (!allowIndefinite) {
         throw new Asn1Error(
-          'INDEFINITE_LENGTH',
+          'ERR_ASN1_INDEFINITE_LENGTH',
           'Indefinite length in DER',
-          lenOffset
+          { offset: lenOffset }
         )
       }
       if (!constructed) {
         throw new Asn1Error(
-          'INVALID_CONSTRUCTED',
+          'ERR_ASN1_INVALID_CONSTRUCTED',
           'Indefinite length on primitive',
-          tlvOffset
+          { offset: tlvOffset }
         )
       }
       indefinite = true
     } else if (firstLen === 0xff) {
-      throw new Asn1Error('INVALID_LENGTH', 'Reserved length 0xff', lenOffset)
+      throw new Asn1Error('ERR_ASN1_INVALID_LENGTH', 'Reserved length 0xff', {
+        offset: lenOffset,
+      })
     } else {
       const count = firstLen & 0x7f
       const lenEnd = pos + count
       if (lenEnd > limit) {
         throw new Asn1Error(
-          'TRUNCATED',
+          'ERR_ASN1_TRUNCATED',
           'Truncated long-form length',
-          lenOffset
+          { offset: lenOffset }
         )
       }
       if (strict && bytes[pos] === 0x00) {
         throw new Asn1Error(
-          'NON_CANONICAL_LENGTH',
+          'ERR_ASN1_NON_CANONICAL_LENGTH',
           'Non-canonical length',
-          lenOffset
+          { offset: lenOffset }
         )
       }
       let sigStart = pos
@@ -378,19 +420,23 @@ export function decodeFirst(bytes, offset = 0, options = undefined) {
         }
       }
       if (lenEnd - sigStart > 4) {
-        throw new Asn1Error('LENGTH_OVERFLOW', 'Length overflow', lenOffset)
+        throw new Asn1Error('ERR_ASN1_LENGTH_OVERFLOW', 'Length overflow', {
+          offset: lenOffset,
+        })
       }
       for (let i = sigStart; i < lenEnd; i++) {
         contentLen = contentLen * 256 + bytes[i]
       }
       if (contentLen > MAX_DEFINITE_LENGTH) {
-        throw new Asn1Error('LENGTH_OVERFLOW', 'Length overflow', lenOffset)
+        throw new Asn1Error('ERR_ASN1_LENGTH_OVERFLOW', 'Length overflow', {
+          offset: lenOffset,
+        })
       }
       if (strict && contentLen < 0x80) {
         throw new Asn1Error(
-          'NON_CANONICAL_LENGTH',
+          'ERR_ASN1_NON_CANONICAL_LENGTH',
           'Non-canonical length',
-          lenOffset
+          { offset: lenOffset }
         )
       }
       pos = lenEnd
@@ -399,13 +445,19 @@ export function decodeFirst(bytes, offset = 0, options = undefined) {
     // Handle BER End-of-Contents (must be exact 2 bytes 0x00 0x00)
     if (tagClass === 0 && tagNumber === 0) {
       if (constructed) {
-        throw new Asn1Error('INVALID_CONSTRUCTED', 'Constructed EOC', tlvOffset)
+        throw new Asn1Error('ERR_ASN1_INVALID_CONSTRUCTED', 'Constructed EOC', {
+          offset: tlvOffset,
+        })
       }
       if (parent === undefined || !parent.indefinite) {
-        throw new Asn1Error('UNEXPECTED_EOC', 'Unexpected EOC', tlvOffset)
+        throw new Asn1Error('ERR_ASN1_UNEXPECTED_EOC', 'Unexpected EOC', {
+          offset: tlvOffset,
+        })
       }
       if (indefinite || contentLen !== 0 || pos - tlvOffset !== 2) {
-        throw new Asn1Error('INVALID_LENGTH', 'Invalid EOC length', lenOffset)
+        throw new Asn1Error('ERR_ASN1_INVALID_LENGTH', 'Invalid EOC length', {
+          offset: lenOffset,
+        })
       }
       stack.pop()
       parent.node.value = bytes.subarray(parent.contentStart, tlvOffset)
@@ -422,16 +474,16 @@ export function decodeFirst(bytes, offset = 0, options = undefined) {
       if (tagNumber === Tag.SEQUENCE || tagNumber === Tag.SET) {
         if (!constructed) {
           throw new Asn1Error(
-            'INVALID_CONSTRUCTED',
+            'ERR_ASN1_INVALID_CONSTRUCTED',
             'SEQUENCE/SET must be constructed',
-            tlvOffset
+            { offset: tlvOffset }
           )
         }
       } else if (constructed && (UNIVERSAL_PRIMITIVE_ONLY_MASK & bit) !== 0) {
         throw new Asn1Error(
-          'INVALID_CONSTRUCTED',
+          'ERR_ASN1_INVALID_CONSTRUCTED',
           'Universal primitive cannot be constructed',
-          tlvOffset
+          { offset: tlvOffset }
         )
       } else if (
         strict &&
@@ -439,16 +491,18 @@ export function decodeFirst(bytes, offset = 0, options = undefined) {
         (UNIVERSAL_DER_PRIMITIVE_STRING_MASK & bit) !== 0
       ) {
         throw new Asn1Error(
-          'CONSTRUCTED_STRING_IN_DER',
+          'ERR_ASN1_CONSTRUCTED_STRING_IN_DER',
           'Constructed string in DER',
-          tlvOffset
+          { offset: tlvOffset }
         )
       }
     }
 
     nodeCount++
     if (nodeCount > maxNodes) {
-      throw new Asn1Error('MAX_NODES_EXCEEDED', 'Exceeded maxNodes', tlvOffset)
+      throw new Asn1Error('ERR_ASN1_MAX_NODES_EXCEEDED', 'Exceeded maxNodes', {
+        offset: tlvOffset,
+      })
     }
 
     const contentStart = pos
@@ -456,18 +510,18 @@ export function decodeFirst(bytes, offset = 0, options = undefined) {
     const contentEnd = indefinite ? limit : contentStart + contentLen
     if (!indefinite && contentEnd > limit) {
       throw new Asn1Error(
-        'LENGTH_EXCEEDS_PARENT',
+        'ERR_ASN1_LENGTH_EXCEEDS_PARENT',
         'Length exceeds parent',
-        lenOffset
+        { offset: lenOffset }
       )
     }
 
     if (constructed) {
       if (stack.length >= maxDepth) {
         throw new Asn1Error(
-          'MAX_DEPTH_EXCEEDED',
+          'ERR_ASN1_MAX_DEPTH_EXCEEDED',
           'Exceeded maxDepth',
-          tlvOffset
+          { offset: tlvOffset }
         )
       }
       /** @type {Asn1Node[]} */
@@ -541,9 +595,9 @@ export function decode(bytes, options) {
   const { node, nextOffset } = decodeFirst(bytes, 0, options)
   if (nextOffset !== bytes.length) {
     throw new Asn1Error(
-      'TRAILING_DATA',
+      'ERR_ASN1_TRAILING_DATA',
       'Trailing bytes after root TLV',
-      nextOffset
+      { offset: nextOffset }
     )
   }
   return node
