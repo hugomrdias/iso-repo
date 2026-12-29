@@ -192,6 +192,8 @@ const checkValueType = (key, value) => {
   }
 }
 
+const confErrorSymbol = Symbol.for('iso-repo/conf-error')
+
 /**
  * Error thrown when a config file can't be loaded or a value can't be stored.
  *
@@ -230,13 +232,28 @@ export class ConfError extends Error {
    * @param {{ path: string, issues?: readonly StandardSchemaV1.Issue[], cause?: unknown }} details
    */
   constructor(code, message, { path, issues, cause }) {
-    super(message, { cause })
+    super(message, cause === undefined ? undefined : { cause })
     this.name = 'ConfError'
     this.code = code
     this.path = path
     this.issues = issues
   }
+
+  /**
+   * Check if a value is a {@link ConfError}.
+   *
+   * @param {unknown} value
+   * @returns {value is ConfError}
+   */
+  static is(value) {
+    return (
+      value instanceof ConfError ||
+      (typeof value === 'object' && value !== null && confErrorSymbol in value)
+    )
+  }
 }
+
+Object.defineProperty(ConfError.prototype, confErrorSymbol, { value: true })
 
 /**
  * Validates a value against a Standard Schema.
