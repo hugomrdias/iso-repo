@@ -172,7 +172,9 @@ const decodeConfigCache = new WeakMap()
  * @returns {ResolvedEncodeConfig}
  */
 function resolveDagEncodeConfig(options) {
-  if (options === undefined) return DEFAULT_DAG_ENCODE_CONFIG
+  if (options === undefined || options === null) {
+    return DEFAULT_DAG_ENCODE_CONFIG
+  }
   const cached = encodeConfigCache.get(options)
   if (cached !== undefined) return cached
   const cfg = makeDagEncodeConfig(options)
@@ -188,7 +190,9 @@ function resolveDagEncodeConfig(options) {
  * @returns {ResolvedDecodeConfig}
  */
 function resolveDagDecodeConfig(options) {
-  if (options === undefined) return DEFAULT_DAG_DECODE_CONFIG
+  if (options === undefined || options === null) {
+    return DEFAULT_DAG_DECODE_CONFIG
+  }
   const cached = decodeConfigCache.get(options)
   if (cached !== undefined) return cached
   const cfg = makeDagDecodeConfig(options)
