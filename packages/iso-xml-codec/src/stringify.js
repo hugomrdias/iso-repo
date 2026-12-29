@@ -54,7 +54,7 @@ function resolveCommonOptions(options) {
     rawIndent !== 0
   ) {
     throw new XmlError(
-      'invalid-options',
+      'ERR_XML_INVALID_OPTIONS',
       'indent must be a string, positive integer, or false'
     )
   }
@@ -76,7 +76,7 @@ function assertValidChars(str, strict) {
   const bad = findInvalidXmlChar(str)
   if (bad !== -1) {
     throw new XmlError(
-      'serialization-error',
+      'ERR_XML_SERIALIZATION_ERROR',
       'String contains a character disallowed in XML 1.0',
       { offset: bad }
     )
@@ -90,7 +90,10 @@ function assertValidChars(str, strict) {
  */
 function assertValidName(name, strict, kind) {
   if (strict && !isValidXmlName(name)) {
-    throw new XmlError('serialization-error', `Invalid XML ${kind} name`)
+    throw new XmlError(
+      'ERR_XML_SERIALIZATION_ERROR',
+      `Invalid XML ${kind} name`
+    )
   }
 }
 
@@ -103,7 +106,7 @@ function formatDeclaration(decl, strict) {
   const version = decl.version ?? '1.0'
   if (strict && version !== '1.0') {
     throw new XmlError(
-      'serialization-error',
+      'ERR_XML_SERIALIZATION_ERROR',
       'Unsupported XML declaration version'
     )
   }
@@ -111,7 +114,7 @@ function formatDeclaration(decl, strict) {
   if (decl.encoding !== undefined) {
     if (strict && !isValidEncodingName(decl.encoding)) {
       throw new XmlError(
-        'serialization-error',
+        'ERR_XML_SERIALIZATION_ERROR',
         'Invalid encoding name in XML declaration'
       )
     }
@@ -120,7 +123,7 @@ function formatDeclaration(decl, strict) {
   if (decl.standalone !== undefined) {
     if (strict && decl.standalone !== 'yes' && decl.standalone !== 'no') {
       throw new XmlError(
-        'serialization-error',
+        'ERR_XML_SERIALIZATION_ERROR',
         'Invalid standalone value in XML declaration'
       )
     }
@@ -174,7 +177,7 @@ function formatComment(value, strict) {
   assertValidChars(value, strict)
   if (strict && (value.indexOf('--') !== -1 || value.endsWith('-'))) {
     throw new XmlError(
-      'serialization-error',
+      'ERR_XML_SERIALIZATION_ERROR',
       'XML comment cannot contain "--" or end with "-"'
     )
   }
@@ -191,7 +194,7 @@ function formatPI(target, value, strict) {
   assertValidName(target, strict, 'processing instruction target')
   if (strict && target.length === 3 && target.toLowerCase() === 'xml') {
     throw new XmlError(
-      'serialization-error',
+      'ERR_XML_SERIALIZATION_ERROR',
       'Processing instruction target "xml" is reserved'
     )
   }
@@ -199,7 +202,7 @@ function formatPI(target, value, strict) {
   assertValidChars(value, strict)
   if (strict && value.indexOf('?>') !== -1) {
     throw new XmlError(
-      'serialization-error',
+      'ERR_XML_SERIALIZATION_ERROR',
       'Processing instruction value cannot contain "?>"'
     )
   }
@@ -274,7 +277,7 @@ export class XmlWriter {
   declaration(decl = { version: '1.0', encoding: 'UTF-8' }) {
     if (this.#hasOutput) {
       throw new XmlError(
-        'serialization-error',
+        'ERR_XML_SERIALIZATION_ERROR',
         'XML declaration must be written at the start of the document'
       )
     }
@@ -291,7 +294,7 @@ export class XmlWriter {
     assertValidName(name, this.#strict, 'element')
     if (this.#stack.length + 1 > this.#maxDepth) {
       throw new XmlError(
-        'max-depth',
+        'ERR_XML_MAX_DEPTH',
         'XML output exceeds maximum nesting depth'
       )
     }
@@ -318,7 +321,7 @@ export class XmlWriter {
     assertValidName(name, this.#strict, 'element')
     if (this.#stack.length + 1 > this.#maxDepth) {
       throw new XmlError(
-        'max-depth',
+        'ERR_XML_MAX_DEPTH',
         'XML output exceeds maximum nesting depth'
       )
     }
@@ -369,7 +372,10 @@ export class XmlWriter {
 
   close() {
     if (this.#stack.length === 0) {
-      throw new XmlError('serialization-error', 'No open XML element to close')
+      throw new XmlError(
+        'ERR_XML_SERIALIZATION_ERROR',
+        'No open XML element to close'
+      )
     }
     const name = /** @type {string} */ (this.#stack.pop())
     const hadElem = /** @type {boolean} */ (this.#hasElem.pop())
@@ -475,7 +481,7 @@ export function stringify(node, options) {
     const elem = /** @type {XmlElementNode} */ (cur)
     if (task.depth + 1 > maxDepth) {
       throw new XmlError(
-        'max-depth',
+        'ERR_XML_MAX_DEPTH',
         'XML output exceeds maximum nesting depth'
       )
     }
@@ -536,7 +542,7 @@ export function stringify(node, options) {
 export function stringifyObject(obj, options) {
   if (typeof obj !== 'object' || obj === null || Array.isArray(obj)) {
     throw new XmlError(
-      'serialization-error',
+      'ERR_XML_SERIALIZATION_ERROR',
       'stringifyObject expects a plain object with a single root element key'
     )
   }
@@ -551,7 +557,7 @@ export function stringifyObject(obj, options) {
   const rootKeys = Object.keys(obj)
   if (rootKeys.length !== 1) {
     throw new XmlError(
-      'serialization-error',
+      'ERR_XML_SERIALIZATION_ERROR',
       'stringifyObject root object must have exactly one element key'
     )
   }
@@ -606,7 +612,7 @@ export function stringifyObject(obj, options) {
     if (Array.isArray(val)) {
       if (task.depth === 0) {
         throw new XmlError(
-          'serialization-error',
+          'ERR_XML_SERIALIZATION_ERROR',
           'Root element cannot be an array'
         )
       }
@@ -624,7 +630,7 @@ export function stringifyObject(obj, options) {
 
     if (task.depth + 1 > maxDepth) {
       throw new XmlError(
-        'max-depth',
+        'ERR_XML_MAX_DEPTH',
         'XML output exceeds maximum nesting depth'
       )
     }

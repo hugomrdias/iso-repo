@@ -145,7 +145,7 @@ describe('XML 1.0 serializer & XmlWriter', () => {
           attributes: {},
           children: [],
         }),
-      (e) => e instanceof XmlError && e.code === 'serialization-error'
+      (e) => e instanceof XmlError && e.code === 'ERR_XML_SERIALIZATION_ERROR'
     )
     assert.throws(
       () =>
@@ -155,7 +155,7 @@ describe('XML 1.0 serializer & XmlWriter', () => {
           attributes: {},
           children: [{ type: 'text', value: 'bad\u0000char' }],
         }),
-      (e) => e instanceof XmlError && e.code === 'serialization-error'
+      (e) => e instanceof XmlError && e.code === 'ERR_XML_SERIALIZATION_ERROR'
     )
     assert.throws(
       () =>
@@ -165,7 +165,7 @@ describe('XML 1.0 serializer & XmlWriter', () => {
           attributes: {},
           children: [{ type: 'comment', value: 'bad--dash' }],
         }),
-      (e) => e instanceof XmlError && e.code === 'serialization-error'
+      (e) => e instanceof XmlError && e.code === 'ERR_XML_SERIALIZATION_ERROR'
     )
     assert.throws(
       () =>
@@ -175,7 +175,7 @@ describe('XML 1.0 serializer & XmlWriter', () => {
           attributes: {},
           children: [{ type: 'comment', value: 'trailing-' }],
         }),
-      (e) => e instanceof XmlError && e.code === 'serialization-error'
+      (e) => e instanceof XmlError && e.code === 'ERR_XML_SERIALIZATION_ERROR'
     )
     assert.throws(
       () =>
@@ -185,7 +185,7 @@ describe('XML 1.0 serializer & XmlWriter', () => {
           attributes: {},
           children: [{ type: 'pi', target: 'xml', value: 'bad' }],
         }),
-      (e) => e instanceof XmlError && e.code === 'serialization-error'
+      (e) => e instanceof XmlError && e.code === 'ERR_XML_SERIALIZATION_ERROR'
     )
     assert.throws(
       () =>
@@ -195,11 +195,11 @@ describe('XML 1.0 serializer & XmlWriter', () => {
           attributes: {},
           children: [{ type: 'pi', target: 'ok', value: 'bad?>end' }],
         }),
-      (e) => e instanceof XmlError && e.code === 'serialization-error'
+      (e) => e instanceof XmlError && e.code === 'ERR_XML_SERIALIZATION_ERROR'
     )
     assert.throws(
       () => stringifyObject({ a: '1', b: '2' }),
-      (e) => e instanceof XmlError && e.code === 'serialization-error'
+      (e) => e instanceof XmlError && e.code === 'ERR_XML_SERIALIZATION_ERROR'
     )
   })
 })

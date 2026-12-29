@@ -127,7 +127,7 @@ export function parse(input, options) {
     nodeCount++
     if (nodeCount > cfg.maxNodes) {
       throw xmlErrorAt(
-        'max-nodes',
+        'ERR_XML_MAX_NODES',
         'XML document exceeds maximum node count',
         xml,
         offset
@@ -169,11 +169,16 @@ export function parse(input, options) {
     const lt = xml.indexOf('<', pos)
     if (lt === -1) {
       if (stack.length > 0) {
-        throw xmlErrorAt('unclosed-tag', 'Unclosed XML element', xml, pos)
+        throw xmlErrorAt(
+          'ERR_XML_UNCLOSED_TAG',
+          'Unclosed XML element',
+          xml,
+          pos
+        )
       }
       if (!isAllXmlWhitespace(xml, pos, len)) {
         throw xmlErrorAt(
-          'unexpected-content',
+          'ERR_XML_UNEXPECTED_CONTENT',
           'Unexpected character data outside root element',
           xml,
           pos
@@ -186,7 +191,7 @@ export function parse(input, options) {
       if (stack.length === 0) {
         if (!isAllXmlWhitespace(xml, pos, lt)) {
           throw xmlErrorAt(
-            'unexpected-content',
+            'ERR_XML_UNEXPECTED_CONTENT',
             'Unexpected character data outside root element',
             xml,
             pos
@@ -205,7 +210,12 @@ export function parse(input, options) {
 
     const nextIdx = lt + 1
     if (nextIdx >= len) {
-      throw xmlErrorAt('unexpected-eof', 'Unexpected end of XML input', xml, lt)
+      throw xmlErrorAt(
+        'ERR_XML_UNEXPECTED_EOF',
+        'Unexpected end of XML input',
+        xml,
+        lt
+      )
     }
     const c1 = xml.charCodeAt(nextIdx)
 
@@ -213,7 +223,7 @@ export function parse(input, options) {
     if (c1 === 47) {
       if (stack.length === 0) {
         throw xmlErrorAt(
-          'unexpected-close-tag',
+          'ERR_XML_UNEXPECTED_CLOSE_TAG',
           'Unexpected closing tag',
           xml,
           lt
@@ -254,7 +264,7 @@ export function parse(input, options) {
       if (xml.startsWith('<![CDATA[', lt)) {
         if (stack.length === 0) {
           throw xmlErrorAt(
-            'invalid-cdata',
+            'ERR_XML_INVALID_CDATA',
             'CDATA section is not permitted outside root element',
             xml,
             lt
@@ -283,7 +293,9 @@ export function parse(input, options) {
       if (xml.startsWith('<!DOCTYPE', lt)) {
         if (stack.length > 0) {
           throw xmlErrorAt(
-            cfg.allowDoctype ? 'unexpected-content' : 'doctype-disallowed',
+            cfg.allowDoctype
+              ? 'ERR_XML_UNEXPECTED_CONTENT'
+              : 'ERR_XML_DOCTYPE_DISALLOWED',
             cfg.allowDoctype
               ? 'DOCTYPE declaration is not permitted inside an element'
               : 'DOCTYPE declarations are not allowed',
@@ -306,7 +318,7 @@ export function parse(input, options) {
 
       if (xml.startsWith('<!ENTITY', lt)) {
         throw xmlErrorAt(
-          'doctype-disallowed',
+          'ERR_XML_DOCTYPE_DISALLOWED',
           'ENTITY declarations are not allowed',
           xml,
           lt
@@ -314,7 +326,7 @@ export function parse(input, options) {
       }
 
       throw xmlErrorAt(
-        'unexpected-content',
+        'ERR_XML_UNEXPECTED_CONTENT',
         'Invalid markup declaration',
         xml,
         lt
@@ -351,7 +363,7 @@ export function parse(input, options) {
     // 4. Opening or self-closing tag
     if (stack.length === 0 && root !== undefined) {
       throw xmlErrorAt(
-        'multiple-roots',
+        'ERR_XML_MULTIPLE_ROOTS',
         'XML document must not contain multiple root elements',
         xml,
         lt
@@ -359,7 +371,12 @@ export function parse(input, options) {
     }
     const nameEnd = scanName(xml, nextIdx, len)
     if (nameEnd === nextIdx) {
-      throw xmlErrorAt('invalid-name', 'Invalid element tag name', xml, nextIdx)
+      throw xmlErrorAt(
+        'ERR_XML_INVALID_NAME',
+        'Invalid element tag name',
+        xml,
+        nextIdx
+      )
     }
     const name = xml.slice(nextIdx, nameEnd)
     bumpNodes(lt)
@@ -397,7 +414,7 @@ export function parse(input, options) {
 
     if (stack.length + 1 > cfg.maxDepth) {
       throw xmlErrorAt(
-        'max-depth',
+        'ERR_XML_MAX_DEPTH',
         'XML nesting exceeds maximum depth',
         xml,
         lt
@@ -415,10 +432,15 @@ export function parse(input, options) {
   }
 
   if (stack.length > 0) {
-    throw xmlErrorAt('unclosed-tag', 'Unclosed XML element', xml, len)
+    throw xmlErrorAt('ERR_XML_UNCLOSED_TAG', 'Unclosed XML element', xml, len)
   }
   if (root === undefined) {
-    throw xmlErrorAt('missing-root', 'XML document has no root element', xml, 0)
+    throw xmlErrorAt(
+      'ERR_XML_MISSING_ROOT',
+      'XML document has no root element',
+      xml,
+      0
+    )
   }
 
   /** @type {XmlDocumentNode} */

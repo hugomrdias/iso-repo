@@ -36,22 +36,22 @@ describe('XML 1.0 and HTML5 entities (iso-xml-codec/entities)', () => {
   it('enforces strict mode and expansion limits on unescapeXml', () => {
     assert.throws(
       () => unescapeXml('A & B'),
-      (e) => e instanceof XmlError && e.code === 'invalid-entity'
+      (e) => e instanceof XmlError && e.code === 'ERR_XML_INVALID_ENTITY'
     )
     assert.throws(
       () => unescapeXml('A & B &amp;'),
-      (e) => e instanceof XmlError && e.code === 'invalid-entity'
+      (e) => e instanceof XmlError && e.code === 'ERR_XML_INVALID_ENTITY'
     )
     assert.throws(
       () => unescapeXml('&secret;'),
       (e) =>
         e instanceof XmlError &&
-        e.code === 'unknown-entity' &&
+        e.code === 'ERR_XML_UNKNOWN_ENTITY' &&
         !e.message.includes('secret')
     )
     assert.throws(
       () => unescapeXml('&#0;'),
-      (e) => e instanceof XmlError && e.code === 'invalid-entity'
+      (e) => e instanceof XmlError && e.code === 'ERR_XML_INVALID_ENTITY'
     )
 
     // Non-strict leaves unknown/unterminated references literal
@@ -68,7 +68,8 @@ describe('XML 1.0 and HTML5 entities (iso-xml-codec/entities)', () => {
           entities: { a: 'XY' },
           maxEntityExpansions: 2,
         }),
-      (e) => e instanceof XmlError && e.code === 'entity-expansion-limit'
+      (e) =>
+        e instanceof XmlError && e.code === 'ERR_XML_ENTITY_EXPANSION_LIMIT'
     )
   })
 

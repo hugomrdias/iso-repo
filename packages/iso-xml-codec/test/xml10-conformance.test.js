@@ -70,28 +70,40 @@ describe('XML 1.0 (5th Edition) conformance & AST parser', () => {
   })
 
   it('rejects malformed XML declarations and reserved xml PI targets', () => {
-    assertXmlError(() => parse(' <?xml version="1.0"?><a/>'), 'invalid-pi')
-    assertXmlError(() => parse('<?XML version="1.0"?><a/>'), 'invalid-pi')
-    assertXmlError(() => parse('<?xml?><a/>'), 'invalid-xml-decl')
-    assertXmlError(() => parse('<?xml version="1.1"?><a/>'), 'invalid-xml-decl')
-    assertXmlError(() => parse('<?xml version="2.0"?><a/>'), 'invalid-xml-decl')
+    assertXmlError(
+      () => parse(' <?xml version="1.0"?><a/>'),
+      'ERR_XML_INVALID_PI'
+    )
+    assertXmlError(
+      () => parse('<?XML version="1.0"?><a/>'),
+      'ERR_XML_INVALID_PI'
+    )
+    assertXmlError(() => parse('<?xml?><a/>'), 'ERR_XML_INVALID_XML_DECL')
+    assertXmlError(
+      () => parse('<?xml version="1.1"?><a/>'),
+      'ERR_XML_INVALID_XML_DECL'
+    )
+    assertXmlError(
+      () => parse('<?xml version="2.0"?><a/>'),
+      'ERR_XML_INVALID_XML_DECL'
+    )
     assertXmlError(
       () => parse('<?xml encoding="UTF-8" version="1.0"?><a/>'),
-      'invalid-xml-decl'
+      'ERR_XML_INVALID_XML_DECL'
     )
     assertXmlError(
       () => parse('<?xml version="1.0"encoding="UTF-8"?><a/>'),
-      'invalid-xml-decl'
+      'ERR_XML_INVALID_XML_DECL'
     )
     assertXmlError(
       () => parse('<?xml version="1.0" standalone="maybe"?><a/>'),
-      'invalid-xml-decl'
+      'ERR_XML_INVALID_XML_DECL'
     )
     assertXmlError(
       () => parse('<?xml version="1.0" encoding="123-bad"?><a/>'),
-      'invalid-encoding'
+      'ERR_XML_INVALID_ENCODING'
     )
-    assertXmlError(() => parse('<a><?xml foo?></a>'), 'invalid-pi')
+    assertXmlError(() => parse('<a><?xml foo?></a>'), 'ERR_XML_INVALID_PI')
   })
 
   it('allows xml-* processing instruction targets (not exact "xml")', () => {
@@ -143,10 +155,13 @@ describe('XML 1.0 (5th Edition) conformance & AST parser', () => {
       '\uD800', // lone high surrogate
       '\uDC00', // lone low surrogate
     ]) {
-      assertXmlError(() => parse(`<a>${ch}</a>`), 'invalid-char')
-      assertXmlError(() => parse(`<a x="${ch}"/>`), 'invalid-char')
-      assertXmlError(() => parse(`<a><!--${ch}--></a>`), 'invalid-char')
-      assertXmlError(() => parse(`<a><![CDATA[${ch}]]></a>`), 'invalid-char')
+      assertXmlError(() => parse(`<a>${ch}</a>`), 'ERR_XML_INVALID_CHAR')
+      assertXmlError(() => parse(`<a x="${ch}"/>`), 'ERR_XML_INVALID_CHAR')
+      assertXmlError(() => parse(`<a><!--${ch}--></a>`), 'ERR_XML_INVALID_CHAR')
+      assertXmlError(
+        () => parse(`<a><![CDATA[${ch}]]></a>`),
+        'ERR_XML_INVALID_CHAR'
+      )
     }
 
     // Forbidden numeric character references
@@ -165,7 +180,7 @@ describe('XML 1.0 (5th Edition) conformance & AST parser', () => {
       '&#;',
       '&#x;',
     ]) {
-      assertXmlError(() => parse(`<a>${ref}</a>`), 'invalid-entity')
+      assertXmlError(() => parse(`<a>${ref}</a>`), 'ERR_XML_INVALID_ENTITY')
     }
   })
 
@@ -178,26 +193,38 @@ describe('XML 1.0 (5th Edition) conformance & AST parser', () => {
       '\u{10000}'
     )
 
-    assertXmlError(() => parse('<1a/>'), 'invalid-name')
-    assertXmlError(() => parse('<-a/>'), 'invalid-name')
-    assertXmlError(() => parse('<.a/>'), 'invalid-name')
-    assertXmlError(() => parse('<a 1b="x"/>'), 'invalid-name')
-    assertXmlError(() => parse('<>'), 'invalid-name')
+    assertXmlError(() => parse('<1a/>'), 'ERR_XML_INVALID_NAME')
+    assertXmlError(() => parse('<-a/>'), 'ERR_XML_INVALID_NAME')
+    assertXmlError(() => parse('<.a/>'), 'ERR_XML_INVALID_NAME')
+    assertXmlError(() => parse('<a 1b="x"/>'), 'ERR_XML_INVALID_NAME')
+    assertXmlError(() => parse('<>'), 'ERR_XML_INVALID_NAME')
   })
 
   it('enforces comment, CDATA, PI, and structural well-formedness rules', () => {
     // Comments
     assertXmlError(
       () => parse('<a><!-- bad -- comment --></a>'),
-      'invalid-comment'
+      'ERR_XML_INVALID_COMMENT'
     )
-    assertXmlError(() => parse('<a><!-- bad ---></a>'), 'invalid-comment')
-    assertXmlError(() => parse('<a><!-- unterminated</a>'), 'invalid-comment')
+    assertXmlError(
+      () => parse('<a><!-- bad ---></a>'),
+      'ERR_XML_INVALID_COMMENT'
+    )
+    assertXmlError(
+      () => parse('<a><!-- unterminated</a>'),
+      'ERR_XML_INVALID_COMMENT'
+    )
 
     // CDATA
-    assertXmlError(() => parse('<a>foo]]>bar</a>'), 'invalid-cdata')
-    assertXmlError(() => parse('<![CDATA[outside]]><a/>'), 'invalid-cdata')
-    assertXmlError(() => parse('<a><![CDATA[unterminated</a>'), 'invalid-cdata')
+    assertXmlError(() => parse('<a>foo]]>bar</a>'), 'ERR_XML_INVALID_CDATA')
+    assertXmlError(
+      () => parse('<![CDATA[outside]]><a/>'),
+      'ERR_XML_INVALID_CDATA'
+    )
+    assertXmlError(
+      () => parse('<a><![CDATA[unterminated</a>'),
+      'ERR_XML_INVALID_CDATA'
+    )
     // Valid nested '<![CDATA[' inside CDATA
     const cd = parse('<a><![CDATA[<![CDATA[inner]]></a>')
     assert.deepEqual(cd.root.children, [
@@ -205,30 +232,36 @@ describe('XML 1.0 (5th Edition) conformance & AST parser', () => {
     ])
 
     // Processing instructions
-    assertXmlError(() => parse('<a><?target"noWs"?></a>'), 'invalid-pi')
-    assertXmlError(() => parse('<a><?target unterminated</a>'), 'invalid-pi')
+    assertXmlError(() => parse('<a><?target"noWs"?></a>'), 'ERR_XML_INVALID_PI')
+    assertXmlError(
+      () => parse('<a><?target unterminated</a>'),
+      'ERR_XML_INVALID_PI'
+    )
     const pi = parse('<a><?empty?></a>')
     assert.deepEqual(pi.root.children, [
       { type: 'pi', target: 'empty', value: '' },
     ])
 
     // Attributes
-    assertXmlError(() => parse('<a x="1" x="2"/>'), 'duplicate-attribute')
-    assertXmlError(() => parse('<a x="1"y="2"/>'), 'invalid-attribute')
-    assertXmlError(() => parse('<a x="a<b"/>'), 'invalid-attribute')
-    assertXmlError(() => parse('<a x=1/>'), 'invalid-attribute')
-    assertXmlError(() => parse('<a x="1'), 'invalid-attribute')
+    assertXmlError(
+      () => parse('<a x="1" x="2"/>'),
+      'ERR_XML_DUPLICATE_ATTRIBUTE'
+    )
+    assertXmlError(() => parse('<a x="1"y="2"/>'), 'ERR_XML_INVALID_ATTRIBUTE')
+    assertXmlError(() => parse('<a x="a<b"/>'), 'ERR_XML_INVALID_ATTRIBUTE')
+    assertXmlError(() => parse('<a x=1/>'), 'ERR_XML_INVALID_ATTRIBUTE')
+    assertXmlError(() => parse('<a x="1'), 'ERR_XML_INVALID_ATTRIBUTE')
 
     // Structure
-    assertXmlError(() => parse(''), 'missing-root')
-    assertXmlError(() => parse('   '), 'missing-root')
-    assertXmlError(() => parse('text'), 'unexpected-content')
-    assertXmlError(() => parse('<a/><b/>'), 'multiple-roots')
-    assertXmlError(() => parse('<a/>trailing'), 'unexpected-content')
-    assertXmlError(() => parse('<a>'), 'unclosed-tag')
-    assertXmlError(() => parse('<a><b></a>'), 'mismatched-tag')
-    assertXmlError(() => parse('</a>'), 'unexpected-close-tag')
-    assertXmlError(() => parse('<a/ >'), 'unclosed-tag')
+    assertXmlError(() => parse(''), 'ERR_XML_MISSING_ROOT')
+    assertXmlError(() => parse('   '), 'ERR_XML_MISSING_ROOT')
+    assertXmlError(() => parse('text'), 'ERR_XML_UNEXPECTED_CONTENT')
+    assertXmlError(() => parse('<a/><b/>'), 'ERR_XML_MULTIPLE_ROOTS')
+    assertXmlError(() => parse('<a/>trailing'), 'ERR_XML_UNEXPECTED_CONTENT')
+    assertXmlError(() => parse('<a>'), 'ERR_XML_UNCLOSED_TAG')
+    assertXmlError(() => parse('<a><b></a>'), 'ERR_XML_MISMATCHED_TAG')
+    assertXmlError(() => parse('</a>'), 'ERR_XML_UNEXPECTED_CLOSE_TAG')
+    assertXmlError(() => parse('<a/ >'), 'ERR_XML_UNCLOSED_TAG')
   })
 
   it('validates Namespaces in XML 1.0 when namespaces: true', () => {
@@ -260,11 +293,11 @@ describe('XML 1.0 (5th Edition) conformance & AST parser', () => {
     // Unbound prefix on element or attribute
     assertXmlError(
       () => parse('<u:a/>', strictParseOptions),
-      'invalid-namespace'
+      'ERR_XML_INVALID_NAMESPACE'
     )
     assertXmlError(
       () => parse('<a u:x="1"/>', strictParseOptions),
-      'invalid-namespace'
+      'ERR_XML_INVALID_NAMESPACE'
     )
     // Duplicate expanded attribute name
     assertXmlError(
@@ -273,34 +306,34 @@ describe('XML 1.0 (5th Edition) conformance & AST parser', () => {
           '<a xmlns:p="urn:same" xmlns:q="urn:same" p:x="1" q:x="2"/>',
           strictParseOptions
         ),
-      'duplicate-attribute'
+      'ERR_XML_DUPLICATE_ATTRIBUTE'
     )
     // Invalid QNames
     assertXmlError(
       () => parse('<a:b:c/>', strictParseOptions),
-      'invalid-namespace'
+      'ERR_XML_INVALID_NAMESPACE'
     )
     assertXmlError(
       () => parse('<:a/>', strictParseOptions),
-      'invalid-namespace'
+      'ERR_XML_INVALID_NAMESPACE'
     )
     assertXmlError(
       () => parse('<a:/>', strictParseOptions),
-      'invalid-namespace'
+      'ERR_XML_INVALID_NAMESPACE'
     )
     // Prefix unbinding forbidden in Namespaces in XML 1.0
     assertXmlError(
       () => parse('<a xmlns:p=""/>', strictParseOptions),
-      'invalid-namespace'
+      'ERR_XML_INVALID_NAMESPACE'
     )
     // Reserved xml/xmlns misuse
     assertXmlError(
       () => parse('<a xmlns:xml="urn:wrong"/>', strictParseOptions),
-      'invalid-namespace'
+      'ERR_XML_INVALID_NAMESPACE'
     )
     assertXmlError(
       () => parse('<a xmlns:xmlns="urn:bad"/>', strictParseOptions),
-      'invalid-namespace'
+      'ERR_XML_INVALID_NAMESPACE'
     )
   })
 
@@ -374,6 +407,6 @@ describe('XML 1.0 (5th Edition) conformance & AST parser', () => {
     const opts = { maxDepth: 10 }
     assert.equal(parse('<a><b><c/></b></a>', opts).root.name, 'a')
     opts.maxDepth = 2
-    assertXmlError(() => parse('<a><b><c/></b></a>', opts), 'max-depth')
+    assertXmlError(() => parse('<a><b><c/></b></a>', opts), 'ERR_XML_MAX_DEPTH')
   })
 })

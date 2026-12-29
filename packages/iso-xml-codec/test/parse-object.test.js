@@ -165,11 +165,11 @@ describe('Direct-to-object parser (parseObject)', () => {
   it('rejects duplicate attributes even with 1, 2, or 3+ attributes', () => {
     assert.throws(
       () => parseObject('<a x="1" x="2"/>'),
-      (e) => e instanceof XmlError && e.code === 'duplicate-attribute'
+      (e) => e instanceof XmlError && e.code === 'ERR_XML_DUPLICATE_ATTRIBUTE'
     )
     assert.throws(
       () => parseObject('<a x="1" y="2" x="3"/>'),
-      (e) => e instanceof XmlError && e.code === 'duplicate-attribute'
+      (e) => e instanceof XmlError && e.code === 'ERR_XML_DUPLICATE_ATTRIBUTE'
     )
   })
 
@@ -206,7 +206,7 @@ describe('Direct-to-object parser (parseObject)', () => {
     opts.maxDepth = 2
     assert.throws(
       () => parseObject('<a><b><c>1</c></b></a>', opts),
-      (e) => e instanceof XmlError && e.code === 'max-depth'
+      (e) => e instanceof XmlError && e.code === 'ERR_XML_MAX_DEPTH'
     )
   })
 })

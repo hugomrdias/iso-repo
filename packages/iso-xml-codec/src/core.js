@@ -70,7 +70,7 @@ export function validateLimit(value, fallback, name) {
     (value !== Number.POSITIVE_INFINITY && !Number.isSafeInteger(value))
   ) {
     throw new XmlError(
-      'invalid-options',
+      'ERR_XML_INVALID_OPTIONS',
       `${name} must be a positive safe integer or Infinity`
     )
   }
@@ -213,7 +213,7 @@ export function isXmlDeclStart(xml, len) {
 }
 
 /**
- * Throw `XmlError('invalid-char')` if `xml[start..end)` contains any illegal
+ * Throw `XmlError('ERR_XML_INVALID_CHAR')` if `xml[start..end)` contains any illegal
  * XML 1.0 `Char`.
  *
  * @param {string} xml
@@ -223,7 +223,12 @@ export function isXmlDeclStart(xml, len) {
 export function validateXmlChars(xml, start, end) {
   const bad = findInvalidXmlChar(xml, start, end)
   if (bad !== -1) {
-    throw xmlErrorAt('invalid-char', 'Invalid XML 1.0 character', xml, bad)
+    throw xmlErrorAt(
+      'ERR_XML_INVALID_CHAR',
+      'Invalid XML 1.0 character',
+      xml,
+      bad
+    )
   }
 }
 
@@ -240,7 +245,7 @@ function readDeclPseudoAttr(xml, pos, len, name) {
   pos = skipWs(xml, pos + name.length, len)
   if (pos >= len || xml.charCodeAt(pos) !== 61) {
     throw xmlErrorAt(
-      'invalid-xml-decl',
+      'ERR_XML_INVALID_XML_DECL',
       'Expected "=" in XML declaration',
       xml,
       pos
@@ -250,7 +255,7 @@ function readDeclPseudoAttr(xml, pos, len, name) {
   const quote = pos < len ? xml.charCodeAt(pos) : 0
   if (quote !== 34 && quote !== 39) {
     throw xmlErrorAt(
-      'invalid-xml-decl',
+      'ERR_XML_INVALID_XML_DECL',
       'Expected quoted value in XML declaration',
       xml,
       pos
@@ -260,7 +265,7 @@ function readDeclPseudoAttr(xml, pos, len, name) {
   const valEnd = xml.indexOf(quote === 34 ? '"' : "'", valStart)
   if (valEnd === -1) {
     throw xmlErrorAt(
-      'invalid-xml-decl',
+      'ERR_XML_INVALID_XML_DECL',
       'Unterminated XML declaration',
       xml,
       pos
@@ -280,7 +285,7 @@ export function scanXmlDecl(xml, len) {
   let pos = skipWs(xml, 5, len)
   if (pos === 5) {
     throw xmlErrorAt(
-      'invalid-xml-decl',
+      'ERR_XML_INVALID_XML_DECL',
       'Missing whitespace in XML declaration',
       xml,
       pos
@@ -288,7 +293,7 @@ export function scanXmlDecl(xml, len) {
   }
   if (!xml.startsWith('version', pos)) {
     throw xmlErrorAt(
-      'invalid-xml-decl',
+      'ERR_XML_INVALID_XML_DECL',
       'XML declaration must start with version attribute',
       xml,
       pos
@@ -297,7 +302,7 @@ export function scanXmlDecl(xml, len) {
   const ver = readDeclPseudoAttr(xml, pos, len, 'version')
   if (ver.value !== '1.0') {
     throw xmlErrorAt(
-      'invalid-xml-decl',
+      'ERR_XML_INVALID_XML_DECL',
       'Unsupported or invalid XML version',
       xml,
       ver.valStart
@@ -313,7 +318,7 @@ export function scanXmlDecl(xml, len) {
     const enc = readDeclPseudoAttr(xml, pos, len, 'encoding')
     if (!isValidEncodingName(enc.value)) {
       throw xmlErrorAt(
-        'invalid-encoding',
+        'ERR_XML_INVALID_ENCODING',
         'Invalid encoding name in XML declaration',
         xml,
         enc.valStart
@@ -328,7 +333,7 @@ export function scanXmlDecl(xml, len) {
     const sd = readDeclPseudoAttr(xml, pos, len, 'standalone')
     if (sd.value !== 'yes' && sd.value !== 'no') {
       throw xmlErrorAt(
-        'invalid-xml-decl',
+        'ERR_XML_INVALID_XML_DECL',
         'Invalid standalone value in XML declaration',
         xml,
         sd.valStart
@@ -343,7 +348,12 @@ export function scanXmlDecl(xml, len) {
     xml.charCodeAt(pos) !== 63 ||
     xml.charCodeAt(pos + 1) !== 62
   ) {
-    throw xmlErrorAt('invalid-xml-decl', 'Malformed XML declaration', xml, pos)
+    throw xmlErrorAt(
+      'ERR_XML_INVALID_XML_DECL',
+      'Malformed XML declaration',
+      xml,
+      pos
+    )
   }
   return { decl, nextPos: pos + 2 }
 }
@@ -371,18 +381,23 @@ export function scanCloseTag(xml, lt, limit, expected) {
     const nameEnd = scanName(xml, nameStart, limit)
     if (nameEnd === nameStart) {
       throw xmlErrorAt(
-        'invalid-name',
+        'ERR_XML_INVALID_NAME',
         'Invalid closing tag name',
         xml,
         nameStart
       )
     }
-    throw xmlErrorAt('mismatched-tag', 'Mismatched closing tag', xml, lt)
+    throw xmlErrorAt(
+      'ERR_XML_MISMATCHED_TAG',
+      'Mismatched closing tag',
+      xml,
+      lt
+    )
   }
   const afterName = skipWs(xml, expectedEnd, limit)
   if (afterName >= limit || xml.charCodeAt(afterName) !== 62) {
     throw xmlErrorAt(
-      'unclosed-tag',
+      'ERR_XML_UNCLOSED_TAG',
       'Expected ">" at end of closing tag',
       xml,
       afterName
@@ -429,7 +444,7 @@ export function forEachTagAttribute(
     if (ch === 47) {
       if (cur + 1 >= limit || xml.charCodeAt(cur + 1) !== 62) {
         throw xmlErrorAt(
-          'unclosed-tag',
+          'ERR_XML_UNCLOSED_TAG',
           'Expected ">" after "/" in self-closing tag',
           xml,
           cur
@@ -439,7 +454,7 @@ export function forEachTagAttribute(
     }
     if (ch >= 128 || (ASCII_FLAGS[ch] & FLAG_WS) === 0) {
       throw xmlErrorAt(
-        'invalid-attribute',
+        'ERR_XML_INVALID_ATTRIBUTE',
         'Expected whitespace before attribute name',
         xml,
         cur
@@ -453,7 +468,7 @@ export function forEachTagAttribute(
     if (next === 47) {
       if (cur + 1 >= limit || xml.charCodeAt(cur + 1) !== 62) {
         throw xmlErrorAt(
-          'unclosed-tag',
+          'ERR_XML_UNCLOSED_TAG',
           'Expected ">" after "/" in self-closing tag',
           xml,
           cur
@@ -464,7 +479,12 @@ export function forEachTagAttribute(
 
     const attrNameEnd = scanName(xml, cur, limit)
     if (attrNameEnd === cur) {
-      throw xmlErrorAt('invalid-name', 'Invalid attribute name', xml, cur)
+      throw xmlErrorAt(
+        'ERR_XML_INVALID_NAME',
+        'Invalid attribute name',
+        xml,
+        cur
+      )
     }
     const attrName = xml.slice(cur, attrNameEnd)
     if (attrCount === 0) {
@@ -472,7 +492,7 @@ export function forEachTagAttribute(
     } else if (attrCount === 1) {
       if (attrName === firstAttrName) {
         throw xmlErrorAt(
-          'duplicate-attribute',
+          'ERR_XML_DUPLICATE_ATTRIBUTE',
           'Duplicate attribute name',
           xml,
           cur
@@ -483,7 +503,7 @@ export function forEachTagAttribute(
       const seen = /** @type {Set<string>} */ (seenAttrNames)
       if (seen.has(attrName)) {
         throw xmlErrorAt(
-          'duplicate-attribute',
+          'ERR_XML_DUPLICATE_ATTRIBUTE',
           'Duplicate attribute name',
           xml,
           cur
@@ -495,7 +515,7 @@ export function forEachTagAttribute(
     attrCount++
     if (attrCount > cfg.maxAttributes) {
       throw xmlErrorAt(
-        'max-attributes',
+        'ERR_XML_MAX_ATTRIBUTES',
         'Element exceeds maximum attribute count',
         xml,
         cur
@@ -505,7 +525,7 @@ export function forEachTagAttribute(
     cur = skipWs(xml, attrNameEnd, limit)
     if (cur >= limit || xml.charCodeAt(cur) !== 61) {
       throw xmlErrorAt(
-        'invalid-attribute',
+        'ERR_XML_INVALID_ATTRIBUTE',
         'Expected "=" after attribute name',
         xml,
         cur
@@ -513,12 +533,17 @@ export function forEachTagAttribute(
     }
     cur = skipWs(xml, cur + 1, limit)
     if (cur >= limit) {
-      throw xmlErrorAt('invalid-attribute', 'Missing attribute value', xml, cur)
+      throw xmlErrorAt(
+        'ERR_XML_INVALID_ATTRIBUTE',
+        'Missing attribute value',
+        xml,
+        cur
+      )
     }
     const quote = xml.charCodeAt(cur)
     if (quote !== 34 && quote !== 39) {
       throw xmlErrorAt(
-        'invalid-attribute',
+        'ERR_XML_INVALID_ATTRIBUTE',
         'Attribute value must be quoted',
         xml,
         cur
@@ -529,7 +554,7 @@ export function forEachTagAttribute(
     cur = valRes.nextPos
   }
 
-  throw xmlErrorAt('unclosed-tag', 'Unterminated start tag', xml, lt)
+  throw xmlErrorAt('ERR_XML_UNCLOSED_TAG', 'Unterminated start tag', xml, lt)
 }
 
 /**
@@ -604,7 +629,7 @@ export function scanComment(xml, pos, strictChars, captureValue) {
   const end = xml.indexOf('-->', pos)
   if (end === -1) {
     throw xmlErrorAt(
-      'invalid-comment',
+      'ERR_XML_INVALID_COMMENT',
       'Unterminated XML comment',
       xml,
       pos - 4
@@ -613,7 +638,7 @@ export function scanComment(xml, pos, strictChars, captureValue) {
   const doubleDash = xml.indexOf('--', pos)
   if (doubleDash !== -1 && doubleDash < end) {
     throw xmlErrorAt(
-      'invalid-comment',
+      'ERR_XML_INVALID_COMMENT',
       'Double hyphen "--" is not permitted inside an XML comment',
       xml,
       doubleDash
@@ -638,7 +663,7 @@ export function scanCdata(xml, pos, strictChars) {
   const end = xml.indexOf(']]>', pos)
   if (end === -1) {
     throw xmlErrorAt(
-      'invalid-cdata',
+      'ERR_XML_INVALID_CDATA',
       'Unterminated CDATA section',
       xml,
       pos - 9
@@ -662,7 +687,7 @@ export function scanPI(xml, pos, len, strictChars, captureValue) {
   const nameEnd = scanName(xml, pos, len)
   if (nameEnd === pos) {
     throw xmlErrorAt(
-      'invalid-pi',
+      'ERR_XML_INVALID_PI',
       'Missing processing instruction target name',
       xml,
       pos
@@ -671,7 +696,7 @@ export function scanPI(xml, pos, len, strictChars, captureValue) {
   const target = xml.slice(pos, nameEnd)
   if (target.length === 3 && target.toLowerCase() === 'xml') {
     throw xmlErrorAt(
-      'invalid-pi',
+      'ERR_XML_INVALID_PI',
       'Processing instruction target "xml" is reserved',
       xml,
       pos
@@ -688,7 +713,7 @@ export function scanPI(xml, pos, len, strictChars, captureValue) {
   }
   if (cur >= len || !isXmlWhitespace(xml.charCodeAt(cur))) {
     throw xmlErrorAt(
-      'invalid-pi',
+      'ERR_XML_INVALID_PI',
       'Expected whitespace after processing instruction target',
       xml,
       cur
@@ -698,7 +723,7 @@ export function scanPI(xml, pos, len, strictChars, captureValue) {
   const end = xml.indexOf('?>', cur)
   if (end === -1) {
     throw xmlErrorAt(
-      'invalid-pi',
+      'ERR_XML_INVALID_PI',
       'Unterminated processing instruction',
       xml,
       pos - 2
@@ -714,7 +739,7 @@ export function scanPI(xml, pos, len, strictChars, captureValue) {
 
 /**
  * Skip a `<!DOCTYPE ...>` declaration when `allowDoctype` is enabled.
- * Rejects immediately with `doctype-disallowed` when `allowDoctype` is false.
+ * Rejects immediately with `ERR_XML_DOCTYPE_DISALLOWED` when `allowDoctype` is false.
  *
  * @param {string} xml
  * @param {number} pos - Index of `<` starting `<!DOCTYPE`
@@ -736,7 +761,7 @@ export function skipDoctype(
 ) {
   if (!allowDoctype) {
     throw xmlErrorAt(
-      'doctype-disallowed',
+      'ERR_XML_DOCTYPE_DISALLOWED',
       'DOCTYPE declarations are not allowed',
       xml,
       pos
@@ -744,7 +769,7 @@ export function skipDoctype(
   }
   if (seenDoctype || seenRoot) {
     throw xmlErrorAt(
-      'unexpected-content',
+      'ERR_XML_UNEXPECTED_CONTENT',
       'Unexpected DOCTYPE declaration',
       xml,
       pos
@@ -753,7 +778,7 @@ export function skipDoctype(
   let i = pos + 9
   if (i >= len || !isXmlWhitespace(xml.charCodeAt(i))) {
     throw xmlErrorAt(
-      'unexpected-content',
+      'ERR_XML_UNEXPECTED_CONTENT',
       'Expected whitespace after DOCTYPE',
       xml,
       i
@@ -763,7 +788,7 @@ export function skipDoctype(
   const nameEnd = scanName(xml, i, len)
   if (nameEnd === i) {
     throw xmlErrorAt(
-      'invalid-name',
+      'ERR_XML_INVALID_NAME',
       'Missing root name in DOCTYPE declaration',
       xml,
       i
@@ -795,7 +820,7 @@ export function skipDoctype(
         const end = xml.indexOf('-->', i + 4)
         if (end === -1) {
           throw xmlErrorAt(
-            'invalid-comment',
+            'ERR_XML_INVALID_COMMENT',
             'Unterminated comment in DOCTYPE',
             xml,
             i
@@ -808,7 +833,7 @@ export function skipDoctype(
         const end = xml.indexOf('?>', i + 2)
         if (end === -1) {
           throw xmlErrorAt(
-            'invalid-pi',
+            'ERR_XML_INVALID_PI',
             'Unterminated processing instruction in DOCTYPE',
             xml,
             i
@@ -829,7 +854,7 @@ export function skipDoctype(
   }
 
   throw xmlErrorAt(
-    'unexpected-eof',
+    'ERR_XML_UNEXPECTED_EOF',
     'Unterminated DOCTYPE declaration',
     xml,
     pos
@@ -850,7 +875,7 @@ export function readEntityRef(xml, ampPos, limitEnd, cfg, budget) {
   const semi = xml.indexOf(';', ampPos + 1)
   if (semi === -1 || semi >= limitEnd) {
     throw xmlErrorAt(
-      'invalid-entity',
+      'ERR_XML_INVALID_ENTITY',
       'Unterminated entity reference',
       xml,
       ampPos
@@ -861,7 +886,7 @@ export function readEntityRef(xml, ampPos, limitEnd, cfg, budget) {
   const resolved = resolveXmlEntityBody(body, cfg.strictChars, cfg.entities)
   if (resolved === undefined) {
     throw xmlErrorAt(
-      isCharRef ? 'invalid-entity' : 'unknown-entity',
+      isCharRef ? 'ERR_XML_INVALID_ENTITY' : 'ERR_XML_UNKNOWN_ENTITY',
       isCharRef
         ? 'Invalid numeric character reference'
         : 'Unknown named entity',
@@ -877,7 +902,7 @@ export function readEntityRef(xml, ampPos, limitEnd, cfg, budget) {
       budget.expandedChars > cfg.maxExpandedChars
     ) {
       throw xmlErrorAt(
-        'entity-expansion-limit',
+        'ERR_XML_ENTITY_EXPANSION_LIMIT',
         'Entity expansion limit exceeded',
         xml,
         ampPos
@@ -905,12 +930,22 @@ function stepNonPlainChar(xml, i, end, strictChars) {
       if (lo >= 0xdc00 && lo <= 0xdfff) return 2
     }
     if (strictChars) {
-      throw xmlErrorAt('invalid-char', 'Invalid XML 1.0 character', xml, i)
+      throw xmlErrorAt(
+        'ERR_XML_INVALID_CHAR',
+        'Invalid XML 1.0 character',
+        xml,
+        i
+      )
     }
     return 1
   }
   if (strictChars && (c < 0x20 || c === 0xfffe || c === 0xffff)) {
-    throw xmlErrorAt('invalid-char', 'Invalid XML 1.0 character', xml, i)
+    throw xmlErrorAt(
+      'ERR_XML_INVALID_CHAR',
+      'Invalid XML 1.0 character',
+      xml,
+      i
+    )
   }
   return 1
 }
@@ -950,7 +985,7 @@ export function readAttributeValue(xml, start, len, quote, cfg, budget) {
     }
     if (c === 60) {
       throw xmlErrorAt(
-        'invalid-attribute',
+        'ERR_XML_INVALID_ATTRIBUTE',
         'Character "<" is not permitted in attribute value',
         xml,
         i
@@ -978,7 +1013,7 @@ export function readAttributeValue(xml, start, len, quote, cfg, budget) {
   }
 
   throw xmlErrorAt(
-    'invalid-attribute',
+    'ERR_XML_INVALID_ATTRIBUTE',
     'Unterminated attribute value',
     xml,
     start - 1
@@ -1061,7 +1096,7 @@ export function readElementText(xml, start, end, cfg, budget) {
           xml.charCodeAt(i + 2) === 62
         ) {
           throw xmlErrorAt(
-            'invalid-cdata',
+            'ERR_XML_INVALID_CDATA',
             'Sequence "]]>" is not permitted in element text',
             xml,
             i
@@ -1098,7 +1133,7 @@ export function splitQNameStrict(name, xml, offset) {
     name.indexOf(':', colon + 1) !== -1
   ) {
     throw xmlErrorAt(
-      'invalid-namespace',
+      'ERR_XML_INVALID_NAMESPACE',
       'Invalid namespace-qualified name (QName)',
       xml,
       offset
@@ -1118,7 +1153,7 @@ export function splitQNameStrict(name, xml, offset) {
   }
   if (!validLocalStart) {
     throw xmlErrorAt(
-      'invalid-namespace',
+      'ERR_XML_INVALID_NAMESPACE',
       'Invalid local name in QName',
       xml,
       offset + colon + 1
@@ -1160,7 +1195,7 @@ export function validateAndPushNamespaceScope(
     if (k === 'xmlns') {
       if (v === XML_NS_URI || v === XMLNS_NS_URI) {
         throw xmlErrorAt(
-          'invalid-namespace',
+          'ERR_XML_INVALID_NAMESPACE',
           'Reserved namespace URI cannot be bound as default namespace',
           xml,
           elemOffset
@@ -1175,7 +1210,7 @@ export function validateAndPushNamespaceScope(
       const { localName: prefix } = splitQNameStrict(k, xml, elemOffset)
       if (prefix === 'xmlns') {
         throw xmlErrorAt(
-          'invalid-namespace',
+          'ERR_XML_INVALID_NAMESPACE',
           'Prefix "xmlns" cannot be declared',
           xml,
           elemOffset
@@ -1184,7 +1219,7 @@ export function validateAndPushNamespaceScope(
       if (prefix === 'xml') {
         if (v !== XML_NS_URI) {
           throw xmlErrorAt(
-            'invalid-namespace',
+            'ERR_XML_INVALID_NAMESPACE',
             'Prefix "xml" must only bind to its reserved URI',
             xml,
             elemOffset
@@ -1192,14 +1227,14 @@ export function validateAndPushNamespaceScope(
         }
       } else if (v === '') {
         throw xmlErrorAt(
-          'invalid-namespace',
+          'ERR_XML_INVALID_NAMESPACE',
           'Namespace prefix cannot be unbound in Namespaces in XML 1.0',
           xml,
           elemOffset
         )
       } else if (v === XML_NS_URI || v === XMLNS_NS_URI) {
         throw xmlErrorAt(
-          'invalid-namespace',
+          'ERR_XML_INVALID_NAMESPACE',
           'Reserved namespace URI cannot be bound to another prefix',
           xml,
           elemOffset
@@ -1220,7 +1255,7 @@ export function validateAndPushNamespaceScope(
   )
   if (elemPrefix === 'xmlns') {
     throw xmlErrorAt(
-      'invalid-namespace',
+      'ERR_XML_INVALID_NAMESPACE',
       'Element name cannot use reserved prefix "xmlns"',
       xml,
       elemOffset
@@ -1234,7 +1269,7 @@ export function validateAndPushNamespaceScope(
     namespaceUri = scope.get(elemPrefix)
     if (namespaceUri === undefined) {
       throw xmlErrorAt(
-        'invalid-namespace',
+        'ERR_XML_INVALID_NAMESPACE',
         'Undeclared namespace prefix on element',
         xml,
         elemOffset
@@ -1257,7 +1292,7 @@ export function validateAndPushNamespaceScope(
         const uri = scope.get(aPrefix)
         if (uri === undefined) {
           throw xmlErrorAt(
-            'invalid-namespace',
+            'ERR_XML_INVALID_NAMESPACE',
             'Undeclared namespace prefix on attribute',
             xml,
             elemOffset
@@ -1267,7 +1302,7 @@ export function validateAndPushNamespaceScope(
         const expanded = `${uri}\0${aLocal}`
         if (expandedNames.has(expanded)) {
           throw xmlErrorAt(
-            'duplicate-attribute',
+            'ERR_XML_DUPLICATE_ATTRIBUTE',
             'Duplicate expanded attribute name',
             xml,
             elemOffset
