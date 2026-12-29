@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.0.2](https://github.com/hugomrdias/iso-repo/compare/iso-did-v5.0.1...iso-did-v5.0.2) (2026-12-29)
+
+
+### Bug Fixes
+
+* **iso-did:** fix method name in DIDPkh.fromString error message ([0b21bb0](https://github.com/hugomrdias/iso-repo/commit/0b21bb0d963094e53ec0154815c5211d1a56545a))
+
 ## [5.0.1](https://github.com/hugomrdias/iso-repo/compare/iso-did-v5.0.0...iso-did-v5.0.1) (2026-12-28)
 
 

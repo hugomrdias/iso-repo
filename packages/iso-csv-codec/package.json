@@ -1,7 +1,7 @@
 {
   "name": "iso-csv-codec",
   "type": "module",
-  "version": "0.2.0",
+  "version": "1.0.0",
   "description": "Fast, strict, zero-dependency isomorphic RFC 4180 CSV & TSV parser, serializer, and Web Streams / async-iterable streaming codec",
   "author": "Hugo Dias <hugomrdias@gmail.com> (hugodias.me)",
   "license": "MIT",

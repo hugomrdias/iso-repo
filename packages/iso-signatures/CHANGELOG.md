@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.0](https://github.com/hugomrdias/iso-repo/compare/iso-signatures-v0.7.2...iso-signatures-v0.8.0) (2026-12-29)
+
+
+### Features
+
+* **iso-signatures:** add structured SignatureError and update Asn1Error codes ([9351cbf](https://github.com/hugomrdias/iso-repo/commit/9351cbf7cee8b0cfd0d7b6a32c4d3563ac5eba62))
+
 ## [0.7.2](https://github.com/hugomrdias/iso-repo/compare/iso-signatures-v0.7.1...iso-signatures-v0.7.2) (2026-12-28)
 
 

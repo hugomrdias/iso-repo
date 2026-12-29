@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.0.0](https://github.com/hugomrdias/iso-repo/compare/iso-cbor-v0.2.1...iso-cbor-v1.0.0) (2026-12-29)
+
+
+### ⚠ BREAKING CHANGES
+
+* **iso-cbor:** standardize CborError to ERR_CBOR_* codes and add static is()
+
+### Features
+
+* **iso-cbor:** standardize CborError to ERR_CBOR_* codes and add static is() ([8c9f2f3](https://github.com/hugomrdias/iso-repo/commit/8c9f2f3078bb471808827600fd07c45ee49a891a))
+
 ## [0.2.1](https://github.com/hugomrdias/iso-repo/compare/iso-cbor-v0.2.0...iso-cbor-v0.2.1) (2026-12-29)
 
 

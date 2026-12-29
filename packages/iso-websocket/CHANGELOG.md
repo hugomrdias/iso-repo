@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.2](https://github.com/hugomrdias/iso-repo/compare/iso-websocket-v0.5.1...iso-websocket-v0.5.2) (2026-12-29)
+
+
+### Bug Fixes
+
+* **iso-websocket:** fix typo in open event error message ([ba2cf14](https://github.com/hugomrdias/iso-repo/commit/ba2cf1470bb557c077e8672a43e6c60d913374d0))
+
 ## [0.5.1](https://github.com/hugomrdias/iso-repo/compare/iso-websocket-v0.5.0...iso-websocket-v0.5.1) (2026-09-27)
 
 

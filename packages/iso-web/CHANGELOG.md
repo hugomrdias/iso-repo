@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.1.2](https://github.com/hugomrdias/iso-repo/compare/iso-web-v5.1.1...iso-web-v5.1.2) (2026-12-29)
+
+
+### Bug Fixes
+
+* **iso-web:** fix error cause handling and avoid double-wrapping RequestError ([cd16d55](https://github.com/hugomrdias/iso-repo/commit/cd16d55b297d834aa15ac9ee0ec6f103934e9406))
+
 ## [5.1.1](https://github.com/hugomrdias/iso-repo/compare/iso-web-v5.1.0...iso-web-v5.1.1) (2026-12-28)
 
 

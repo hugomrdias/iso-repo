@@ -1,5 +1,16 @@
 # Changelog
 
+## [4.0.0](https://github.com/hugomrdias/iso-repo/compare/iso-ucan-v3.0.1...iso-ucan-v4.0.0) (2026-12-29)
+
+
+### ⚠ BREAKING CHANGES
+
+* **iso-ucan:** add structured UcanError and fix signature error wrapping
+
+### Features
+
+* **iso-ucan:** add structured UcanError and fix signature error wrapping ([2289e15](https://github.com/hugomrdias/iso-repo/commit/2289e159c367d1b32377b0b799c2e8732e65675e))
+
 ## [3.0.1](https://github.com/hugomrdias/iso-repo/compare/iso-ucan-v3.0.0...iso-ucan-v3.0.1) (2026-12-28)
 
 
