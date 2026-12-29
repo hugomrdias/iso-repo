@@ -312,4 +312,88 @@ describe('varint', () => {
       RangeError
     )
   })
+
+  it('validates custom maxBits boundaries, offsets, and multi-byte write/decodeBigInt edge cases', () => {
+    // Small maxBits (<= 49) and mid/large maxBits (> 49)
+    for (const bits of [1, 7, 8, 16, 32, 49, 50, 56, 63, 64, 70, 71]) {
+      const maxVal = (1n << BigInt(bits)) - 1n
+      const [maxBuf, maxLen] = encode(maxVal)
+      assert.deepStrictEqual(
+        decodeBigInt(maxBuf, 0, { minimal: true, maxBits: bits }),
+        [maxVal, maxLen]
+      )
+      assert.deepStrictEqual(
+        tryDecodeBigInt(maxBuf, 0, { minimal: true, maxBits: bits }),
+        [maxVal, maxLen]
+      )
+      if (maxLen > 1) {
+        assert.strictEqual(
+          tryDecodeBigInt(maxBuf.subarray(0, maxLen - 1), 0, {
+            minimal: true,
+            maxBits: bits,
+          }),
+          undefined
+        )
+      }
+      const [overflowBuf] = encode(1n << BigInt(bits))
+      assert.throws(
+        () => decodeBigInt(overflowBuf, 0, { maxBits: bits }),
+        RangeError
+      )
+    }
+
+    // Invalid maxBits and offsets
+    for (const badBits of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      assert.throws(
+        () => decodeBigInt(new Uint8Array([0x01]), 0, { maxBits: badBits }),
+        RangeError
+      )
+    }
+    for (const badOff of [-1, 0.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      assert.throws(
+        () => decodeBigInt(new Uint8Array([0x01]), badOff),
+        RangeError
+      )
+      assert.throws(
+        () => tryDecodeBigInt(new Uint8Array([0x01]), badOff),
+        RangeError
+      )
+      assert.throws(() => write(1, new Uint8Array(8), badOff), RangeError)
+    }
+
+    // Non-minimal padded 8-byte zero allowed when minimal is false, rejected when true
+    const padded8Zero = new Uint8Array([
+      0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00,
+    ])
+    assert.deepStrictEqual(decodeBigInt(padded8Zero, 0, { maxBits: 64 }), [
+      0n,
+      8,
+    ])
+    assert.throws(
+      () => decodeBigInt(padded8Zero, 0, { maxBits: 64, minimal: true }),
+      RangeError
+    )
+
+    // write() across 1..8 byte number boundaries and buffer-too-small errors
+    const boundaryNums = [
+      0,
+      127,
+      128,
+      16_383,
+      16_384,
+      2_097_151,
+      2_097_152,
+      268_435_455,
+      268_435_456,
+      Number.MAX_SAFE_INTEGER,
+    ]
+    for (const n of boundaryNums) {
+      const len = encodingLength(n)
+      const buf = new Uint8Array(len + 2)
+      assert.strictEqual(write(n, buf, 1), 1 + len)
+      assert.deepStrictEqual(decode(buf, 1), [n, len])
+      assert.deepStrictEqual(tryDecode(buf, 1), [n, len])
+      assert.throws(() => write(n, new Uint8Array(len - 1), 0), RangeError)
+    }
+  })
 })
