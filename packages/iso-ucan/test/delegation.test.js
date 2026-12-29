@@ -8,6 +8,7 @@ import { Resolver } from 'iso-signatures/verifiers/resolver.js'
 import { randomBytes } from 'iso-web/crypto'
 import { Delegation } from '../src/delegation.js'
 import * as Envelope from '../src/envelope.js'
+import { UcanError } from '../src/errors.js'
 import { cid, nowInSeconds } from '../src/utils.js'
 
 const secp256k1 = ES256KSigner.generate()
@@ -221,7 +222,11 @@ describe('delegation', () => {
         cmd: '/account/create',
         exp: nowInSeconds() - 1000,
       }),
-      /UCAN expiration must be in the future/
+      {
+        name: 'UcanError',
+        code: 'ERR_UCAN_EXPIRED',
+        message: /UCAN expiration must be in the future/,
+      }
     )
 
     await assert.doesNotReject(
@@ -287,7 +292,8 @@ describe('delegation', () => {
         verifierResolver,
       }),
       {
-        name: 'Error',
+        name: 'UcanError',
+        code: 'ERR_UCAN_NOT_BEFORE',
         message: 'UCAN not valid yet',
       }
     )
@@ -384,7 +390,8 @@ describe('delegation', () => {
         verifierResolver,
       }),
       {
-        name: 'Error',
+        name: 'UcanError',
+        code: 'ERR_UCAN_ISSUER_MISMATCH',
         message:
           'UCAN issuer type mismatch: DID Ed25519 and Signature ES256K are not compatible',
       }
@@ -431,9 +438,13 @@ describe('delegation', () => {
       delegation.validate({
         verifierResolver,
       }),
-      {
-        name: 'Error',
-        message: 'UCAN signature verification failed',
+      (err) => {
+        assert.ok(UcanError.is(err))
+        assert.equal(err.name, 'UcanError')
+        assert.equal(err.code, 'ERR_UCAN_INVALID_SIGNATURE')
+        assert.equal(err.message, 'UCAN signature verification failed')
+        assert.equal('cause' in err, false)
+        return true
       }
     )
   })
@@ -452,7 +463,8 @@ describe('delegation', () => {
         isRevoked: () => Promise.resolve(true),
       }),
       {
-        name: 'Error',
+        name: 'UcanError',
+        code: 'ERR_UCAN_REVOKED',
         message: 'UCAN revoked',
       }
     )
@@ -481,7 +493,7 @@ describe('delegation', () => {
       ...delegation.bytes.subarray(at + float64.length),
     ])
 
-    const error = { name: 'CborError', code: 'non-canonical' }
+    const error = { name: 'CborError', code: 'ERR_CBOR_NON_CANONICAL' }
     await assert.rejects(Delegation.from({ bytes, verifierResolver }), error)
     await assert.rejects(Delegation.fromString(base64.encode(bytes)), error)
 
@@ -507,5 +519,21 @@ describe('delegation', () => {
       verifierResolver,
     })
     assert.ok(decoded.cid.equals(delegation.cid))
+  })
+
+  it('UcanError.is() supports instances and cross-realm markers', () => {
+    const root = new Error('root')
+    const err = new UcanError('ERR_UCAN_REVOKED', 'UCAN revoked', {
+      cause: root,
+    })
+    assert.ok(UcanError.is(err))
+    assert.equal(err.code, 'ERR_UCAN_REVOKED')
+    assert.equal(err.cause, root)
+    assert.equal(
+      UcanError.is({ [Symbol.for('iso-repo/ucan-error')]: true }),
+      true
+    )
+    assert.equal(UcanError.is(new Error('nope')), false)
+    assert.equal(UcanError.is(null), false)
   })
 })

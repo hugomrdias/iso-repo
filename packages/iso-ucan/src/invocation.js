@@ -2,6 +2,7 @@ import { parse as didParse } from 'iso-did'
 import { randomBytes } from 'iso-web/crypto'
 import { CID } from 'multiformats/cid'
 import * as Envelope from './envelope.js'
+import { UcanError } from './errors.js'
 import { validate } from './policy.js'
 import {
   assertArgs,
@@ -63,14 +64,16 @@ export class Invocation {
     )({ envelope: bytes })
 
     if (envelope.spec !== 'inv') {
-      throw new TypeError(
+      throw new UcanError(
+        'ERR_UCAN_INVALID_ENVELOPE',
         `Invalid envelope type. Expected "inv" but got "${envelope.spec}"`
       )
     }
     // The executor is `aud` when present, otherwise `sub`
     const executor = envelope.payload.aud ?? envelope.payload.sub
     if (audience && executor !== audience.did) {
-      throw new TypeError(
+      throw new UcanError(
+        'ERR_UCAN_AUDIENCE_MISMATCH',
         `UCAN Invocation audience does not match receiver. Expected: ${audience.did} but got: ${executor ?? 'null'}`
       )
     }
@@ -92,7 +95,8 @@ export class Invocation {
         // The signature covers the proof CIDs, so the resolved delegation
         // must be exactly that one
         if (!delegation.cid.equals(proof)) {
-          throw new Error(
+          throw new UcanError(
+            'ERR_UCAN_INVALID_PROOF',
             `UCAN Invocation proof CID mismatch, expected ${proof} but resolver returned ${delegation.cid}`
           )
         }
@@ -117,7 +121,10 @@ export class Invocation {
         envelope.payload.exp
       ))
     ) {
-      throw new Error(`UCAN Invocation replay detected, already seen ${_cid}`)
+      throw new UcanError(
+        'ERR_UCAN_REPLAY',
+        `UCAN Invocation replay detected, already seen ${_cid}`
+      )
     }
 
     return new Invocation(envelope, bytes, _cid, proofs)
@@ -193,12 +200,14 @@ export class Invocation {
  */
 function assertMaxTtl(exp, maxTtl, now = nowInSeconds()) {
   if (exp === null) {
-    throw new Error(
+    throw new UcanError(
+      'ERR_UCAN_MAX_TTL',
       `UCAN Invocation must expire within ${maxTtl} seconds, but has no expiration`
     )
   }
   if (exp > now + maxTtl) {
-    throw new Error(
+    throw new UcanError(
+      'ERR_UCAN_MAX_TTL',
       `UCAN Invocation must expire within ${maxTtl} seconds. Received: ${exp} but current time is ${now}`
     )
   }
@@ -257,17 +266,26 @@ function assertStructure(payload, now) {
  */
 export function assertProofs(payload, proofs) {
   if (payload.prf.length <= 0) {
-    throw new Error('UCAN Invocation proofs are required')
+    throw new UcanError(
+      'ERR_UCAN_INVALID_PROOF',
+      'UCAN Invocation proofs are required'
+    )
   }
 
   if (proofs.length !== payload.prf.length) {
-    throw new Error("UCAN Invocation couldn't resolve all proofs CIDs")
+    throw new UcanError(
+      'ERR_UCAN_INVALID_PROOF',
+      "UCAN Invocation couldn't resolve all proofs CIDs"
+    )
   }
 
   const rootProof = proofs[0]
   const issuerDid = didParse(rootProof.iss).did
   if (issuerDid !== rootProof.sub) {
-    throw new Error('UCAN Invocation root proof is not self-signed')
+    throw new UcanError(
+      'ERR_UCAN_INVALID_PROOF',
+      'UCAN Invocation root proof is not self-signed'
+    )
   }
 
   for (let index = 0; index < proofs.length; index++) {
@@ -277,7 +295,8 @@ export function assertProofs(payload, proofs) {
     const currentSubject = didParse(current.sub ?? payload.sub)
 
     if (!validate(payload.args, current.pol)) {
-      throw new Error(
+      throw new UcanError(
+        'ERR_UCAN_POLICY_VIOLATION',
         `UCAN Invocation invalid arguments, expected ${JSON.stringify(payload.args)} to be valid for policy ${JSON.stringify(current.pol)} `
       )
     }
@@ -295,19 +314,22 @@ export function assertProofs(payload, proofs) {
     const nextIssuer = didParse(next.iss)
     const nextSubject = didParse(next.sub ?? payload.sub)
     if (nextIssuer.did !== currentAudience.did) {
-      throw new Error(
+      throw new UcanError(
+        'ERR_UCAN_PRINCIPAL_MISMATCH',
         `UCAN Invocation principal alignment mismatch, expected ${currentAudience.toString()} but got ${nextIssuer.toString()}`
       )
     }
 
     if (nextSubject.did !== currentSubject.did) {
-      throw new Error(
+      throw new UcanError(
+        'ERR_UCAN_SUBJECT_MISMATCH',
         `UCAN Invocation subject alignment mismatch, expected ${currentSubject.toString()} but got ${nextSubject.toString()}`
       )
     }
 
     if (!commandCovers(current.cmd, next.cmd)) {
-      throw new Error(
+      throw new UcanError(
+        'ERR_UCAN_COMMAND_MISMATCH',
         `UCAN Invocation command mismatch, expected ${current.cmd} to cover ${next.cmd}`
       )
     }

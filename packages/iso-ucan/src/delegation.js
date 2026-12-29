@@ -2,6 +2,7 @@ import { base64 } from 'iso-base/rfc4648'
 import { parse as didParse } from 'iso-did'
 import { randomBytes } from 'iso-web/crypto'
 import * as Envelope from './envelope.js'
+import { UcanError } from './errors.js'
 import {
   assertCanonical,
   assertExpiration,
@@ -82,7 +83,8 @@ export class Delegation {
     )({ envelope: bytes })
 
     if (envelope.spec !== 'dlg') {
-      throw new Error(
+      throw new UcanError(
+        'ERR_UCAN_INVALID_ENVELOPE',
         `Invalid envelope type. Expected: Delegation but got: ${envelope.spec}`
       )
     }
@@ -111,7 +113,8 @@ export class Delegation {
     )({ envelope: bytes })
 
     if (envelope.spec !== 'dlg') {
-      throw new Error(
+      throw new UcanError(
+        'ERR_UCAN_INVALID_ENVELOPE',
         `Invalid envelope type. Expected: Delegation but got: ${envelope.spec}`
       )
     }
