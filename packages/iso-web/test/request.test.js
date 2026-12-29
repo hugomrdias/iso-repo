@@ -1058,6 +1058,24 @@ describe('request', () => {
     assert.ok(error.cause instanceof SyntaxError)
   })
 
+  it('should not double-wrap a RequestError thrown by onResponse', async () => {
+    server.use(
+      http.get('https://local.dev', () => {
+        return HttpResponse.json({ hello: 'world' })
+      })
+    )
+    const original = new RequestError('custom request error')
+
+    const { error } = await request('https://local.dev', {
+      onResponse: () => {
+        throw original
+      },
+    })
+
+    assert.equal(error, original)
+    assert.equal('cause' in original, false)
+  })
+
   it('should not have request.json.head', () => {
     assert.equal('head' in request.json, false)
   })

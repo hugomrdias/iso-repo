@@ -18,27 +18,25 @@ const symbol = Symbol.for('request-error')
  * @returns {value is RequestError}
  */
 export function isRequestError(value) {
-  return value instanceof Error && symbol in value
+  return (
+    value instanceof RequestError ||
+    (typeof value === 'object' && value !== null && symbol in value)
+  )
 }
 
 export class RequestError extends Error {
-  /** @type {boolean} */
-  [symbol] = true
-
   name = 'RequestError'
-
-  /** @type {unknown} */
-  cause
 
   /**
    *
    * @param {string} message
    * @param {ErrorOptions} [options]
    */
-  constructor(message, options = {}) {
-    super(message, options)
-
-    this.cause = options.cause
+  constructor(message, options) {
+    super(
+      message,
+      options?.cause === undefined ? undefined : { cause: options.cause }
+    )
   }
 
   /**
@@ -51,6 +49,8 @@ export class RequestError extends Error {
     return isRequestError(value) && value.name === 'RequestError'
   }
 }
+
+Object.defineProperty(RequestError.prototype, symbol, { value: true })
 
 export class JsonError extends RequestError {
   name = 'JsonError'
@@ -586,6 +586,9 @@ async function send(resource, options) {
  * @param {unknown} error
  */
 function toRequestError(error) {
+  if (isRequestError(error)) {
+    return error
+  }
   const message = error instanceof Error ? error.message : String(error)
   return new RequestError(`Request failed: ${message}`, { cause: error })
 }
