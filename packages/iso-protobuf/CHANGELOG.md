@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/hugomrdias/iso-repo/compare/iso-protobuf-v0.2.0...iso-protobuf-v0.2.1) (2026-12-29)
+
+
+### Performance Improvements
+
+* **iso-protobuf:** optimize ProtoReader constructor, readTag, uint64, and bytes hot paths ([c8539f9](https://github.com/hugomrdias/iso-repo/commit/c8539f9bffe925a7f486323afc713d6700dc5734))
+
 ## [0.2.0](https://github.com/hugomrdias/iso-repo/compare/iso-protobuf-v0.1.0...iso-protobuf-v0.2.0) (2026-12-28)
 
 

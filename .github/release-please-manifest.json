@@ -1,7 +1,7 @@
 {
   "packages/iso-asn1": "0.2.0",
-  "packages/iso-base": "5.0.0",
-  "packages/iso-cbor": "0.2.0",
+  "packages/iso-base": "5.0.1",
+  "packages/iso-cbor": "0.2.1",
   "packages/iso-csv-codec": "0.2.0",
   "packages/iso-dns": "0.2.0",
   "packages/iso-hash": "0.2.0",
@@ -18,7 +18,7 @@
   "packages/iso-conf": "1.0.0",
   "packages/iso-effect": "1.0.0",
   "packages/iso-xml-codec": "0.2.0",
-  "packages/iso-protobuf": "0.2.0",
+  "packages/iso-protobuf": "0.2.1",
   "packages/configs": "2.0.0",
   "packages/docs": "0.2.1"
 }

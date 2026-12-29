@@ -1,7 +1,7 @@
 {
   "name": "iso-protobuf",
   "type": "module",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Fast, strict, zero-dependency, zero-codegen isomorphic Protocol Buffers wire codec, declarative typed schema runtime, and length-delimited streaming scanner",
   "author": "Hugo Dias <hugomrdias@gmail.com> (hugodias.me)",
   "license": "MIT",

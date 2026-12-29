@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.0.1](https://github.com/hugomrdias/iso-repo/compare/iso-base-v5.0.0...iso-base-v5.0.1) (2026-12-29)
+
+
+### Performance Improvements
+
+* **iso-base:** optimize varint decode, tryDecode, decodeBigInt, and write hot paths ([1423c13](https://github.com/hugomrdias/iso-repo/commit/1423c13d99914ad34d656acced6743105bc7f6d4))
+
 ## [5.0.0](https://github.com/hugomrdias/iso-repo/compare/iso-base-v4.4.0...iso-base-v5.0.0) (2026-12-28)
 
 
