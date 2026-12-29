@@ -280,5 +280,22 @@ describe('iso-cbor/dag (IPLD DAG-CBOR 0x71)', () => {
     })
     assert.deepEqual(dagCbor.decode(encoded, frozenOpts), { len: 8 })
     assert.deepEqual(dagCbor.decode(encoded, frozenOpts), { len: 8 })
+
+    // Untyped null options fall back to defaults instead of throwing in WeakMap.set
+    const nullEncoded = dagCbor.encode(
+      new dagCbor.CidLink(cidBytes),
+      /** @type {any} */ (null)
+    )
+    assert.deepEqual(nullEncoded, encoded)
+    assert.deepEqual(
+      /** @type {dagCbor.CidLink} */ (
+        dagCbor.decode(encoded, /** @type {any} */ (null))
+      ).bytes,
+      cidBytes
+    )
+    assert.deepEqual(
+      dagCbor.decodeFirst(encoded, /** @type {any} */ (null))[1],
+      encoded.length
+    )
   })
 })
