@@ -486,8 +486,12 @@ export function decodeUtf8Slow(bytes, start, end, rejectInvalidUtf8) {
   if (rejectInvalidUtf8) {
     try {
       return fatalDecoder.decode(slice)
-    } catch {
-      throw new CborError('invalid-utf8', 'Invalid UTF-8 in CBOR text string')
+    } catch (err) {
+      throw new CborError(
+        'ERR_CBOR_INVALID_UTF8',
+        'Invalid UTF-8 in CBOR text string',
+        { cause: err }
+      )
     }
   }
   return lenientDecoder.decode(slice)
@@ -616,7 +620,7 @@ export function sortObjectKeys(keys) {
       }
       if (same) {
         throw new CborError(
-          'duplicate-key',
+          'ERR_CBOR_DUPLICATE_KEY',
           'Object contains keys with identical UTF-8 encodings'
         )
       }

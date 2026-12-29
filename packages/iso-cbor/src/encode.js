@@ -455,14 +455,14 @@ function putNumber(state, val) {
 
   if (cfg.rejectFloats) {
     throw new CborError(
-      'unsupported-type',
+      'ERR_CBOR_UNSUPPORTED_TYPE',
       'Floating-point numbers are not permitted by this CBOR profile'
     )
   }
   if (Number.isNaN(val)) {
     if (!cfg.allowNaN) {
       throw new CborError(
-        'unsupported-type',
+        'ERR_CBOR_UNSUPPORTED_TYPE',
         'NaN is not permitted by this CBOR profile'
       )
     }
@@ -476,7 +476,7 @@ function putNumber(state, val) {
   } else if (!Number.isFinite(val)) {
     if (!cfg.allowInfinity) {
       throw new CborError(
-        'unsupported-type',
+        'ERR_CBOR_UNSUPPORTED_TYPE',
         'Infinity is not permitted by this CBOR profile'
       )
     }
@@ -528,7 +528,7 @@ function putBigInt(state, val) {
   const cfg = state.cfg
   if (!cfg.allowBigInt) {
     throw new CborError(
-      'unsupported-type',
+      'ERR_CBOR_UNSUPPORTED_TYPE',
       'BigInt values are not permitted by this CBOR profile'
     )
   }
@@ -540,7 +540,7 @@ function putBigInt(state, val) {
     }
     if (!cfg.allowBignumTags) {
       throw new CborError(
-        'unsupported-type',
+        'ERR_CBOR_UNSUPPORTED_TYPE',
         'BigInt exceeds uint64 range and bignum tags are disabled'
       )
     }
@@ -557,7 +557,7 @@ function putBigInt(state, val) {
   }
   if (!cfg.allowBignumTags) {
     throw new CborError(
-      'unsupported-type',
+      'ERR_CBOR_UNSUPPORTED_TYPE',
       'BigInt exceeds negint64 range and bignum tags are disabled'
     )
   }
@@ -636,7 +636,7 @@ function putMap(state, map, depth) {
       ) === 0
     ) {
       throw new CborError(
-        'duplicate-key',
+        'ERR_CBOR_DUPLICATE_KEY',
         'Map contains keys with identical CBOR encodings'
       )
     }
@@ -681,7 +681,7 @@ function writeValue(state, val, depth) {
       if (Array.isArray(val)) {
         if (depth + 1 > cfg.maxDepth) {
           throw new CborError(
-            'max-depth',
+            'ERR_CBOR_MAX_DEPTH',
             `CBOR encoding exceeded maximum depth of ${cfg.maxDepth}`
           )
         }
@@ -698,13 +698,13 @@ function writeValue(state, val, depth) {
         if (cidBytes !== undefined) {
           if (cidBytes.length === 0) {
             throw new CborError(
-              'invalid-tag',
+              'ERR_CBOR_INVALID_TAG',
               'CID link bytes must be non-empty'
             )
           }
           if (depth + 1 > cfg.maxDepth) {
             throw new CborError(
-              'max-depth',
+              'ERR_CBOR_MAX_DEPTH',
               `CBOR encoding exceeded maximum depth of ${cfg.maxDepth}`
             )
           }
@@ -717,7 +717,7 @@ function writeValue(state, val, depth) {
         if (tagged !== undefined) {
           if (depth + 1 > cfg.maxDepth) {
             throw new CborError(
-              'max-depth',
+              'ERR_CBOR_MAX_DEPTH',
               `CBOR encoding exceeded maximum depth of ${cfg.maxDepth}`
             )
           }
@@ -735,7 +735,7 @@ function writeValue(state, val, depth) {
       if (proto === Object.prototype || proto === null) {
         if (depth + 1 > cfg.maxDepth) {
           throw new CborError(
-            'max-depth',
+            'ERR_CBOR_MAX_DEPTH',
             `CBOR encoding exceeded maximum depth of ${cfg.maxDepth}`
           )
         }
@@ -758,7 +758,7 @@ function writeValue(state, val, depth) {
                 seenNonAscii = new Set([sig])
               } else if (seenNonAscii.has(sig)) {
                 throw new CborError(
-                  'duplicate-key',
+                  'ERR_CBOR_DUPLICATE_KEY',
                   'Object contains keys with identical UTF-8 encodings'
                 )
               } else {
@@ -788,13 +788,13 @@ function writeValue(state, val, depth) {
       if (val instanceof Map) {
         if (!cfg.allowMaps) {
           throw new CborError(
-            'unsupported-type',
+            'ERR_CBOR_UNSUPPORTED_TYPE',
             'Map instances are not permitted by this CBOR profile'
           )
         }
         if (depth + 1 > cfg.maxDepth) {
           throw new CborError(
-            'max-depth',
+            'ERR_CBOR_MAX_DEPTH',
             `CBOR encoding exceeded maximum depth of ${cfg.maxDepth}`
           )
         }
@@ -804,13 +804,13 @@ function writeValue(state, val, depth) {
       if (val instanceof Tag) {
         if (!cfg.allowTags) {
           throw new CborError(
-            'unsupported-type',
+            'ERR_CBOR_UNSUPPORTED_TYPE',
             'Raw Tag instances are not permitted by this CBOR profile'
           )
         }
         if (depth + 1 > cfg.maxDepth) {
           throw new CborError(
-            'max-depth',
+            'ERR_CBOR_MAX_DEPTH',
             `CBOR encoding exceeded maximum depth of ${cfg.maxDepth}`
           )
         }
@@ -822,7 +822,7 @@ function writeValue(state, val, depth) {
       if (val instanceof Simple) {
         if (!cfg.allowSimpleValues) {
           throw new CborError(
-            'unsupported-type',
+            'ERR_CBOR_UNSUPPORTED_TYPE',
             'Simple values are not permitted by this CBOR profile'
           )
         }
@@ -837,7 +837,7 @@ function writeValue(state, val, depth) {
         return
       }
       throw new CborError(
-        'unsupported-type',
+        'ERR_CBOR_UNSUPPORTED_TYPE',
         `Unsupported object type for CBOR encoding: ${val.constructor?.name ?? 'Object'}`
       )
     }
@@ -847,7 +847,7 @@ function writeValue(state, val, depth) {
     case 'undefined':
       if (!cfg.allowUndefined) {
         throw new CborError(
-          'unsupported-type',
+          'ERR_CBOR_UNSUPPORTED_TYPE',
           'undefined is not permitted by this CBOR profile'
         )
       }
@@ -856,7 +856,7 @@ function writeValue(state, val, depth) {
       return
     default:
       throw new CborError(
-        'unsupported-type',
+        'ERR_CBOR_UNSUPPORTED_TYPE',
         `Unsupported JS type for CBOR encoding: ${typeof val}`
       )
   }

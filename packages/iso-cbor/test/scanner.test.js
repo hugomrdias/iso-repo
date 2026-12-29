@@ -90,39 +90,48 @@ describe('iso-cbor/scanner (incremental boundary scanner)', () => {
     // [[[[0]]]] -> depth 4
     const depth4 = fromHex('8181818100')
     assert.equal(scanCborEnd(depth4, { maxDepth: 4 }), 5)
-    assertCborError(() => scanCborEnd(depth4, { maxDepth: 3 }), 'max-depth')
+    assertCborError(
+      () => scanCborEnd(depth4, { maxDepth: 3 }),
+      'ERR_CBOR_MAX_DEPTH'
+    )
 
     // 5,000 nested arrays
     const deep = new Uint8Array(5001).fill(0x81)
     deep[5000] = 0x00
-    assertCborError(() => scanCborEnd(deep, { maxDepth: 16 }), 'max-depth')
+    assertCborError(
+      () => scanCborEnd(deep, { maxDepth: 16 }),
+      'ERR_CBOR_MAX_DEPTH'
+    )
 
     // Nested empty array [[]] -> depth 2
     assert.equal(scanCborEnd(fromHex('8180'), { maxDepth: 2 }), 2)
     assertCborError(
       () => scanCborEnd(fromHex('8180'), { maxDepth: 1 }),
-      'max-depth'
+      'ERR_CBOR_MAX_DEPTH'
     )
   })
 
   it('enforces maxBytes budget before reading length bombs', () => {
     assertCborError(
       () => scanCborEnd(fromHex('5a7fffffff'), { maxBytes: 1024 }),
-      'max-bytes'
+      'ERR_CBOR_MAX_BYTES'
     )
     assertCborError(
       () => scanCborEnd(fromHex('9a7fffffff'), { maxBytes: 1024 }),
-      'max-bytes'
+      'ERR_CBOR_MAX_BYTES'
     )
     assertCborError(
       () => scanCborEnd(encode('0123456789'), { maxBytes: 8 }),
-      'max-bytes'
+      'ERR_CBOR_MAX_BYTES'
     )
   })
 
   it('handles indefinite-length scanning when allowIndefinite: true', () => {
     // Rejects by default
-    assertCborError(() => scanCborEnd(fromHex('9f0102ff')), 'indefinite-length')
+    assertCborError(
+      () => scanCborEnd(fromHex('9f0102ff')),
+      'ERR_CBOR_INDEFINITE_LENGTH'
+    )
 
     // Accepts indefinite array, map, bstr, tstr + trailing bytes
     const indef = fromHex('bf61619f0102ff61625f420102ffffaabb')
@@ -134,12 +143,12 @@ describe('iso-cbor/scanner (incremental boundary scanner)', () => {
     // Rejects odd break inside indefinite map
     assertCborError(
       () => scanCborEnd(fromHex('bf6161ff'), { allowIndefinite: true }),
-      'invalid-break'
+      'ERR_CBOR_INVALID_BREAK'
     )
     // Rejects wrong major type chunk inside indefinite bstr
     assertCborError(
       () => scanCborEnd(fromHex('5f6161ff'), { allowIndefinite: true }),
-      'indefinite-length'
+      'ERR_CBOR_INDEFINITE_LENGTH'
     )
   })
 
@@ -147,7 +156,7 @@ describe('iso-cbor/scanner (incremental boundary scanner)', () => {
     assert.equal(scanCborEnd(fromHex('1805')), 2)
     assertCborError(
       () => scanCborEnd(fromHex('1805'), { strictIntegers: true }),
-      'non-canonical'
+      'ERR_CBOR_NON_CANONICAL'
     )
   })
 
@@ -161,7 +170,7 @@ describe('iso-cbor/scanner (incremental boundary scanner)', () => {
     // Still enforces maxBytes for the tagged item's actual byte length
     assertCborError(
       () => scanCborEnd(tag53, { maxBytes: tag53.length - 1 }),
-      'max-bytes'
+      'ERR_CBOR_MAX_BYTES'
     )
   })
 })
