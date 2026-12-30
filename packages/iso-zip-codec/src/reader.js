@@ -171,7 +171,9 @@ function adaptReadSource(source) {
         if (offset < 0 || offset + length > ra.size) throw fail(E_TRUNC, offset)
         const chunk = asPlainView(await ra.read(offset, length))
         if (chunk.byteLength < length) throw fail(E_TRUNC, offset)
-        return chunk.byteLength === length ? chunk : chunk.subarray(0, length)
+        return copyToPlainUint8Array(
+          chunk.byteLength === length ? chunk : chunk.subarray(0, length)
+        )
       },
     }
   }
@@ -1694,8 +1696,9 @@ class StreamByteReader {
         this.#releaseReader()
         return null
       }
-      if (res.value && res.value.byteLength > 0) {
-        this.#buf = asPlainView(res.value)
+      const view = asPlainView(res.value)
+      if (view.byteLength > 0) {
+        this.#buf = view
         this.#pos = 0
       }
     }

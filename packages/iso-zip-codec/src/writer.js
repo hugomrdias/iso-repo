@@ -359,7 +359,8 @@ function openInputChunkSource(data) {
               release()
               return null
             }
-            if (value && value.byteLength > 0) return asPlainView(value)
+            const view = asPlainView(value)
+            if (view.byteLength > 0) return view
           }
         } catch (err) {
           release()
@@ -388,7 +389,8 @@ function openInputChunkSource(data) {
               closed = true
               return null
             }
-            if (value && value.byteLength > 0) return asPlainView(value)
+            const view = asPlainView(value)
+            if (view.byteLength > 0) return view
           }
         },
         async cancel() {
@@ -409,8 +411,9 @@ function openInputChunkSource(data) {
               closed = true
               return Promise.resolve(null)
             }
-            if (value && value.byteLength > 0) {
-              return Promise.resolve(asPlainView(value))
+            const view = asPlainView(value)
+            if (view.byteLength > 0) {
+              return Promise.resolve(view)
             }
           }
         },

@@ -222,6 +222,19 @@ describe('iso-zip-codec round-trip & API', () => {
     const targetEntry = archive.get('target.txt')
     assert.ok(targetEntry)
     assert.ok(reads.some(([off]) => off === targetEntry.localHeaderOffset))
+
+    // Custom ZipRandomAccessSource reusing a single scratch buffer across reads
+    const reused = new Uint8Array(Math.max(archiveBytes.byteLength, 1024))
+    const reusedArchive = await openZip({
+      size: archiveBytes.byteLength,
+      read(offset, length) {
+        reused.fill(0xee)
+        reused.set(archiveBytes.subarray(offset, offset + length), 0)
+        return reused.subarray(0, length)
+      },
+    })
+    assert.equal(await reusedArchive.get('target.txt')?.text(), target)
+    assert.deepEqual(await reusedArchive.get('a.bin')?.bytes(), bigA)
   })
 
   it('supports pluggable one-shot and streaming custom ZipCodec', async () => {

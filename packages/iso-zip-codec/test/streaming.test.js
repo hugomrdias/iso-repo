@@ -574,5 +574,44 @@ describe('iso-zip-codec streaming (writer & reader)', () => {
     assert.equal(await second.value.text(), 'intact-after-concurrent-drain')
     const end = await iter.next()
     assert.equal(end.done, true)
+
+    // 11. Non-byte chunks in streamed inputs reject with ERR_ZIP_INVALID_OPTIONS
+    await assert.rejects(
+      () =>
+        zip([
+          {
+            name: 'bad-iter.txt',
+            data: /** @type {any} */ (['hello', 'world']),
+          },
+        ]),
+      (err) => ZipError.is(err) && err.code === 'ERR_ZIP_INVALID_OPTIONS'
+    )
+    await assert.rejects(
+      () =>
+        zip([
+          {
+            name: 'bad-stream.txt',
+            data: /** @type {any} */ (
+              new ReadableStream({
+                start(c) {
+                  c.enqueue('not-bytes')
+                  c.close()
+                },
+              })
+            ),
+          },
+        ]),
+      (err) => ZipError.is(err) && err.code === 'ERR_ZIP_INVALID_OPTIONS'
+    )
+    await assert.rejects(
+      async () => {
+        for await (const _e of readZipStream(
+          /** @type {any} */ (['not-bytes'])
+        )) {
+          // unreachable
+        }
+      },
+      (err) => ZipError.is(err) && err.code === 'ERR_ZIP_INVALID_OPTIONS'
+    )
   })
 })
