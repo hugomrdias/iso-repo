@@ -1,0 +1,16 @@
+{
+  "name": "iso-xlsx-codec-bench",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "bench": "node --expose-gc bench.js"
+  },
+  "dependencies": {
+    "esbuild": "^0.25.0",
+    "exceljs": "^4.4.0",
+    "hucre": "^1.4.0",
+    "read-excel-file": "^9.3.34",
+    "tinybench": "^6.2.5",
+    "write-excel-file": "^4.1.24"
+  }
+}

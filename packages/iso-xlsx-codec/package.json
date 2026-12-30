@@ -1,0 +1,102 @@
+{
+  "name": "iso-xlsx-codec",
+  "type": "module",
+  "version": "0.1.0",
+  "description": "Fast, strict, streaming, isomorphic OOXML XLSX spreadsheet codec and CSV transform built on iso-zip-codec and iso-xml-codec",
+  "author": "Hugo Dias <hugomrdias@gmail.com> (hugodias.me)",
+  "license": "MIT",
+  "homepage": "https://github.com/hugomrdias/iso-repo/tree/main/packages/iso-xlsx-codec",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hugomrdias/iso-repo.git",
+    "directory": "packages/iso-xlsx-codec"
+  },
+  "bugs": {
+    "url": "https://github.com/hugomrdias/iso-repo/issues"
+  },
+  "keywords": [
+    "xlsx",
+    "excel",
+    "spreadsheet",
+    "ooxml",
+    "csv",
+    "streaming",
+    "web-streams",
+    "isomorphic",
+    "strict"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./src/index.js"
+    },
+    "./read": {
+      "types": "./dist/src/read.d.ts",
+      "default": "./src/read.js"
+    },
+    "./write": {
+      "types": "./dist/src/write.d.ts",
+      "default": "./src/write.js"
+    },
+    "./csv": {
+      "types": "./dist/src/csv.d.ts",
+      "default": "./src/csv.js"
+    },
+    "./types": {
+      "types": "./dist/src/types.d.ts"
+    }
+  },
+  "main": "src/index.js",
+  "types": "dist/src/index.d.ts",
+  "sideEffects": false,
+  "typesVersions": {
+    "*": {
+      "read": [
+        "dist/src/read"
+      ],
+      "write": [
+        "dist/src/write"
+      ],
+      "csv": [
+        "dist/src/csv"
+      ],
+      "types": [
+        "dist/src/types"
+      ]
+    }
+  },
+  "files": [
+    "src",
+    "dist/src/**/*.d.ts",
+    "dist/src/**/*.d.ts.map"
+  ],
+  "scripts": {
+    "build": "tsc --build",
+    "lint": "biome check --no-errors-on-unmatched --files-ignore-unknown=true .",
+    "test": "pnpm run build && pnpm run test:node && pnpm run test:browser",
+    "test:node": "playwright-test 'test/**/!(*.browser).test.js' --mode node --test-timeout 60000",
+    "test:browser": "playwright-test 'test/**/!(*.node).test.js' --test-timeout 60000"
+  },
+  "dependencies": {
+    "iso-xml-codec": "workspace:^",
+    "iso-zip-codec": "workspace:^"
+  },
+  "peerDependencies": {
+    "iso-csv-codec": "^1.0.0"
+  },
+  "peerDependenciesMeta": {
+    "iso-csv-codec": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "hucre": "^1.4.0",
+    "iso-csv-codec": "workspace:^",
+    "playwright-test": "catalog:",
+    "typescript": "catalog:"
+  },
+  "publishConfig": {
+    "provenance": true
+  }
+}

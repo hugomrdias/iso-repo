@@ -906,6 +906,31 @@ importers:
         specifier: ^8.23.4
         version: 8.23.4
 
+  packages/iso-xlsx-codec:
+    dependencies:
+      iso-xml-codec:
+        specifier: workspace:^
+        version: link:../iso-xml-codec
+      iso-zip-codec:
+        specifier: workspace:^
+        version: link:../iso-zip-codec
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 26.6.12
+      hucre:
+        specifier: ^1.4.0
+        version: 1.4.0
+      iso-csv-codec:
+        specifier: workspace:^
+        version: link:../iso-csv-codec
+      playwright-test:
+        specifier: 'catalog:'
+        version: 16.0.0
+      typescript:
+        specifier: 'catalog:'
+        version: 6.0.3
+
   packages/iso-xml-codec:
     devDependencies:
       '@types/node':
@@ -3077,6 +3102,11 @@ packages:
   https-proxy-agent@5.0.1:
     resolution: {integrity: sha512-dFcAjpTQFgoLMzC2VwU+C/CbS7uRL0lWmxDITmqm7C+7F0Odmj6s9l6alZc6AELXhrnggM2CeWSXHGOdX2YtwA==}
     engines: {node: '>= 6'}
+
+  hucre@1.4.0:
+    resolution: {integrity: sha512-6SUE0DYICo0abANvBosihd/z3o4nXJSs+AFDB1xPT52A5urXeG8pnhK/3LTdw8ElOwI/HllXmvGM/zBCmnBPVw==}
+    engines: {node: '>=24'}
+    hasBin: true
 
   i18next@27.2.6:
     resolution: {integrity: sha512-ScRHHL/oAHaEgi78K770XIDQmOiq3BLjD4zxEoDeva4NLXXLPb83mzeSjFw7SefkwCEpLNC+560Pg0Q3BnCLsA==}
@@ -6462,6 +6492,8 @@ snapshots:
       debug: 4.4.3(supports-color@10.2.2)
     transitivePeerDependencies:
       - supports-color
+
+  hucre@1.4.0: {}
 
   i18next@27.2.6(typescript@6.0.3):
     optionalDependencies:
