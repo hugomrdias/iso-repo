@@ -288,9 +288,13 @@ export function detectDelimiter(sample, options) {
     }
   }
 
-  // Commit the final unterminated row only when the sample was not truncated
-  // and did not end inside an unclosed quoted field.
-  if (lineHasContent && sampledRows < maxLines && !truncated && !inQuote) {
+  // Commit the final unterminated row when complete and unquoted, or when
+  // truncation occurred before the first newline (wide-header fallback).
+  if (
+    lineHasContent &&
+    sampledRows < maxLines &&
+    ((!truncated && !inQuote) || (truncated && sampledRows === 0))
+  ) {
     commitRow()
   }
 

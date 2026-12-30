@@ -215,8 +215,12 @@ describe('detectDelimiter()', () => {
     assert.equal(detectDelimiter('"sep="""\na"b\n'), '"')
     assert.equal(detectDelimiter('sep=;'), ';')
 
-    // Truncated at 'sep=;' without line ending must NOT assume directive
-    assert.equal(detectDelimiter('sep=;;,a,b\n', { maxBytes: 5 }), ',')
+    // Truncated at 'sep=x' without line ending must NOT assume directive
+    assert.equal(detectDelimiter('sep=x,a,b\n', { maxBytes: 5 }), ',')
+    // Wide first row longer than maxBytes still detects its delimiter via partial-row fallback
+    const wideHeader = `${Array.from({ length: 5000 }, (_, i) => `col_${i}`).join(';')}\n`
+    assert.equal(detectDelimiter(wideHeader), ';')
+    assert.equal(detectDelimiter(enc.encode(wideHeader)), ';')
     // String maxBytes bounds the raw input before stripping BOM (matching Uint8Array)
     assert.equal(detectDelimiter('\uFEFFsep=;', { maxBytes: 5 }), ',')
     assert.equal(detectDelimiter('\uFEFFsep=;', { maxBytes: 6 }), ';')

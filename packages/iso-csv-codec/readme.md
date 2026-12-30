@@ -70,7 +70,7 @@ const records = parseObjects(csvBytes, {
 })
 ```
 
-`sepDirective: true` also works across `CsvScanner`, `streamRows`, `streamObjects`, and `createCsvParseStream`, handling directives split across arbitrary chunk or UTF-8 BOM boundaries. Because `detectDelimiter()` is a heuristic, pass an explicit delimiter (such as `semicolonCsvOptions` or `tsvOptions`) whenever the format is known ahead of time.
+`sepDirective: true` also works across `CsvScanner`, `streamRows`, `streamObjects`, and `createCsvParseStream`, handling directives split across arbitrary chunk or UTF-8 BOM boundaries. Because `detectDelimiter()` is a heuristic that breaks consistent-width ties by `candidates` order (placing `','` last so European decimal commas like `1,50` do not beat `';'`), pass custom `candidates` (e.g. `candidates: [',', ';', '\t', '|']`) for comma files that may contain unquoted semicolons in every row, or pass an explicit delimiter (such as `semicolonCsvOptions` or `tsvOptions`) whenever the format is known ahead of time.
 
 ### Streaming (`O(row)` Memory) & Web `TransformStream`
 
