@@ -7,7 +7,12 @@
 
 import { CsvScanner, createCsvStringifyStream } from 'iso-csv-codec/scanner'
 import { readZipStream, ZipError } from 'iso-zip-codec/reader'
-import { formatDateIso, parseStrictIsoDate } from './dates.js'
+import {
+  formatDateIso,
+  formatExcelDuration,
+  formatExcelTime,
+  parseStrictIsoDate,
+} from './dates.js'
 import {
   checkAborted,
   resolveXlsxLimits,
@@ -16,6 +21,7 @@ import {
   xlsxError,
 } from './errors.js'
 import {
+  EMPTY_STYLES,
   findWorkbookTarget,
   parseRelationshipsXml,
   parseSharedStringsStream,
@@ -24,7 +30,14 @@ import {
   relsPathForPart,
   resolveWorkbookParts,
 } from './ooxml.js'
-import { openXlsx, streamWorksheetXml } from './read.js'
+import {
+  decodeDateSerial,
+  openXlsx,
+  resolveDateOutOfRange,
+  resolveFormatNumber,
+  resolveSerial60,
+  streamWorksheetXml,
+} from './read.js'
 import {
   concatChunks,
   createCancelController,
@@ -43,8 +56,11 @@ import { streamXlsx, XlsxStreamWriter } from './write.js'
  *   XlsxCellInput,
  *   XlsxCellValue,
  *   XlsxCsvInputSource,
+ *   XlsxDateOutOfRangePolicy,
+ *   XlsxFormatNumber,
  *   XlsxReadSource,
  *   XlsxRowInput,
+ *   XlsxSerial60Policy,
  *   XlsxStreamRow,
  *   XlsxToCsvOptions,
  *   XlsxToCsvSource,
@@ -54,6 +70,40 @@ import { streamXlsx, XlsxStreamWriter } from './write.js'
 const VALID_MODES = new Set(['strict', 'buffered'])
 const STRICT_MODE_HINT =
   'Strict forward XLSX stream requires metadata before worksheets and known-size ZIP headers; pass { mode: "buffered" }'
+
+/**
+ * Default numeric cell formatter for XLSX → CSV when `rawDates` is false and
+ * neither `formatNumber` nor `formatValue` is provided: decodes calendar dates
+ * and datetimes via `decodeDateSerial`, formats clock times as `HH:mm:ss`, and
+ * formats elapsed durations as `[-]HH:mm:ss`.
+ *
+ * @param {XlsxSerial60Policy} serial60
+ * @param {XlsxDateOutOfRangePolicy} dateOutOfRange
+ * @param {number} sheetIndex
+ * @returns {XlsxFormatNumber}
+ */
+function createDefaultCsvFormatNumber(serial60, dateOutOfRange, sheetIndex) {
+  return (value, format, ctx) => {
+    if (format.kind === 'date' || format.kind === 'datetime') {
+      return decodeDateSerial(
+        value,
+        ctx.date1904,
+        serial60,
+        dateOutOfRange,
+        sheetIndex,
+        ctx.row,
+        ctx.column
+      )
+    }
+    if (format.kind === 'time') {
+      return value >= 0 ? formatExcelTime(value) : value
+    }
+    if (format.kind === 'duration') {
+      return formatExcelDuration(value)
+    }
+    return value
+  }
+}
 
 /**
  * Parse a strict JSON-style number without leading zeros (preserving IDs/ZIPs
@@ -396,8 +446,11 @@ async function* streamStrictForwardXlsxRows(source, options, onTargetComplete) {
   const xmlLimits = options?.xmlLimits
   const selector = options?.sheet ?? 0
   const includeEmptyRows = options?.includeEmptyRows ?? false
-  const serial60 = options?.serial60 ?? 'error'
+  const serial60 = resolveSerial60(options?.serial60)
+  const dateOutOfRange = resolveDateOutOfRange(options?.dateOutOfRange)
   const rawDates = options?.rawDates ?? false
+  const userFormatNumber = resolveFormatNumber(options?.formatNumber)
+  const formatValue = options?.formatValue
 
   /** @type {string | null} */
   let workbookPath = null
@@ -415,7 +468,7 @@ async function* streamStrictForwardXlsxRows(source, options, onTargetComplete) {
   let seenStyles = false
   /** @type {string | null} */
   let sharedStringsPath = null
-  let xfIsDate = new Uint8Array(0)
+  let styles = EMPTY_STYLES
   /** @type {string[] | null} */
   let sharedStrings = null
   let foundTarget = false
@@ -464,11 +517,7 @@ async function* streamStrictForwardXlsxRows(source, options, onTargetComplete) {
         wbRels = parseRelationshipsXml(await entry.bytes(entryOpts), xmlLimits)
         tryResolve()
       } else if (stylesPath !== null && entry.name === stylesPath) {
-        xfIsDate = parseStylesXml(
-          await entry.bytes(entryOpts),
-          limits,
-          xmlLimits
-        ).xfIsDate
+        styles = parseStylesXml(await entry.bytes(entryOpts), limits, xmlLimits)
         seenStyles = true
       } else if (
         sharedStringsPath !== null &&
@@ -483,25 +532,40 @@ async function* streamStrictForwardXlsxRows(source, options, onTargetComplete) {
           )
         ).strings
       } else if (targetSheetPath !== null && entry.name === targetSheetPath) {
-        if (stylesPath !== null && !seenStyles && !rawDates) {
+        if (
+          stylesPath !== null &&
+          !seenStyles &&
+          (!rawDates || userFormatNumber !== undefined)
+        ) {
           throw xlsxError(
             'ERR_XLSX_UNSUPPORTED',
             { sheetIndex: targetSheetIndex },
             STRICT_MODE_HINT
           )
         }
+        const effectiveFormatNumber =
+          userFormatNumber ??
+          (!rawDates && formatValue === undefined
+            ? createDefaultCsvFormatNumber(
+                serial60,
+                dateOutOfRange,
+                targetSheetIndex
+              )
+            : undefined)
         foundTarget = true
         yield* streamWorksheetXml(
           entry.stream(entryOpts),
           {
             sheetIndex: targetSheetIndex,
             date1904: wbMeta?.date1904 ?? false,
-            xfIsDate,
+            styles,
             sharedStrings,
             limits,
             xmlLimits,
             serial60,
+            dateOutOfRange,
             rawDates,
+            formatNumber: effectiveFormatNumber,
             onMissingSharedStrings() {
               throw xlsxError(
                 'ERR_XLSX_UNSUPPORTED',
@@ -562,14 +626,20 @@ function buildXlsxToCsvStream(source, options, onTargetComplete) {
   if (output !== 'bytes' && output !== 'string') {
     throw xlsxError('ERR_XLSX_INVALID_OPTIONS')
   }
-
-  const cancelCtrl = createCancelController(signal)
-  const combinedSignal = cancelCtrl.signal
-  const combinedOpts = { ...options, signal: combinedSignal }
+  const serial60 = resolveSerial60(options?.serial60)
+  const dateOutOfRange = resolveDateOutOfRange(options?.dateOutOfRange)
+  const rawDates = options?.rawDates ?? false
+  const userFormatNumber = resolveFormatNumber(options?.formatNumber)
   const formatDate = options?.formatDate
   const formatValue = options?.formatValue
   const includeEmptyRows = options?.includeEmptyRows ?? false
   const selector = options?.sheet ?? 0
+  const useDefaultCsvFormat =
+    !rawDates && userFormatNumber === undefined && formatValue === undefined
+
+  const cancelCtrl = createCancelController(signal)
+  const combinedSignal = cancelCtrl.signal
+  const combinedOpts = { ...options, signal: combinedSignal }
 
   /** @type {AsyncGenerator<XlsxStreamRow, void, void> | null} */
   let rowIter = null
@@ -604,8 +674,16 @@ function buildXlsxToCsvStream(source, options, onTargetComplete) {
             if (rowIter === null) {
               if (isRandomAccessSource(source)) {
                 const wb = await openXlsx(source, combinedOpts)
+                const sheetHandle = wb.getSheet(selector)
                 rowIter = wb.streamRows(selector, {
                   includeEmptyRows,
+                  formatNumber: useDefaultCsvFormat
+                    ? createDefaultCsvFormatNumber(
+                        serial60,
+                        dateOutOfRange,
+                        sheetHandle?.index ?? 0
+                      )
+                    : userFormatNumber,
                   signal: combinedSignal,
                 })
               } else if (mode === 'strict') {
@@ -621,8 +699,16 @@ function buildXlsxToCsvStream(source, options, onTargetComplete) {
                   combinedSignal
                 )
                 const wb = await openXlsx(bytes, combinedOpts)
+                const sheetHandle = wb.getSheet(selector)
                 rowIter = wb.streamRows(selector, {
                   includeEmptyRows,
+                  formatNumber: useDefaultCsvFormat
+                    ? createDefaultCsvFormatNumber(
+                        serial60,
+                        dateOutOfRange,
+                        sheetHandle?.index ?? 0
+                      )
+                    : userFormatNumber,
                   signal: combinedSignal,
                 })
               }
