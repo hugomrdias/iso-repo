@@ -437,7 +437,7 @@ class ZipWriterEngine {
   #activeCancel = null
   /** @type {(() => void) | null} */
   #onSignalAbort = null
-  /** @type {((err: ZipError) => void) | undefined} */
+  /** @type {((err: unknown) => void) | undefined} */
   #onAbort
   /** @type {(chunk: Uint8Array<ArrayBuffer>) => Promise<void> | void} */
   #emit
@@ -445,7 +445,7 @@ class ZipWriterEngine {
   /**
    * @param {ZipWriteOptions | undefined} options
    * @param {(chunk: Uint8Array<ArrayBuffer>) => Promise<void> | void} emit
-   * @param {(err: ZipError) => void} [onAbort]
+   * @param {(err: unknown) => void} [onAbort]
    */
   constructor(options, emit, onAbort) {
     this.#defaultMethod = resolveMethod(
@@ -778,13 +778,17 @@ class ZipWriterEngine {
     }
   }
 
-  /** @param {unknown} [reason] */
-  markAborted(reason) {
+  /**
+   * @param {unknown} [reason]
+   * @param {boolean} [wrapAbort=true]
+   */
+  markAborted(reason, wrapAbort = true) {
     if (this.#abortGate.error !== null) return
     this.dispose()
-    const err = ZipError.is(reason)
-      ? reason
-      : zipError('ERR_ZIP_ABORTED', { cause: reason })
+    const err =
+      !wrapAbort || ZipError.is(reason)
+        ? reason
+        : zipError('ERR_ZIP_ABORTED', { cause: reason })
     this.#abortGate.trigger(err)
     if (this.#activeCancel) {
       const cancel = this.#activeCancel
@@ -887,7 +891,7 @@ export class ZipWriter {
     try {
       await fn()
     } catch (err) {
-      this.#engine.markAborted(err)
+      this.#engine.markAborted(err, false)
       throw err
     } finally {
       this.#busy = false
@@ -921,6 +925,11 @@ export class ZipWriter {
   /** @internal */
   _getAbortGate() {
     return this.#engine.abortGate
+  }
+
+  /** @internal @param {unknown} err */
+  _fail(err) {
+    this.#engine.markAborted(err, false)
   }
 
   /** @param {unknown} [reason] */
@@ -1038,7 +1047,7 @@ export function streamZip(entries, options) {
       }
       await writer.close()
     } catch (err) {
-      writer.abort(err)
+      writer._fail(err)
     }
   })()
   return writer.readable

@@ -78,7 +78,7 @@ Measured on Node.js `v26.15.1` (Apple Silicon) via [`bench/bench.js`](./bench/be
 
 | Library              |    Throughput |     Memory | Size (gzip) |  Deps |
 | :------------------- | ------------: | ---------: | ----------: | ----: |
-| **`iso-zip-codec`**  | **118 MiB/s** |    167 KiB |     13.5 KB |     1 |
+| **`iso-zip-codec`**  | **118 MiB/s** |    167 KiB |     13.6 KB |     1 |
 | `fflate` (`zipSync`) |      46 MiB/s |    165 KiB |     12.6 KB | **0** |
 | `jszip`              |      43 MiB/s | **18 KiB** |     29.7 KB |     4 |
 | `client-zip`\*       |     331 MiB/s |    106 KiB |  **3.2 KB** | **0** |
@@ -95,7 +95,7 @@ Measured on Node.js `v26.15.1` (Apple Silicon) via [`bench/bench.js`](./bench/be
 | Stream Write: 1.9 MiB (10 files, STORE)   |       **1,779** |          — |       — |            377 |
 | Stream Write: 1.9 MiB (10 files, DEFLATE) |         **386** |          — |       — |              — |
 
-- **Subpath sizes & deps**: `iso-zip-codec/writer` is `7.3 KB`, `iso-zip-codec/reader` is `10.4 KB`, and full `iso-zip-codec` is `13.5 KB` gzipped (`1` dep: `iso-hash/crc32`); `client-zip`\* is write-only and uncompressed (STORE only).
+- **Subpath sizes & deps**: `iso-zip-codec/writer` is `7.4 KB`, `iso-zip-codec/reader` is `10.4 KB`, and full `iso-zip-codec` is `13.6 KB` gzipped (`1` dep: `iso-hash/crc32`); `client-zip`\* is write-only and uncompressed (STORE only).
 - **DEFLATE & streaming**: native `CompressionStream('deflate-raw')` makes DEFLATE writes `2.6×` faster than `fflate` and `2.7×` faster than `jszip`, while `streamZip` sustains `1.78 GiB/s` STORE (`91 KiB` heap) and `386 MiB/s` DEFLATE with full ZIP64 and backpressure.
 
 Run locally:

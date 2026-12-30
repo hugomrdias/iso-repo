@@ -754,6 +754,33 @@ describe('iso-zip-codec security & malformed archives', () => {
     assert.equal(classicOpened.isZip64, false)
     assert.equal(classicOpened.get('entry.txt')?.comment, locatorLikeComment)
     assert.equal(await classicOpened.get('entry.txt')?.text(), 'ok')
+
+    // Stored payload containing an invalid PK\x05\x06 whose comment length reaches EOF does NOT reject a valid archive
+    const bogusPayload = new Uint8Array(22)
+    const bpv = new DataView(bogusPayload.buffer)
+    bpv.setUint32(0, 0x06054b50, true)
+    // Build once to learn exact distance from bogus EOCD to archive EOF
+    const probeZip = await zip(
+      [{ name: 'blob.bin', data: bogusPayload, method: 'store' }],
+      { method: 'store' }
+    )
+    const bogusPos = probeZip.findIndex(
+      (b, i) =>
+        b === 0x50 &&
+        probeZip[i + 1] === 0x4b &&
+        probeZip[i + 2] === 0x05 &&
+        probeZip[i + 3] === 0x06
+    )
+    bpv.setUint16(20, probeZip.byteLength - (bogusPos + 22), true)
+    const validWithBogusEocd = await zip(
+      [{ name: 'blob.bin', data: bogusPayload, method: 'store' }],
+      { method: 'store' }
+    )
+    const openedWithBogus = await openZip(validWithBogusEocd)
+    assert.deepEqual(
+      await openedWithBogus.get('blob.bin')?.bytes(),
+      bogusPayload
+    )
   })
 
   it('handles deep nested paths in O(path-bytes) trie and long comments cleanly', async () => {

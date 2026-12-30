@@ -235,6 +235,44 @@ describe('iso-zip-codec round-trip & API', () => {
     })
     assert.equal(await reusedArchive.get('target.txt')?.text(), target)
     assert.deepEqual(await reusedArchive.get('a.bin')?.bytes(), bigA)
+
+    // Large STORE entry on ZipRandomAccessSource fetches payload in one read (not 64 KiB chunks)
+    const bigStore = new Uint8Array(256 * 1024).fill(0x5a)
+    const bigStoreZip = await zip([
+      { name: 'big.bin', data: bigStore, method: 'store' },
+    ])
+    let entryReads = 0
+    let opened = false
+    const singleReadArchive = await openZip({
+      size: bigStoreZip.byteLength,
+      read(offset, length) {
+        if (opened) entryReads++
+        return bigStoreZip.subarray(offset, offset + length)
+      },
+    })
+    opened = true
+    assert.deepEqual(await singleReadArchive.get('big.bin')?.bytes(), bigStore)
+    assert.ok(entryReads <= 3, `expected <= 3 range reads, got ${entryReads}`)
+
+    // Custom ZipRandomAccessSource I/O error surfaces directly for both STORE and DEFLATE
+    const netErr = new Error('ECONNRESET')
+    let failReads = false
+    const errArchive = await openZip({
+      size: archiveBytes.byteLength,
+      read(offset, length) {
+        if (failReads) throw netErr
+        return archiveBytes.subarray(offset, offset + length)
+      },
+    })
+    failReads = true
+    await assert.rejects(
+      () => /** @type {any} */ (errArchive.get('a.bin')).bytes(),
+      (err) => err === netErr
+    )
+    await assert.rejects(
+      () => /** @type {any} */ (errArchive.get('target.txt')).bytes(),
+      (err) => err === netErr
+    )
   })
 
   it('supports pluggable one-shot and streaming custom ZipCodec', async () => {

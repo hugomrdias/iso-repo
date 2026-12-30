@@ -534,6 +534,8 @@ async function parseEocd(source, limits, strictUtf8) {
     const pos = positions[p]
     const eocdOffset = tailStart + pos
     const locOffset = eocdOffset - LOC64_LEN
+    /** @type {ParsedEocd | null} */
+    let candidate = null
     try {
       const diskNum32 = readU16(tail, pos + 4)
       const cdDisk32 = readU16(tail, pos + 6)
@@ -672,10 +674,8 @@ async function parseEocd(source, limits, strictUtf8) {
               E_INV,
               eocdOffset
             )
-      if (found !== null) throw fail(E_INV, eocdOffset)
-      found = { isZip64, totalEntries, cdSize, cdOffset, comment }
+      candidate = { isZip64, totalEntries, cdSize, cdOffset, comment }
     } catch (err) {
-      if (found !== null) throw err
       if (firstErr === null) firstErr = err
       if (
         policyErr === null &&
@@ -684,6 +684,10 @@ async function parseEocd(source, limits, strictUtf8) {
       ) {
         policyErr = err
       }
+    }
+    if (candidate !== null) {
+      if (found !== null) throw fail(E_INV, eocdOffset)
+      found = candidate
     }
   }
 
@@ -824,6 +828,8 @@ function createVerifiedEntryStream(
   let feedPromise = null
   /** @type {unknown} */
   let feedError = null
+  /** @type {unknown} */
+  let sourceError = null
   let aborted = false
 
   /** @param {unknown} reason */
@@ -859,7 +865,14 @@ function createVerifiedEntryStream(
           try {
             while (!aborted) {
               checkAborted(signal)
-              const chunk = await raceSignal(nextCompressedChunk(), signal)
+              /** @type {Uint8Array | null} */
+              let chunk
+              try {
+                chunk = await raceSignal(nextCompressedChunk(), signal)
+              } catch (err) {
+                sourceError = err
+                throw err
+              }
               checkAborted(signal)
               if (aborted || chunk === null) break
               if (chunk.byteLength > 0) {
@@ -921,10 +934,15 @@ function createVerifiedEntryStream(
           }
         }
       } catch (err) {
-        const zipErr = asZipErr(err, isDeflate ? 'ERR_ZIP_CODEC_ERROR' : E_INV)
-        cleanup(zipErr)
-        if (isDeflate) await onCancel?.(zipErr)
-        controller.error(zipErr)
+        const outErr =
+          !isDeflate ||
+          (sourceError !== null &&
+            (err === sourceError || feedError === sourceError))
+            ? (sourceError ?? err)
+            : asZipErr(err, 'ERR_ZIP_CODEC_ERROR')
+        cleanup(outErr)
+        if (isDeflate) await onCancel?.(outErr)
+        controller.error(outErr)
       }
     },
     async cancel(reason) {
@@ -1206,14 +1224,10 @@ export class ZipEntryHandle {
   }
 
   /**
-   * @internal
-   * @param {Uint8Array} mem
-   * @param {ZipEntryReadOptions | undefined} options
+   * @param {Uint8Array} slice
    * @returns {Uint8Array<ArrayBuffer>}
    */
-  _readStoreSync(mem, options) {
-    const dataOffset = this.#prepareReadSync(mem, options)
-    const slice = mem.subarray(dataOffset, dataOffset + this.compressedSize)
+  #verifyStoreSlice(slice) {
     const off = this.localHeaderOffset
     const idx = this.#index
     if (slice.byteLength !== this.uncompressedSize) {
@@ -1234,19 +1248,42 @@ export class ZipEntryHandle {
   }
 
   /**
+   * @internal
+   * @param {Uint8Array} mem
+   * @param {ZipEntryReadOptions | undefined} options
+   * @returns {Uint8Array<ArrayBuffer>}
+   */
+  _readStoreSync(mem, options) {
+    const dataOffset = this.#prepareReadSync(mem, options)
+    return this.#verifyStoreSlice(
+      mem.subarray(dataOffset, dataOffset + this.compressedSize)
+    )
+  }
+
+  /**
    * Read and verify the full decompressed entry as a plain `Uint8Array`.
    *
    * @param {ZipEntryReadOptions} [options]
    * @returns {Promise<Uint8Array<ArrayBuffer>>}
    */
   bytes(options) {
-    const mem = this.#ctx.source.memory
-    if (this.method === COMPRESSION_METHOD.STORE && mem !== null) {
-      try {
-        return Promise.resolve(this._readStoreSync(mem, options))
-      } catch (err) {
-        return Promise.reject(err)
+    if (this.method === COMPRESSION_METHOD.STORE) {
+      const mem = this.#ctx.source.memory
+      if (mem !== null) {
+        try {
+          return Promise.resolve(this._readStoreSync(mem, options))
+        } catch (err) {
+          return Promise.reject(err)
+        }
       }
+      return (async () => {
+        const dataOffset = await this.#prepareReadAsync(options)
+        const slice = await this.#ctx.source.read(
+          dataOffset,
+          this.compressedSize
+        )
+        return this.#verifyStoreSlice(slice)
+      })()
     }
     return collectStream(this.stream(options))
   }

@@ -617,5 +617,23 @@ describe('iso-zip-codec streaming (writer & reader)', () => {
       },
       (err) => ZipError.is(err) && err.code === 'ERR_ZIP_INVALID_OPTIONS'
     )
+
+    // 12. Failing STORE input stream in streamZip surfaces original error (not ERR_ZIP_ABORTED)
+    const ioErr = new Error('source-disk-failure')
+    const failingStoreZip = streamZip([
+      {
+        name: 'fail.bin',
+        method: 'store',
+        data: new ReadableStream({
+          pull() {
+            throw ioErr
+          },
+        }),
+      },
+    ])
+    await assert.rejects(
+      () => collect(failingStoreZip),
+      (err) => err === ioErr
+    )
   })
 })
