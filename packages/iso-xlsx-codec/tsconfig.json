@@ -1,0 +1,35 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "emitDeclarationOnly": true,
+    "outDir": "dist",
+    "target": "es2024",
+    "lib": ["ES2024", "DOM", "DOM.Iterable"],
+    "types": ["node"]
+  },
+  "references": [
+    {
+      "path": "../iso-zip-codec"
+    },
+    {
+      "path": "../iso-xml-codec"
+    },
+    {
+      "path": "../iso-csv-codec"
+    }
+  ],
+  "include": ["src", "test", "package.json"],
+  "exclude": ["node_modules", "dist", "out", "bench"],
+  "typedocOptions": {
+    "entryPointStrategy": "resolve",
+    "entryPoints": [
+      "src/index.js",
+      "src/read.js",
+      "src/write.js",
+      "src/csv.js"
+    ],
+    "includeVersion": true,
+    "excludeExternals": true,
+    "internalModule": "<internal>"
+  }
+}
