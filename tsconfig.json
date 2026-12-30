@@ -23,7 +23,8 @@
       "packages/iso-effect",
       "packages/iso-xml-codec",
       "packages/iso-protobuf",
-      "packages/iso-zip-codec"
+      "packages/iso-zip-codec",
+      "packages/iso-xlsx-codec"
     ],
     "excludeExternals": true,
     "sourceLinkExternal": true,

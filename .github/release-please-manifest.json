@@ -18,6 +18,7 @@
   "packages/iso-conf": "1.1.0",
   "packages/iso-effect": "1.0.0",
   "packages/iso-xml-codec": "1.0.0",
+  "packages/iso-xlsx-codec": "0.1.0",
   "packages/iso-zip-codec": "0.1.0",
   "packages/iso-protobuf": "1.0.0",
   "packages/configs": "2.0.0",
