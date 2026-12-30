@@ -352,19 +352,21 @@ function openInputChunkSource(data) {
     }
     return {
       async next() {
-        try {
-          while (true) {
-            const { value, done } = await reader.read()
-            if (done) {
-              release()
-              return null
-            }
-            const view = asPlainView(value)
-            if (view.byteLength > 0) return view
+        while (true) {
+          /** @type {ReadableStreamReadResult<Uint8Array>} */
+          let result
+          try {
+            result = await reader.read()
+          } catch (err) {
+            release()
+            throw err
           }
-        } catch (err) {
-          release()
-          throw err
+          if (result.done) {
+            release()
+            return null
+          }
+          const view = asPlainView(result.value)
+          if (view.byteLength > 0) return view
         }
       },
       async cancel(reason) {

@@ -586,6 +586,7 @@ describe('iso-zip-codec streaming (writer & reader)', () => {
         ]),
       (err) => ZipError.is(err) && err.code === 'ERR_ZIP_INVALID_OPTIONS'
     )
+    let badStreamCanceled = false
     await assert.rejects(
       () =>
         zip([
@@ -593,9 +594,11 @@ describe('iso-zip-codec streaming (writer & reader)', () => {
             name: 'bad-stream.txt',
             data: /** @type {any} */ (
               new ReadableStream({
-                start(c) {
+                pull(c) {
                   c.enqueue('not-bytes')
-                  c.close()
+                },
+                cancel() {
+                  badStreamCanceled = true
                 },
               })
             ),
@@ -603,6 +606,7 @@ describe('iso-zip-codec streaming (writer & reader)', () => {
         ]),
       (err) => ZipError.is(err) && err.code === 'ERR_ZIP_INVALID_OPTIONS'
     )
+    assert.equal(badStreamCanceled, true)
     await assert.rejects(
       async () => {
         for await (const _e of readZipStream(
