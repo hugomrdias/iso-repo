@@ -18,6 +18,12 @@ import {
   prepareHeaders,
   setSafeProp,
 } from './options.js'
+import {
+  applySepDirective,
+  MAX_SEP_DIRECTIVE_LENGTH,
+  matchSepDirective,
+  probeSepPrefix,
+} from './sep.js'
 import { isBlankSpan, parseUnquotedLine } from './shared.js'
 import { formatObjectLine, formatRowLine } from './stringify.js'
 import { encodeUtf8, utf8Length } from './utf8.js'
@@ -62,7 +68,13 @@ const STATE_COMMENT = 8
  */
 export class CsvScanner {
   /** @type {ResolvedParseConfig} */
+  #baseCfg
+  /** @type {ResolvedParseConfig} */
   #cfg
+  /** @type {boolean} */
+  #sepPending = false
+  /** @type {string} */
+  #sepBuf = ''
   /** @type {TextDecoder | undefined} */
   #decoder
   /** @type {boolean} */
@@ -109,7 +121,9 @@ export class CsvScanner {
    * @param {{ trackQuoted?: boolean }} [internal]
    */
   constructor(options, internal) {
-    this.#cfg = normalizeParseOptions(options)
+    this.#baseCfg = normalizeParseOptions(options)
+    this.#cfg = this.#baseCfg
+    this.#sepPending = this.#baseCfg.sepDirective
     this.#trackQuoted = internal?.trackQuoted ?? false
     if (this.#trackQuoted) this.#rowQuoted = []
   }
@@ -130,6 +144,9 @@ export class CsvScanner {
    * Reset all streaming state so the scanner instance can be reused on a new stream.
    */
   reset() {
+    this.#cfg = this.#baseCfg
+    this.#sepPending = this.#baseCfg.sepDirective
+    this.#sepBuf = ''
     this.#decoder = undefined
     this.#decoderDirty = false
     this.#pendingHighSurrogate = ''
@@ -292,7 +309,7 @@ export class CsvScanner {
     }
 
     text = this.#stripLeadingBom(text)
-    if (text.length > 0) yield* this.#consumeIter(text)
+    if (text.length > 0) yield* this.#consumeOrProbeSep(text)
   }
 
   /**
@@ -320,11 +337,26 @@ export class CsvScanner {
       this.#pendingHighSurrogate = ''
       this.#addBytes(3)
       this.#seenFirstChar = true
-      yield* this.#consumeIter(surr)
+      yield* this.#consumeOrProbeSep(surr)
     }
 
     const flushed = this.#stripLeadingBom(this.#flushDecoder())
-    if (flushed.length > 0) yield* this.#consumeIter(flushed)
+    if (flushed.length > 0) yield* this.#consumeOrProbeSep(flushed)
+
+    if (this.#sepPending) {
+      this.#sepPending = false
+      if (this.#sepBuf.length > 0) {
+        const buf = this.#sepBuf
+        this.#sepBuf = ''
+        const match = matchSepDirective(buf, false)
+        if (match !== undefined) {
+          this.#cfg = applySepDirective(this.#cfg, match.delimiter)
+          this.#offset += match.nextPos
+          return
+        }
+        yield* this.#consumeIter(buf)
+      }
+    }
 
     const cfg = this.#cfg
     const state = this.#state
@@ -355,6 +387,7 @@ export class CsvScanner {
             this.#fieldBuf,
             0,
             this.#fieldBuf.length,
+            cfg.delimCode !== 32,
             cfg.delimCode !== 9
           ))
       ) {
@@ -399,12 +432,13 @@ export class CsvScanner {
    * @param {string} piece
    */
   #appendUnquotedTrimmed(piece) {
+    const trimSpace = this.#cfg.trimSpace
     const trimTab = this.#cfg.trimTab
     const maxFieldLength = this.#cfg.maxFieldLength
     let nonWsEnd = piece.length
     while (nonWsEnd > 0) {
       const c = piece.charCodeAt(nonWsEnd - 1)
-      if (c === 32 || (trimTab && c === 9)) nonWsEnd--
+      if ((trimSpace && c === 32) || (trimTab && c === 9)) nonWsEnd--
       else break
     }
 
@@ -550,6 +584,66 @@ export class CsvScanner {
   }
 
   /**
+   * Probe an optional leading `sep=<char>` directive line across arbitrary
+   * chunk boundaries before handing off to `#consumeIter`.
+   *
+   * @param {string} text
+   * @returns {Generator<CsvRow<T>, void, undefined>}
+   */
+  *#consumeOrProbeSep(text) {
+    if (!this.#sepPending) {
+      yield* this.#consumeIter(text)
+      return
+    }
+
+    if (this.#sepBuf.length === 0) {
+      const res = probeSepPrefix(text)
+      if (res === 'pending') {
+        this.#sepBuf = text
+        return
+      }
+      this.#sepPending = false
+      if (res === 'none') {
+        yield* this.#consumeIter(text)
+        return
+      }
+      this.#cfg = applySepDirective(this.#cfg, res.delimiter)
+      this.#offset += res.consumed
+      if (res.endedWithCr) this.#pendingLf = true
+      if (res.consumed < text.length) {
+        yield* this.#consumeIter(text.slice(res.consumed))
+      }
+      return
+    }
+
+    const needed = Math.min(
+      text.length,
+      MAX_SEP_DIRECTIVE_LENGTH - this.#sepBuf.length
+    )
+    const probe = this.#sepBuf + text.slice(0, needed)
+    const res = probeSepPrefix(probe)
+    if (res === 'pending') {
+      this.#sepBuf = probe
+      return
+    }
+    const buffered = this.#sepBuf
+    this.#sepBuf = ''
+    this.#sepPending = false
+    if (res === 'none') {
+      yield* this.#consumeIter(buffered)
+      yield* this.#consumeIter(text)
+      return
+    }
+    const fromText = res.consumed - buffered.length
+    this.#cfg = applySepDirective(this.#cfg, res.delimiter)
+    this.#offset += res.consumed
+    if (res.endedWithCr) this.#pendingLf = true
+    if (fromText < text.length) {
+      yield* this.#consumeIter(text.slice(fromText))
+    }
+  }
+
+  /**
    * Core incremental generator over a decoded string chunk.
    * Uses the full-line `indexOf` fast path for complete unquoted lines.
    *
@@ -567,6 +661,7 @@ export class CsvScanner {
     const commentCode = cfg.commentCode
     const skipEmpty = cfg.skipEmptyLines
     const trim = cfg.trim
+    const trimSpace = cfg.trimSpace
     const trimTab = cfg.trimTab
     const strictQuotes = cfg.strictQuotes
     const maxColumns = cfg.maxColumns
@@ -630,7 +725,7 @@ export class CsvScanner {
             if (endedWithCrAtEof) this.#pendingLf = true
             if (
               skipEmpty === 'greedy' &&
-              isBlankSpan(text, pos, lineEnd, delimCode !== 9)
+              isBlankSpan(text, pos, lineEnd, delimCode !== 32, delimCode !== 9)
             ) {
               pos = afterLine
               continue
@@ -709,7 +804,7 @@ export class CsvScanner {
           continue
         }
         this.#fieldStartOffset = baseOffset + pos
-        if (trim && (c === 32 || (trimTab && c === 9))) {
+        if ((trimSpace && c === 32) || (trimTab && c === 9)) {
           this.#state = STATE_LEADING_WS
           pos++
         } else if (hasQuote && c === quoteCode) {
@@ -728,7 +823,7 @@ export class CsvScanner {
       if (state === STATE_LEADING_WS) {
         while (pos < len) {
           const c = text.charCodeAt(pos)
-          if (c === 32 || (trimTab && c === 9)) pos++
+          if ((trimSpace && c === 32) || (trimTab && c === 9)) pos++
           else break
         }
         if (pos >= len) break
@@ -793,7 +888,13 @@ export class CsvScanner {
           !isRelaxed &&
           this.#rowFields.length === 0 &&
           skipEmpty === 'greedy' &&
-          isBlankSpan(this.#fieldBuf, 0, this.#fieldBuf.length, delimCode !== 9)
+          isBlankSpan(
+            this.#fieldBuf,
+            0,
+            this.#fieldBuf.length,
+            delimCode !== 32,
+            delimCode !== 9
+          )
         ) {
           this.#resetRow()
         } else {
@@ -820,7 +921,7 @@ export class CsvScanner {
         if (state === STATE_TRIM_AFTER_QUOTE) {
           while (pos < len) {
             const c = text.charCodeAt(pos)
-            if (c === 32 || (trimTab && c === 9)) pos++
+            if ((trimSpace && c === 32) || (trimTab && c === 9)) pos++
             else break
           }
           if (pos >= len) break
@@ -840,8 +941,7 @@ export class CsvScanner {
           yield this.#finalizeCurrentRow(this.#fieldStartOffset)
         } else if (
           state === STATE_AFTER_QUOTE &&
-          trim &&
-          (c === 32 || (trimTab && c === 9))
+          ((trimSpace && c === 32) || (trimTab && c === 9))
         ) {
           this.#state = STATE_TRIM_AFTER_QUOTE
           pos++
@@ -982,6 +1082,7 @@ function createObjectRowScanner(cfg) {
       strictQuotes: cfg.strictQuotes,
       strictColumnCount: false,
       bom: cfg.bom,
+      sepDirective: cfg.sepDirective,
       skipEmptyLines: cfg.skipEmptyLines,
       trim: cfg.trim,
       comment: cfg.comment,

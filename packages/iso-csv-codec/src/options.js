@@ -35,6 +35,7 @@ export const strictCsvOptions = /* @__PURE__ */ Object.freeze({
   strictColumnCount: true,
   rejectDuplicateHeaders: true,
   bom: true,
+  sepDirective: false,
   skipEmptyLines: false,
   trim: false,
   maxBytes: DEFAULT_MAX_BYTES,
@@ -76,8 +77,10 @@ export const semicolonCsvOptions = /* @__PURE__ */ Object.freeze({
  * @property {boolean} strictQuotes
  * @property {boolean} strictColumnCount
  * @property {boolean} bom
+ * @property {boolean} sepDirective
  * @property {false | true | 'greedy'} skipEmptyLines
  * @property {boolean} trim
+ * @property {boolean} trimSpace
  * @property {boolean} trimTab
  * @property {string} comment
  * @property {number} commentCode
@@ -250,8 +253,10 @@ export function normalizeParseOptions(options) {
     strictQuotes: options?.strictQuotes ?? true,
     strictColumnCount: options?.strictColumnCount ?? false,
     bom: options?.bom ?? true,
+    sepDirective: options?.sepDirective ?? false,
     skipEmptyLines,
     trim,
+    trimSpace: trim && delimCode !== 32,
     trimTab: trim && delimCode !== 9,
     comment,
     commentCode,
