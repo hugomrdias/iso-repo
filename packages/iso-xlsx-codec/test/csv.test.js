@@ -14,6 +14,14 @@ import { readXlsx, streamXlsx, writeXlsx, XlsxError } from '../src/index.js'
 const enc = new TextEncoder()
 const dec = new TextDecoder()
 
+/** @param {ReadableStream<unknown>} stream */
+async function waitForUnlock(stream) {
+  const deadline = performance.now() + 2000
+  while (stream.locked && performance.now() < deadline) {
+    await new Promise((res) => setTimeout(res, 1))
+  }
+}
+
 /** @param {ReadableStream<Uint8Array>} stream */
 async function collectBytes(stream) {
   const reader = stream.getReader()
@@ -418,51 +426,63 @@ describe('iso-xlsx-codec/csv transforms', () => {
     ])
     assert.equal(dec.decode(csvOut), 'a,1\r\nb,2\r\n')
 
-    // 3. Aborting streamCsvToXlsx with pending upstream ReadableStream unlocks it
+    // 3. Aborting streamCsvToXlsx with an in-flight upstream ReadableStream unlocks it
     let csvCancelled = false
+    const { promise: csvCancelDone, resolve: resolveCsvCancel } =
+      Promise.withResolvers()
     const pendingCsv = new ReadableStream({
       start() {
         // never emits
       },
       cancel() {
         csvCancelled = true
+        resolveCsvCancel(undefined)
       },
     })
     const ac1 = new AbortController()
     const s1 = streamCsvToXlsx(pendingCsv, { signal: ac1.signal })
     const r1 = s1.getReader()
-    const p1 = (async () => {
-      while (!(await r1.read()).done) {
-        // drain
-      }
-    })()
-    await new Promise((r) => setTimeout(r, 20))
+    // Deterministically drain metadata chunks until iterateCsvSource locks pendingCsv
+    while (!pendingCsv.locked) {
+      const { done } = await r1.read()
+      if (done) break
+    }
+    assert.equal(pendingCsv.locked, true)
+    const p1 = r1.read()
     ac1.abort(new Error('abort-csv'))
     await assert.rejects(() => p1)
     r1.releaseLock()
-    await new Promise((r) => setTimeout(r, 20))
+    await csvCancelDone
+    await waitForUnlock(pendingCsv)
     assert.equal(csvCancelled, true)
     assert.equal(pendingCsv.locked, false)
 
-    // 4. Aborting streamXlsxToCsv (buffered & strict) with pending upstream ReadableStream unlocks it
+    // 4. Aborting streamXlsxToCsv (buffered & strict) with an in-flight upstream ReadableStream unlocks it
     for (const mode of /** @type {const} */ (['buffered', 'strict'])) {
       let cancelled = false
+      const { promise: cancelDone, resolve: resolveCancel } =
+        Promise.withResolvers()
       const pendingXlsx = new ReadableStream({
         start() {
           // never emits
         },
         cancel() {
           cancelled = true
+          resolveCancel(undefined)
         },
       })
       const ac = new AbortController()
       const s = streamXlsxToCsv(pendingXlsx, { mode, signal: ac.signal })
       const r = s.getReader()
       const p = r.read()
-      await new Promise((res) => setTimeout(res, 20))
+      while (!pendingXlsx.locked) {
+        await new Promise((res) => setTimeout(res, 2))
+      }
       ac.abort(new Error(`abort-${mode}`))
       await assert.rejects(() => p)
       r.releaseLock()
+      await cancelDone
+      await waitForUnlock(pendingXlsx)
       assert.equal(cancelled, true)
       assert.equal(pendingXlsx.locked, false)
     }
@@ -501,12 +521,15 @@ describe('iso-xlsx-codec/csv transforms', () => {
 
     // 6. Downstream reader.cancel() (without AbortSignal) immediately interrupts in-flight upstream streams in streamCsvToXlsx & streamXlsxToCsv
     let csvDownstreamCancelled = false
+    const { promise: csvDownstreamDone, resolve: resolveCsvDownstream } =
+      Promise.withResolvers()
     const pendingCsv2 = new ReadableStream({
       start() {
         // never emits
       },
       cancel() {
         csvDownstreamCancelled = true
+        resolveCsvDownstream(undefined)
       },
     })
     const csvToXlsxOut = streamCsvToXlsx(pendingCsv2)
@@ -518,13 +541,13 @@ describe('iso-xlsx-codec/csv transforms', () => {
     }
     assert.equal(pendingCsv2.locked, true)
     const pendingCsvRead = rCsv.read()
-    await new Promise((res) => setTimeout(res, 20))
     await rCsv.cancel('stop-downstream')
     await pendingCsvRead.catch(() => {
       // cancelled
     })
     rCsv.releaseLock()
-    await new Promise((res) => setTimeout(res, 20))
+    await csvDownstreamDone
+    await waitForUnlock(pendingCsv2)
     assert.equal(csvDownstreamCancelled, true)
     assert.equal(pendingCsv2.locked, false)
 
@@ -541,7 +564,9 @@ describe('iso-xlsx-codec/csv transforms', () => {
       const xlsxToCsvOut = streamXlsxToCsv(pendingXlsx2, { mode })
       const rXlsx = xlsxToCsvOut.getReader()
       const readPromise = rXlsx.read()
-      await new Promise((res) => setTimeout(res, 20))
+      while (!pendingXlsx2.locked) {
+        await new Promise((res) => setTimeout(res, 2))
+      }
       await rXlsx.cancel('stop-downstream')
       await readPromise.catch(() => {
         // resolved as done or cancelled

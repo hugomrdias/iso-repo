@@ -12,6 +12,14 @@ import {
   XlsxStreamWriter,
 } from '../src/index.js'
 
+/** @param {ReadableStream<unknown>} stream */
+async function waitForUnlock(stream) {
+  const deadline = performance.now() + 2000
+  while (stream.locked && performance.now() < deadline) {
+    await new Promise((res) => setTimeout(res, 1))
+  }
+}
+
 /** @param {ReadableStream<Uint8Array>} stream */
 async function collectBytes(stream) {
   const reader = stream.getReader()
@@ -269,14 +277,17 @@ describe('iso-xlsx-codec streaming reader & writer', () => {
     const wb = await readXlsx(bytes)
     assert.deepEqual(wb.sheets[0].rows, [['first'], ['third']])
 
-    // 3. Aborting streamXlsx with a pending upstream ReadableStream unlocks it cleanly
+    // 3. Aborting streamXlsx with an in-flight upstream ReadableStream unlocks it cleanly
     let upstreamCancelled = false
+    const { promise: upstreamCancelDone, resolve: resolveUpstreamCancel } =
+      Promise.withResolvers()
     const pendingRows = new ReadableStream({
       start() {
         // Intentionally never emits or closes
       },
       cancel() {
         upstreamCancelled = true
+        resolveUpstreamCancel(undefined)
       },
     })
     const ac = new AbortController()
@@ -284,29 +295,32 @@ describe('iso-xlsx-codec streaming reader & writer', () => {
       signal: ac.signal,
     })
     const reader = outStream.getReader()
-    // Kick off reading (triggers metadata + pendingRows read)
-    const readLoop = (async () => {
-      while (true) {
-        const { done } = await reader.read()
-        if (done) break
-      }
-    })()
-    await new Promise((r) => setTimeout(r, 20))
+    // Deterministically drain metadata chunks until streamSheetXmlChunks locks pendingRows
+    while (!pendingRows.locked) {
+      const { done } = await reader.read()
+      if (done) break
+    }
+    assert.equal(pendingRows.locked, true)
+    const pendingRead = reader.read()
     ac.abort(new Error('abort-pending'))
-    await assert.rejects(() => readLoop)
+    await assert.rejects(() => pendingRead)
     reader.releaseLock()
-    await new Promise((r) => setTimeout(r, 20))
+    await upstreamCancelDone
+    await waitForUnlock(pendingRows)
     assert.equal(upstreamCancelled, true)
     assert.equal(pendingRows.locked, false)
 
     // 4. Downstream reader.cancel() (without AbortSignal) on streamXlsx immediately unlocks an in-flight upstream ReadableStream
     let cancelOnlyTriggered = false
+    const { promise: cancelOnlyDone, resolve: resolveCancelOnly } =
+      Promise.withResolvers()
     const pendingRows2 = new ReadableStream({
       start() {
         // Intentionally never emits
       },
       cancel() {
         cancelOnlyTriggered = true
+        resolveCancelOnly(undefined)
       },
     })
     const outStream2 = streamXlsx([{ name: 'Pending2', rows: pendingRows2 }])
@@ -318,13 +332,13 @@ describe('iso-xlsx-codec streaming reader & writer', () => {
     }
     assert.equal(pendingRows2.locked, true)
     const pendingRead2 = reader2.read()
-    await new Promise((r) => setTimeout(r, 20))
     await reader2.cancel('downstream-stop')
     await pendingRead2.catch(() => {
       // cancelled
     })
     reader2.releaseLock()
-    await new Promise((r) => setTimeout(r, 20))
+    await cancelOnlyDone
+    await waitForUnlock(pendingRows2)
     assert.equal(cancelOnlyTriggered, true)
     assert.equal(pendingRows2.locked, false)
 
