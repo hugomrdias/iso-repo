@@ -32,13 +32,6 @@ let webDeflateSupported = null
 export function isWebDeflateSupported() {
   if (webDeflateSupported !== null) return webDeflateSupported
   try {
-    if (
-      typeof CompressionStream !== 'function' ||
-      typeof DecompressionStream !== 'function'
-    ) {
-      webDeflateSupported = false
-      return false
-    }
     void new CompressionStream(FORMAT)
     void new DecompressionStream(FORMAT)
     webDeflateSupported = true
@@ -167,6 +160,24 @@ export function createWebDeflateCodec() {
 export const defaultZipCodec = /* @__PURE__ */ createWebDeflateCodec()
 
 /**
+ * @param {ZipCodec} codec
+ * @param {boolean} isDeflate
+ * @param {number} maxInputBytes
+ * @returns {TransformStream<Uint8Array, Uint8Array>}
+ */
+function resolveTransform(codec, isDeflate, maxInputBytes) {
+  const createStream = isDeflate
+    ? codec.createDeflateStream
+    : codec.createInflateStream
+  if (typeof createStream === 'function') return createStream.call(codec)
+  const oneShot = isDeflate ? codec.compress : codec.decompress
+  if (typeof oneShot === 'function') {
+    return wrapOneShotTransform(oneShot.bind(codec), maxInputBytes)
+  }
+  throw zipError('ERR_ZIP_INVALID_OPTIONS')
+}
+
+/**
  * Resolve a streaming deflate `TransformStream` from any valid {@link ZipCodec}.
  *
  * @param {ZipCodec} codec
@@ -177,13 +188,7 @@ export function getDeflateTransform(
   codec,
   maxInputBytes = DEFAULT_ZIP_LIMITS.maxEntryBytes
 ) {
-  if (typeof codec.createDeflateStream === 'function') {
-    return codec.createDeflateStream()
-  }
-  if (typeof codec.compress === 'function') {
-    return wrapOneShotTransform(codec.compress, maxInputBytes)
-  }
-  throw zipError('ERR_ZIP_INVALID_OPTIONS')
+  return resolveTransform(codec, true, maxInputBytes)
 }
 
 /**
@@ -197,13 +202,7 @@ export function getInflateTransform(
   codec,
   maxInputBytes = DEFAULT_ZIP_LIMITS.maxEntryBytes
 ) {
-  if (typeof codec.createInflateStream === 'function') {
-    return codec.createInflateStream()
-  }
-  if (typeof codec.decompress === 'function') {
-    return wrapOneShotTransform(codec.decompress, maxInputBytes)
-  }
-  throw zipError('ERR_ZIP_INVALID_OPTIONS')
+  return resolveTransform(codec, false, maxInputBytes)
 }
 
 /**

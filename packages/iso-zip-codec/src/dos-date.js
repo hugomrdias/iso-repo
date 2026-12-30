@@ -20,35 +20,19 @@ const MAX_UNIX_I32 = 2147483647
  * @returns {{ dosTime: number, dosDate: number }}
  */
 export function encodeDosDateTime(date) {
-  const ts = date.getTime()
-  if (Number.isNaN(ts)) {
-    return { dosTime: 0, dosDate: (1 << 5) | 1 }
+  if (Number.isNaN(date.getTime())) {
+    return { dosTime: 0, dosDate: 0x0021 }
   }
-  let year = date.getUTCFullYear()
-  let month = date.getUTCMonth() + 1
-  let day = date.getUTCDate()
-  let hours = date.getUTCHours()
-  let minutes = date.getUTCMinutes()
-  let seconds = date.getUTCSeconds()
+  const year = date.getUTCFullYear()
+  if (year < 1980) return { dosTime: 0, dosDate: 0x0021 }
+  if (year > 2107) return { dosTime: 0xbf7d, dosDate: 0xff9f }
 
-  if (year < 1980) {
-    year = 1980
-    month = 1
-    day = 1
-    hours = 0
-    minutes = 0
-    seconds = 0
-  } else if (year > 2107) {
-    year = 2107
-    month = 12
-    day = 31
-    hours = 23
-    minutes = 59
-    seconds = 58
-  }
-
-  const dosTime = (hours << 11) | (minutes << 5) | (seconds >>> 1)
-  const dosDate = ((year - 1980) << 9) | (month << 5) | day
+  const dosTime =
+    (date.getUTCHours() << 11) |
+    (date.getUTCMinutes() << 5) |
+    (date.getUTCSeconds() >>> 1)
+  const dosDate =
+    ((year - 1980) << 9) | ((date.getUTCMonth() + 1) << 5) | date.getUTCDate()
   return { dosTime, dosDate }
 }
 

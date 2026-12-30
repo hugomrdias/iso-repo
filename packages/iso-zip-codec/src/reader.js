@@ -1,8 +1,8 @@
 /**
  * Central-directory indexed ZIP64 reader (`openZip`, `unzip`) and forward-only
- * streaming reader (`readZipStream`) with mandatory security limits, Zip Slip
- * defense, header & data-descriptor cross-checking, overlap detection, and
- * CRC-32 verification.
+ * streaming reader (`readZipStream`) with a zero-Promise synchronous fast path
+ * for in-memory buffers and mandatory security limits, Zip Slip defense, header
+ * & data-descriptor cross-checking, overlap detection, and CRC-32 verification.
  *
  * @module
  */
@@ -16,6 +16,7 @@ import {
   concatBytes,
   copyToPlainUint8Array,
   noop,
+  openPullSource,
   raceSignal,
   readU16,
   readU32,
@@ -88,17 +89,14 @@ const E_OVERLAP = /** @type {const} */ ('ERR_ZIP_OVERLAPPING_ENTRIES')
 const E_STATE = /** @type {const} */ ('ERR_ZIP_INVALID_STATE')
 
 /**
- * Compact error helper for reader bounds and format checks.
- *
  * @param {ZipErrorCode} code
  * @param {number} [offset]
  * @param {number} [entryIndex]
  * @param {keyof ZipLimits} [limit]
  * @returns {ZipError}
  */
-function fail(code, offset, entryIndex, limit) {
-  return zipError(code, { offset, entryIndex, limit })
-}
+const fail = (code, offset, entryIndex, limit) =>
+  zipError(code, { offset, entryIndex, limit })
 
 /**
  * @param {Partial<ZipLimits> | undefined} input
@@ -127,6 +125,15 @@ function resolveLimits(input) {
  */
 
 /**
+ * @typedef {object} ArchiveContext
+ * @property {AdaptedSource} source
+ * @property {ZipLimits} limits
+ * @property {{ decompressedBytes: number }} budget
+ * @property {ZipCodec} codec
+ * @property {AbortSignal | undefined} signal
+ */
+
+/**
  * @param {ZipReadSource} source
  * @returns {AdaptedSource}
  */
@@ -139,21 +146,9 @@ function adaptReadSource(source) {
       read: (off, len) => Promise.resolve(memory.subarray(off, off + len)),
     }
   }
-  if (typeof Blob !== 'undefined' && source instanceof Blob) {
-    return {
-      size: source.size,
-      memory: null,
-      async read(offset, length) {
-        if (length === 0) return new Uint8Array(0)
-        const view = new Uint8Array(
-          await source.slice(offset, offset + length).arrayBuffer()
-        )
-        if (view.byteLength < length) throw fail(E_TRUNC, offset)
-        return view
-      },
-    }
-  }
-  if (
+  const isBlob = typeof Blob !== 'undefined' && source instanceof Blob
+  const isRa =
+    !isBlob &&
     typeof source === 'object' &&
     source !== null &&
     'read' in source &&
@@ -161,35 +156,32 @@ function adaptReadSource(source) {
     Number.isInteger(source.size) &&
     source.size >= 0 &&
     typeof source.read === 'function'
-  ) {
-    const ra = /** @type {ZipRandomAccessSource} */ (source)
-    return {
-      size: ra.size,
-      memory: null,
-      async read(offset, length) {
-        if (length === 0) return new Uint8Array(0)
-        if (offset < 0 || offset + length > ra.size) throw fail(E_TRUNC, offset)
-        const chunk = asPlainView(await ra.read(offset, length))
-        if (chunk.byteLength < length) throw fail(E_TRUNC, offset)
-        return copyToPlainUint8Array(
-          chunk.byteLength === length ? chunk : chunk.subarray(0, length)
-        )
-      },
-    }
+  if (!isBlob && !isRa) throw zipError('ERR_ZIP_INVALID_OPTIONS')
+  const size = source.size
+  return {
+    size,
+    memory: null,
+    async read(offset, length) {
+      if (length === 0) return new Uint8Array(0)
+      if (offset < 0 || offset + length > size) throw fail(E_TRUNC, offset)
+      const chunk = isBlob
+        ? new Uint8Array(
+            await /** @type {Blob} */ (source)
+              .slice(offset, offset + length)
+              .arrayBuffer()
+          )
+        : copyToPlainUint8Array(
+            asPlainView(
+              await /** @type {ZipRandomAccessSource} */ (source).read(
+                offset,
+                length
+              )
+            ).subarray(0, length)
+          )
+      if (chunk.byteLength < length) throw fail(E_TRUNC, offset)
+      return chunk
+    },
   }
-  throw zipError('ERR_ZIP_INVALID_OPTIONS')
-}
-
-/**
- * @param {AdaptedSource} source
- * @param {number} offset
- * @param {number} length
- * @returns {Uint8Array | Promise<Uint8Array>}
- */
-function readRange(source, offset, length) {
-  return source.memory === null
-    ? source.read(offset, length)
-    : source.memory.subarray(offset, offset + length)
 }
 
 /**
@@ -227,10 +219,7 @@ function validateFlagsAndMethod(flags, method, offset, entryIndex) {
  * @param {number} start
  * @param {number} length
  * @param {boolean} isLocal
- * @param {boolean} needUncomp
- * @param {boolean} needComp
- * @param {boolean} needOffset
- * @param {boolean} needDisk
+ * @param {number} needMask - bit0: uncomp, bit1: comp, bit2: offset, bit3: disk
  * @param {Uint8Array} rawName
  * @param {boolean} isUtf8
  * @param {number} off
@@ -240,10 +229,7 @@ function parseExtraFields(
   start,
   length,
   isLocal,
-  needUncomp,
-  needComp,
-  needOffset,
-  needDisk,
+  needMask,
   rawName,
   isUtf8,
   off
@@ -280,34 +266,29 @@ function parseExtraFields(
       hasZip64 = true
       let zPos = pos
       const zEnd = pos + size
-      if (isLocal) {
-        if (needUncomp && needComp) {
+      if (isLocal && (needMask & 3) !== 0) {
+        if (zPos + 16 <= zEnd || (needMask & 3) === 3) {
           uncompressedSize = readZ64(zPos, zEnd)
           compressedSize = readZ64(zPos + 8, zEnd)
-        } else if (needUncomp || needComp) {
-          if (zPos + 16 <= zEnd) {
-            uncompressedSize = readZ64(zPos, zEnd)
-            compressedSize = readZ64(zPos + 8, zEnd)
-          } else {
-            const val = readZ64(zPos, zEnd)
-            if (needUncomp) uncompressedSize = val
-            else compressedSize = val
-          }
+        } else {
+          const val = readZ64(zPos, zEnd)
+          if (needMask & 1) uncompressedSize = val
+          else compressedSize = val
         }
-      } else {
-        if (needUncomp) {
+      } else if (!isLocal) {
+        if (needMask & 1) {
           uncompressedSize = readZ64(zPos, zEnd)
           zPos += 8
         }
-        if (needComp) {
+        if (needMask & 2) {
           compressedSize = readZ64(zPos, zEnd)
           zPos += 8
         }
-        if (needOffset) {
+        if (needMask & 4) {
           localHeaderOffset = readZ64(zPos, zEnd)
           zPos += 8
         }
-        if (needDisk) {
+        if (needMask & 8) {
           if (zPos + 4 > zEnd) throw fail(E_INV, off)
           diskNumberStart = readU32(buf, zPos)
         }
@@ -338,93 +319,101 @@ function parseExtraFields(
 }
 
 /**
- * Resolve ZIP64 fields, STORE invariant, and validated entry name shared by
- * both `openZip` and `readZipStream`.
+ * Resolve ZIP64 fields, STORE invariant, and validated entry name from the
+ * common 24-byte header region starting at `flagsOff` (`pos + 8` in CDFH, `2`
+ * in post-signature LFH).
  *
- * @param {object} p
- * @param {boolean} p.isLocal
- * @param {ZipCompressionMethod} p.method
- * @param {number} p.flags
- * @param {number} p.rawComp
- * @param {number} p.rawUncomp
- * @param {number} p.rawOffset
- * @param {number} p.rawDisk
- * @param {Uint8Array} p.rawName
- * @param {Uint8Array} p.extraBuf
- * @param {number} p.extraStart
- * @param {number} p.extraLen
- * @param {number} p.dosDate
- * @param {number} p.dosTime
- * @param {boolean} p.strictUtf8
- * @param {ZipLimits} p.limits
- * @param {EntryNameTracker} p.tracker
- * @param {number} p.offset
- * @param {number} p.entryIndex
+ * @param {boolean} isLocal
+ * @param {Uint8Array} hdr
+ * @param {number} flagsOff
+ * @param {ZipCompressionMethod} method
+ * @param {number} flags
+ * @param {Uint8Array} rawName
+ * @param {Uint8Array} extraBuf
+ * @param {number} extraStart
+ * @param {number} extraLen
+ * @param {ZipLimits} limits
+ * @param {boolean} strictUtf8
+ * @param {EntryNameTracker} tracker
+ * @param {number} offset
+ * @param {number} entryIndex
  */
-function resolveHeaderFields(p) {
-  const isUtf8 = (p.flags & FLAG_UTF8) !== 0
-  const needUncomp = p.rawUncomp === UINT32_MAX
-  const needComp = p.rawComp === UINT32_MAX
-  const needOffset = !p.isLocal && p.rawOffset === UINT32_MAX
-  const needDisk = !p.isLocal && p.rawDisk === UINT16_MAX
+function resolveHeaderFields(
+  isLocal,
+  hdr,
+  flagsOff,
+  method,
+  flags,
+  rawName,
+  extraBuf,
+  extraStart,
+  extraLen,
+  limits,
+  strictUtf8,
+  tracker,
+  offset,
+  entryIndex
+) {
+  const dosTime = readU16(hdr, flagsOff + 4)
+  const dosDate = readU16(hdr, flagsOff + 6)
+  const rawComp = readU32(hdr, flagsOff + 12)
+  const rawUncomp = readU32(hdr, flagsOff + 16)
+  const rawDisk = isLocal ? 0 : readU16(hdr, flagsOff + 26)
+  const rawOffset = isLocal ? 0 : readU32(hdr, flagsOff + 34)
+
+  const isUtf8 = (flags & FLAG_UTF8) !== 0
+  const needMask =
+    (rawUncomp === UINT32_MAX ? 1 : 0) |
+    (rawComp === UINT32_MAX ? 2 : 0) |
+    (!isLocal && rawOffset === UINT32_MAX ? 4 : 0) |
+    (!isLocal && rawDisk === UINT16_MAX ? 8 : 0)
 
   const extra =
-    p.extraLen > 0
+    extraLen > 0
       ? parseExtraFields(
-          p.extraBuf,
-          p.extraStart,
-          p.extraLen,
-          p.isLocal,
-          needUncomp,
-          needComp,
-          needOffset,
-          needDisk,
-          p.rawName,
+          extraBuf,
+          extraStart,
+          extraLen,
+          isLocal,
+          needMask,
+          rawName,
           isUtf8,
-          p.offset
+          offset
         )
       : null
 
-  /** @param {boolean} need @param {number} raw @param {number | undefined} val */
-  const req64 = (need, raw, val) => {
-    if (!need) return raw
-    if (val === undefined) throw fail(E_INV, p.offset, p.entryIndex)
+  /** @param {number} bit @param {number} raw @param {number | undefined} val */
+  const req64 = (bit, raw, val) => {
+    if ((needMask & bit) === 0) return raw
+    if (val === undefined) throw fail(E_INV, offset, entryIndex)
     return val
   }
 
-  const uncompressedSize = req64(
-    needUncomp,
-    p.rawUncomp,
-    extra?.uncompressedSize
-  )
-  const compressedSize = req64(needComp, p.rawComp, extra?.compressedSize)
-  const localHeaderOffset = req64(
-    needOffset,
-    p.rawOffset,
-    extra?.localHeaderOffset
-  )
-  const diskStart = req64(needDisk, p.rawDisk, extra?.diskNumberStart)
+  const uncompressedSize = req64(1, rawUncomp, extra?.uncompressedSize)
+  const compressedSize = req64(2, rawComp, extra?.compressedSize)
+  const localHeaderOffset = req64(4, rawOffset, extra?.localHeaderOffset)
+  const diskStart = req64(8, rawDisk, extra?.diskNumberStart)
 
-  if (diskStart !== 0) throw fail(E_MULTI, p.offset, p.entryIndex)
+  if (diskStart !== 0) throw fail(E_MULTI, offset, entryIndex)
   if (
-    p.method === COMPRESSION_METHOD.STORE &&
+    method === COMPRESSION_METHOD.STORE &&
     compressedSize !== uncompressedSize
   ) {
-    throw fail(E_INV, p.offset, p.entryIndex)
+    throw fail(E_INV, offset, entryIndex)
   }
 
   const name = normalizeEntryName(
     extra?.unicodeName ??
       decodeZipString(
-        p.rawName,
+        rawName,
         isUtf8,
-        p.strictUtf8,
+        strictUtf8,
         'ERR_ZIP_INVALID_NAME',
-        p.offset
+        offset
       ),
-    { maxNameBytes: p.limits.maxNameBytes }
+    { maxNameBytes: limits.maxNameBytes }
   )
-  p.tracker.add(name, p.entryIndex, p.offset)
+  tracker.add(name, entryIndex, offset)
 
   return {
     name,
@@ -432,7 +421,7 @@ function resolveHeaderFields(p) {
     compressedSize,
     uncompressedSize,
     localHeaderOffset,
-    lastModified: extra?.mtime ?? decodeDosDateTime(p.dosDate, p.dosTime),
+    lastModified: extra?.mtime ?? decodeDosDateTime(dosDate, dosTime),
     isZip64: extra?.hasZip64 ?? false,
   }
 }
@@ -479,236 +468,232 @@ function checkEntryLimitsUpfront(
 }
 
 /**
- * Validate a single candidate EOCD position, returning parsed EOCD info or
- * throwing a `ZipError` if the candidate is invalid or violates limits.
- *
- * @param {AdaptedSource} source
- * @param {Uint8Array} tail
- * @param {number} tailStart
- * @param {number} eocdPos
- * @param {ZipLimits} limits
- * @param {boolean} strictUtf8
+ * @typedef {object} ParsedEocd
+ * @property {boolean} isZip64
+ * @property {number} totalEntries
+ * @property {number} cdSize
+ * @property {number} cdOffset
+ * @property {string} comment
  */
-async function validateEocdCandidate(
-  source,
-  tail,
-  tailStart,
-  eocdPos,
-  limits,
-  strictUtf8
-) {
-  const eocdOffset = tailStart + eocdPos
-  const diskNum32 = readU16(tail, eocdPos + 4)
-  const cdDisk32 = readU16(tail, eocdPos + 6)
-  const diskEntries32 = readU16(tail, eocdPos + 8)
-  const totalEntries32 = readU16(tail, eocdPos + 10)
-  const cdSize32 = readU32(tail, eocdPos + 12)
-  const cdOffset32 = readU32(tail, eocdPos + 16)
-  const commentLen = readU16(tail, eocdPos + 20)
 
-  let isZip64 = false
-  let totalEntries = totalEntries32
-  let cdSize = cdSize32
-  let cdOffset = cdOffset32
-  let cdEndLimit = eocdOffset
-
-  // Only probe for a ZIP64 EOCD Locator when there is room between the classic
-  // CD and EOCD (or a classic field uses a ZIP64 sentinel); otherwise those 20
-  // bytes belong to the last CD entry's comment.
-  const hasClassicSentinel =
-    diskNum32 === UINT16_MAX ||
-    cdDisk32 === UINT16_MAX ||
-    diskEntries32 === UINT16_MAX ||
-    totalEntries32 === UINT16_MAX ||
-    cdSize32 === UINT32_MAX ||
-    cdOffset32 === UINT32_MAX
-  const hasRoomForZip64 =
-    hasClassicSentinel || cdOffset32 + cdSize32 < eocdOffset
-
-  if (hasRoomForZip64 && eocdOffset >= LOC64_LEN) {
-    const locOffset = eocdOffset - LOC64_LEN
-    const loc =
-      eocdPos >= LOC64_LEN
-        ? tail.subarray(eocdPos - LOC64_LEN, eocdPos)
-        : await readRange(source, locOffset, LOC64_LEN)
-
-    if (readU32(loc, 0) === SIG_EOCD64_LOCATOR) {
-      isZip64 = true
-      const eocd64Offset = readU64Safe(loc, 8, locOffset)
-      if (readU32(loc, 4) !== 0 || readU32(loc, 16) > 1) {
-        throw fail(E_MULTI, locOffset)
-      }
-      if (eocd64Offset + EOCD64_LEN > locOffset) throw fail(E_INV, eocd64Offset)
-
-      const eocd64 = await readRange(source, eocd64Offset, EOCD64_LEN)
-      const recordSize = readU64Safe(eocd64, 4, eocd64Offset)
-      if (
-        readU32(eocd64, 0) !== SIG_EOCD64 ||
-        recordSize < 44 ||
-        eocd64Offset + 12 + recordSize > locOffset
-      ) {
-        throw fail(E_INV, eocd64Offset)
-      }
-      const diskEntries64 = readU64Safe(eocd64, 24, eocd64Offset)
-      const totalEntries64 = readU64Safe(eocd64, 32, eocd64Offset)
-      const cdSize64 = readU64Safe(eocd64, 40, eocd64Offset)
-      const cdOffset64 = readU64Safe(eocd64, 48, eocd64Offset)
-
-      if (
-        readU32(eocd64, 16) !== 0 ||
-        readU32(eocd64, 20) !== 0 ||
-        diskEntries64 !== totalEntries64
-      ) {
-        throw fail(E_MULTI, eocd64Offset)
-      }
-      // Cross-check every non-sentinel classic EOCD field against ZIP64 EOCD
-      if (
-        (diskNum32 !== UINT16_MAX && diskNum32 !== 0) ||
-        (cdDisk32 !== UINT16_MAX && cdDisk32 !== 0) ||
-        (diskEntries32 !== UINT16_MAX && diskEntries32 !== diskEntries64) ||
-        (totalEntries32 !== UINT16_MAX && totalEntries32 !== totalEntries64) ||
-        (cdSize32 !== UINT32_MAX && cdSize32 !== cdSize64) ||
-        (cdOffset32 !== UINT32_MAX && cdOffset32 !== cdOffset64)
-      ) {
-        throw fail(E_INV, eocdOffset)
-      }
-
-      totalEntries = totalEntries64
-      cdSize = cdSize64
-      cdOffset = cdOffset64
-      cdEndLimit = eocd64Offset
-    }
-  }
-
-  if (!isZip64) {
-    // Allow valid classic ZIPs with exactly 65,535 entries (0xffff) when no
-    // ZIP64 locator is present; still reject disk/size/offset sentinels.
+/**
+ * Find all EOCD signature positions in `tail` whose comment length reaches EOF,
+ * using native SIMD `Uint8Array.prototype.lastIndexOf(0x50)` so scanning the
+ * full 64 KiB tail is ~40x faster than a byte-by-byte JS loop.
+ *
+ * @param {Uint8Array} tail
+ * @returns {number[]}
+ */
+function findEocdPositions(tail) {
+  /** @type {number[]} */
+  const positions = []
+  let i = tail.byteLength - EOCD_MIN
+  while (i >= 0) {
+    i = tail.lastIndexOf(0x50, i)
+    if (i === -1) break
     if (
-      diskNum32 === UINT16_MAX ||
-      cdDisk32 === UINT16_MAX ||
-      cdSize32 === UINT32_MAX ||
-      cdOffset32 === UINT32_MAX
+      tail[i + 1] === 0x4b &&
+      tail[i + 2] === 0x05 &&
+      tail[i + 3] === 0x06 &&
+      i + EOCD_MIN + readU16(tail, i + 20) === tail.byteLength
     ) {
-      throw fail(E_INV, eocdOffset)
+      positions.push(i)
     }
-    if (diskNum32 !== 0 || cdDisk32 !== 0 || diskEntries32 !== totalEntries32) {
-      throw fail(E_MULTI, eocdOffset)
-    }
+    i--
   }
-
-  // Strict geometry verification prevents fake EOCD signatures in comments
-  // from hiding real entries.
-  if (cdOffset + cdSize !== cdEndLimit) {
-    throw fail(E_INV, cdOffset)
-  }
-  if (totalEntries === 0) {
-    if (cdSize !== 0 || cdOffset !== 0) throw fail(E_INV, cdOffset)
-  } else {
-    if (cdSize < CDFH_LEN) throw fail(E_INV, cdOffset)
-    const firstCdSig = await readRange(source, cdOffset, 4)
-    if (readU32(firstCdSig, 0) !== SIG_CENTRAL_DIR_HEADER) {
-      throw fail(E_INV, cdOffset)
-    }
-  }
-
-  // Geometry is structurally valid — now enforce limits and decode comment
-  if (commentLen > limits.maxCommentBytes) {
-    throw fail(E_LIMIT, eocdOffset, undefined, 'maxCommentBytes')
-  }
-  if (totalEntries > limits.maxEntries) {
-    throw fail(E_LIMIT, eocdOffset, undefined, 'maxEntries')
-  }
-  if (cdSize > limits.maxCentralDirectoryBytes) {
-    throw fail(E_LIMIT, cdOffset, undefined, 'maxCentralDirectoryBytes')
-  }
-
-  const comment = decodeZipString(
-    tail.subarray(eocdPos + EOCD_MIN, eocdPos + EOCD_MIN + commentLen),
-    false,
-    strictUtf8,
-    E_INV,
-    eocdOffset
-  )
-
-  return { isZip64, totalEntries, cdSize, cdOffset, comment }
+  return positions
 }
 
 /**
- * Locate and validate End of Central Directory (and ZIP64 EOCD + Locator).
- * Scans all matching candidates in the 64 KiB tail and rejects archives with
- * more than one valid EOCD candidate to block comment-embedded CD+EOCD
- * spoofing.
+ * Scan the 64 KiB EOCD tail and validate classic + optional ZIP64 EOCD
+ * geometry. Runs without any `await` hops when backed by in-memory bytes.
  *
  * @param {AdaptedSource} source
  * @param {ZipLimits} limits
  * @param {boolean} strictUtf8
+ * @returns {Promise<ParsedEocd>}
  */
 async function parseEocd(source, limits, strictUtf8) {
+  const mem = source.memory
   if (source.size < EOCD_MIN) throw fail(E_INV, 0)
-
   const tailLen = Math.min(source.size, EOCD_MIN + UINT16_MAX)
   const tailStart = source.size - tailLen
-  const tail = await readRange(source, tailStart, tailLen)
-
+  const tail =
+    mem === null
+      ? await source.read(tailStart, tailLen)
+      : mem.subarray(tailStart, source.size)
+  const positions = findEocdPositions(tail)
   /** @type {unknown} */
-  let firstError = null
+  let firstErr = null
   /** @type {unknown} */
-  let policyError = null
-  /**
-   * @type {Array<{
-   *   isZip64: boolean,
-   *   totalEntries: number,
-   *   cdSize: number,
-   *   cdOffset: number,
-   *   comment: string,
-   * }>}
-   */
-  const validCandidates = []
+  let policyErr = null
+  /** @type {ParsedEocd | null} */
+  let found = null
 
-  for (let i = tail.byteLength - EOCD_MIN; i >= 0; i--) {
-    if (
-      readU32(tail, i) !== SIG_EOCD ||
-      i + EOCD_MIN + readU16(tail, i + 20) !== tail.byteLength
-    ) {
-      continue
-    }
-
+  for (let p = 0; p < positions.length; p++) {
+    const pos = positions[p]
+    const eocdOffset = tailStart + pos
+    const locOffset = eocdOffset - LOC64_LEN
     try {
-      const candidate = await validateEocdCandidate(
-        source,
-        tail,
-        tailStart,
-        i,
-        limits,
-        strictUtf8
-      )
-      validCandidates.push(candidate)
-      if (validCandidates.length > 1) {
-        throw fail(E_INV, tailStart + i)
+      const diskNum32 = readU16(tail, pos + 4)
+      const cdDisk32 = readU16(tail, pos + 6)
+      const diskEntries32 = readU16(tail, pos + 8)
+      const totalEntries32 = readU16(tail, pos + 10)
+      const cdSize32 = readU32(tail, pos + 12)
+      const cdOffset32 = readU32(tail, pos + 16)
+
+      /** @type {Uint8Array | null} */
+      let eocd64 = null
+      let eocd64Offset = 0
+      const canHaveZip64 =
+        eocdOffset >= LOC64_LEN &&
+        (cdOffset32 + cdSize32 < eocdOffset ||
+          cdSize32 === UINT32_MAX ||
+          cdOffset32 === UINT32_MAX ||
+          diskNum32 === UINT16_MAX ||
+          cdDisk32 === UINT16_MAX ||
+          diskEntries32 === UINT16_MAX ||
+          totalEntries32 === UINT16_MAX)
+
+      if (canHaveZip64) {
+        const loc =
+          pos >= LOC64_LEN
+            ? tail.subarray(pos - LOC64_LEN, pos)
+            : mem === null
+              ? await source.read(locOffset, LOC64_LEN)
+              : mem.subarray(locOffset, eocdOffset)
+        if (readU32(loc, 0) === SIG_EOCD64_LOCATOR) {
+          if (readU32(loc, 4) !== 0 || readU32(loc, 16) > 1) {
+            throw fail(E_MULTI, locOffset)
+          }
+          eocd64Offset = readU64Safe(loc, 8, locOffset)
+          if (eocd64Offset + EOCD64_LEN > locOffset) {
+            throw fail(E_INV, eocd64Offset)
+          }
+          eocd64 =
+            mem === null
+              ? await source.read(eocd64Offset, EOCD64_LEN)
+              : mem.subarray(eocd64Offset, eocd64Offset + EOCD64_LEN)
+        }
       }
+
+      let isZip64 = false
+      let totalEntries = totalEntries32
+      let cdSize = cdSize32
+      let cdOffset = cdOffset32
+      let cdEndLimit = eocdOffset
+
+      if (eocd64 === null) {
+        if (
+          diskNum32 === UINT16_MAX ||
+          cdDisk32 === UINT16_MAX ||
+          cdSize32 === UINT32_MAX ||
+          cdOffset32 === UINT32_MAX
+        ) {
+          throw fail(E_INV, eocdOffset)
+        }
+        if (
+          diskNum32 !== 0 ||
+          cdDisk32 !== 0 ||
+          diskEntries32 !== totalEntries32
+        ) {
+          throw fail(E_MULTI, eocdOffset)
+        }
+      } else {
+        isZip64 = true
+        const recordSize = readU64Safe(eocd64, 4, eocd64Offset)
+        if (
+          readU32(eocd64, 0) !== SIG_EOCD64 ||
+          recordSize < 44 ||
+          eocd64Offset + 12 + recordSize > locOffset
+        ) {
+          throw fail(E_INV, eocd64Offset)
+        }
+        const diskEntries64 = readU64Safe(eocd64, 24, eocd64Offset)
+        const totalEntries64 = readU64Safe(eocd64, 32, eocd64Offset)
+        const cdSize64 = readU64Safe(eocd64, 40, eocd64Offset)
+        const cdOffset64 = readU64Safe(eocd64, 48, eocd64Offset)
+
+        if (
+          readU32(eocd64, 16) !== 0 ||
+          readU32(eocd64, 20) !== 0 ||
+          diskEntries64 !== totalEntries64
+        ) {
+          throw fail(E_MULTI, eocd64Offset)
+        }
+        if (
+          (diskNum32 !== UINT16_MAX && diskNum32 !== 0) ||
+          (cdDisk32 !== UINT16_MAX && cdDisk32 !== 0) ||
+          (diskEntries32 !== UINT16_MAX && diskEntries32 !== diskEntries64) ||
+          (totalEntries32 !== UINT16_MAX &&
+            totalEntries32 !== totalEntries64) ||
+          (cdSize32 !== UINT32_MAX && cdSize32 !== cdSize64) ||
+          (cdOffset32 !== UINT32_MAX && cdOffset32 !== cdOffset64)
+        ) {
+          throw fail(E_INV, eocdOffset)
+        }
+        totalEntries = totalEntries64
+        cdSize = cdSize64
+        cdOffset = cdOffset64
+        cdEndLimit = eocd64Offset
+      }
+
+      if (cdOffset + cdSize !== cdEndLimit) throw fail(E_INV, cdOffset)
+      if (totalEntries === 0) {
+        if (cdSize !== 0 || cdOffset !== 0) throw fail(E_INV, cdOffset)
+      } else {
+        if (cdSize < CDFH_LEN) throw fail(E_INV, cdOffset)
+        const sig =
+          mem === null
+            ? await source.read(cdOffset, 4)
+            : mem.subarray(cdOffset, cdOffset + 4)
+        if (readU32(sig, 0) !== SIG_CENTRAL_DIR_HEADER) {
+          throw fail(E_INV, cdOffset)
+        }
+      }
+
+      const commentLen = readU16(tail, pos + 20)
+      if (commentLen > limits.maxCommentBytes) {
+        throw fail(E_LIMIT, eocdOffset, undefined, 'maxCommentBytes')
+      }
+      if (totalEntries > limits.maxEntries) {
+        throw fail(E_LIMIT, eocdOffset, undefined, 'maxEntries')
+      }
+      if (cdSize > limits.maxCentralDirectoryBytes) {
+        throw fail(E_LIMIT, cdOffset, undefined, 'maxCentralDirectoryBytes')
+      }
+      const comment =
+        commentLen === 0
+          ? ''
+          : decodeZipString(
+              tail.subarray(pos + EOCD_MIN, pos + EOCD_MIN + commentLen),
+              false,
+              strictUtf8,
+              E_INV,
+              eocdOffset
+            )
+      if (found !== null) throw fail(E_INV, eocdOffset)
+      found = { isZip64, totalEntries, cdSize, cdOffset, comment }
     } catch (err) {
-      if (validCandidates.length > 1) throw err
-      if (firstError === null) firstError = err
+      if (found !== null) throw err
+      if (firstErr === null) firstErr = err
       if (
-        policyError === null &&
+        policyErr === null &&
         ZipError.is(err) &&
         (err.code === E_LIMIT || err.code === E_MULTI)
       ) {
-        policyError = err
+        policyErr = err
       }
     }
   }
 
-  if (validCandidates.length === 1) return validCandidates[0]
-  if (policyError !== null) throw policyError
-  if (firstError !== null) throw firstError
-  throw fail(E_INV, tailStart)
+  if (found !== null) return found
+  throw policyErr ?? firstErr ?? fail(E_INV, tailStart)
 }
 
 /**
- * Validate a trailing bit-3 Data Descriptor (signed `PK\x07\x08` or unsigned,
- * 32-bit or 64-bit) against the Central Directory values and return its byte
- * length.
+ * Validate a trailing bit-3 Data Descriptor (signed or unsigned, 32-bit or
+ * 64-bit) against Central Directory values and return its byte length.
  *
  * @param {Uint8Array} dd
  * @param {boolean} isZip64
@@ -733,8 +718,7 @@ function verifyDataDescriptor(
 
   /** @param {number} base */
   const matchesAt = (base) => {
-    const ddCrc = readU32(dd, base)
-    if (ddCrc !== expectedCrc) return false
+    if (readU32(dd, base) !== expectedCrc) return false
     const ddComp = isZip64
       ? readU64Safe(dd, base + 4, offset)
       : readU32(dd, base + 4)
@@ -758,65 +742,47 @@ function verifyDataDescriptor(
 }
 
 /**
- * Compute maximum valid compressed deflate input length for `maxEntryBytes`
- * (stored-block deflate adds at most 5 bytes per 65,535-byte block).
- *
- * @param {number} maxEntryBytes
- * @returns {number}
- */
-function maxDeflateInputFor(maxEntryBytes) {
-  return maxEntryBytes + Math.ceil(maxEntryBytes / 65535) * 5 + 64
-}
-
-/**
  * Create a verified, limit-enforced decompression `ReadableStream`.
  *
- * @param {object} p
- * @param {ZipCompressionMethod} p.method
- * @param {number} p.compressedSize
- * @param {number} p.uncompressedSize
- * @param {number} p.expectedCrc32
- * @param {number} p.entryIndex
- * @param {number} p.offset
- * @param {ZipLimits} p.limits
- * @param {{ decompressedBytes: number }} p.budget
- * @param {ZipCodec} p.codec
- * @param {AbortSignal | undefined} p.signal
- * @param {() => Promise<Uint8Array | null>} p.nextCompressedChunk
- * @param {(reason?: unknown) => Promise<void> | void} [p.onCancel]
+ * @param {ZipCompressionMethod} method
+ * @param {number} compressedSize
+ * @param {number} uncompressedSize
+ * @param {number} expectedCrc32
+ * @param {number} entryIndex
+ * @param {number} offset
+ * @param {ZipLimits} limits
+ * @param {{ decompressedBytes: number }} budget
+ * @param {ZipCodec} codec
+ * @param {AbortSignal | undefined} signal
+ * @param {() => Promise<Uint8Array | null>} nextCompressedChunk
+ * @param {(reason?: unknown) => Promise<void> | void} [onCancel]
  * @returns {ReadableStream<Uint8Array<ArrayBuffer>>}
  */
-function createVerifiedEntryStream(p) {
-  const {
-    method,
-    compressedSize,
-    uncompressedSize,
-    expectedCrc32,
-    entryIndex,
-    offset,
-    limits,
-    budget,
-    codec,
-    signal,
-    nextCompressedChunk,
-    onCancel,
-  } = p
-
+function createVerifiedEntryStream(
+  method,
+  compressedSize,
+  uncompressedSize,
+  expectedCrc32,
+  entryIndex,
+  offset,
+  limits,
+  budget,
+  codec,
+  signal,
+  nextCompressedChunk,
+  onCancel
+) {
   const crc = new Crc32()
   let entryBytes = 0
 
-  /**
-   * Check byte/ratio limits BEFORE copying or allocating output buffers.
-   *
-   * @param {number} chunkLen
-   */
-  function checkChunkBudget(chunkLen) {
+  /** @param {Uint8Array} chunk @returns {Uint8Array<ArrayBuffer>} */
+  function acceptChunk(chunk) {
+    const chunkLen = chunk.byteLength
     const nextEntry = entryBytes + chunkLen
-    const nextTotal = budget.decompressedBytes + chunkLen
     if (nextEntry > limits.maxEntryBytes) {
       throw fail(E_LIMIT, offset, entryIndex, 'maxEntryBytes')
     }
-    if (nextTotal > limits.maxDecompressedBytes) {
+    if (budget.decompressedBytes + chunkLen > limits.maxDecompressedBytes) {
       throw fail(E_LIMIT, offset, entryIndex, 'maxDecompressedBytes')
     }
     if (
@@ -829,13 +795,11 @@ function createVerifiedEntryStream(p) {
     if (nextEntry > uncompressedSize) {
       throw fail('ERR_ZIP_SIZE_MISMATCH', offset, entryIndex)
     }
-  }
-
-  /** @param {Uint8Array} plain */
-  function commitChunk(plain) {
-    entryBytes += plain.byteLength
-    budget.decompressedBytes += plain.byteLength
+    const plain = copyToPlainUint8Array(chunk)
+    entryBytes = nextEntry
+    budget.decompressedBytes += chunkLen
     crc.update(plain)
+    return plain
   }
 
   function verifyEof() {
@@ -847,36 +811,11 @@ function createVerifiedEntryStream(p) {
     }
   }
 
-  if (method === COMPRESSION_METHOD.STORE) {
-    return new ReadableStream({
-      async pull(controller) {
-        try {
-          checkAborted(signal)
-          const chunk = await raceSignal(nextCompressedChunk(), signal)
-          checkAborted(signal)
-          if (chunk === null) {
-            verifyEof()
-            controller.close()
-            return
-          }
-          checkChunkBudget(chunk.byteLength)
-          const plain = copyToPlainUint8Array(chunk)
-          commitChunk(plain)
-          if (plain.byteLength > 0) controller.enqueue(plain)
-        } catch (err) {
-          controller.error(
-            ZipError.is(err)
-              ? err
-              : zipError(E_INV, { entryIndex, offset, cause: err })
-          )
-        }
-      },
-      async cancel(reason) {
-        await onCancel?.(reason)
-      },
-    })
-  }
+  /** @param {unknown} err @param {ZipErrorCode} code */
+  const asZipErr = (err, code) =>
+    ZipError.is(err) ? err : zipError(code, { entryIndex, offset, cause: err })
 
+  const isDeflate = method === COMPRESSION_METHOD.DEFLATE
   /** @type {WritableStreamDefaultWriter<Uint8Array> | null} */
   let inflateWriter = null
   /** @type {ReadableStreamDefaultReader<Uint8Array> | null} */
@@ -904,12 +843,14 @@ function createVerifiedEntryStream(p) {
 
   return new ReadableStream({
     start(controller) {
+      if (!isDeflate) return
       try {
         checkAborted(signal)
-        const inflate = getInflateTransform(
-          codec,
-          maxDeflateInputFor(limits.maxEntryBytes)
-        )
+        const maxIn =
+          limits.maxEntryBytes +
+          Math.ceil(limits.maxEntryBytes / 65535) * 5 +
+          64
+        const inflate = getInflateTransform(codec, maxIn)
         inflateWriter = inflate.writable.getWriter()
         inflateReader = inflate.readable.getReader()
         const writer = inflateWriter
@@ -936,51 +877,53 @@ function createVerifiedEntryStream(p) {
         feedPromise.catch(noop)
       } catch (err) {
         cleanup(err)
-        controller.error(
-          ZipError.is(err)
-            ? err
-            : zipError('ERR_ZIP_CODEC_ERROR', {
-                entryIndex,
-                offset,
-                cause: err,
-              })
-        )
+        controller.error(asZipErr(err, 'ERR_ZIP_CODEC_ERROR'))
       }
     },
     async pull(controller) {
-      if (!inflateReader) return
+      if (isDeflate && !inflateReader) return
       try {
         checkAborted(signal)
+        if (!isDeflate) {
+          const chunk = await raceSignal(nextCompressedChunk(), signal)
+          checkAborted(signal)
+          if (chunk === null) {
+            verifyEof()
+            controller.close()
+            return
+          }
+          const plain = acceptChunk(chunk)
+          if (plain.byteLength > 0) controller.enqueue(plain)
+          return
+        }
         while (true) {
-          const { value, done } = await raceSignal(inflateReader.read(), signal)
+          const { value, done } = await raceSignal(
+            /** @type {ReadableStreamDefaultReader<Uint8Array>} */ (
+              inflateReader
+            ).read(),
+            signal
+          )
           checkAborted(signal)
           if (done) {
             if (feedPromise) await feedPromise
             if (feedError !== null) throw feedError
             verifyEof()
-            inflateReader.releaseLock()
+            inflateReader?.releaseLock()
             inflateReader = null
-            if (inflateWriter) {
-              inflateWriter.releaseLock()
-              inflateWriter = null
-            }
+            inflateWriter?.releaseLock()
+            inflateWriter = null
             controller.close()
             return
           }
           if (value && value.byteLength > 0) {
-            checkChunkBudget(value.byteLength)
-            const plain = copyToPlainUint8Array(value)
-            commitChunk(plain)
-            controller.enqueue(plain)
+            controller.enqueue(acceptChunk(value))
             return
           }
         }
       } catch (err) {
-        const zipErr = ZipError.is(err)
-          ? err
-          : zipError('ERR_ZIP_CODEC_ERROR', { entryIndex, offset, cause: err })
+        const zipErr = asZipErr(err, isDeflate ? 'ERR_ZIP_CODEC_ERROR' : E_INV)
         cleanup(zipErr)
-        await onCancel?.(zipErr)
+        if (isDeflate) await onCancel?.(zipErr)
         controller.error(zipErr)
       }
     },
@@ -1021,52 +964,17 @@ async function collectStream(stream) {
  * @implements {ZipEntry}
  */
 export class ZipEntryHandle {
-  /** @readonly @type {string} */
-  name
-  /** @readonly @type {boolean} */
-  isDirectory
-  /** @readonly @type {ZipCompressionMethod} */
-  method
-  /** @readonly @type {number} */
-  flags
-  /** @readonly @type {number} */
-  crc32
-  /** @readonly @type {number} */
-  compressedSize
-  /** @readonly @type {number} */
-  uncompressedSize
-  /** @readonly @type {Date} */
-  lastModified
-  /** @readonly @type {string} */
-  comment
-  /** @readonly @type {number} */
-  externalAttributes
-  /** @readonly @type {number} */
-  localHeaderOffset
-  /** @readonly @type {boolean} */
-  isZip64
-
-  /** @type {AdaptedSource} */
-  #source
+  /** @type {ArchiveContext} */
+  #ctx
   /** @type {Uint8Array} */
   #rawName
   /** @type {number} */
   #index
-  /** @type {number} */
-  #nextBoundary
-  /** @type {ZipLimits} */
-  #limits
-  /** @type {{ decompressedBytes: number }} */
-  #budget
-  /** @type {ZipCodec} */
-  #codec
-  /** @type {AbortSignal | undefined} */
-  #signal
   /** @type {number | null} */
   #dataOffset = null
 
   /**
-   * @param {AdaptedSource} source
+   * @param {ArchiveContext} ctx
    * @param {number} index
    * @param {string} name
    * @param {Uint8Array} rawName
@@ -1080,14 +988,10 @@ export class ZipEntryHandle {
    * @param {number} externalAttributes
    * @param {number} localHeaderOffset
    * @param {boolean} isZip64
-   * @param {number} nextBoundary
-   * @param {ZipLimits} limits
-   * @param {{ decompressedBytes: number }} budget
-   * @param {ZipCodec} codec
-   * @param {AbortSignal | undefined} signal
+   * @param {number} boundary
    */
   constructor(
-    source,
+    ctx,
     index,
     name,
     rawName,
@@ -1101,71 +1005,70 @@ export class ZipEntryHandle {
     externalAttributes,
     localHeaderOffset,
     isZip64,
-    nextBoundary,
-    limits,
-    budget,
-    codec,
-    signal
+    boundary
   ) {
-    this.name = name
-    this.isDirectory = name.endsWith('/')
-    this.method = method
-    this.flags = flags
-    this.crc32 = entryCrc
-    this.compressedSize = compressedSize
-    this.uncompressedSize = uncompressedSize
-    this.lastModified = lastModified
-    this.comment = comment
-    this.externalAttributes = externalAttributes
-    this.localHeaderOffset = localHeaderOffset
-    this.isZip64 = isZip64
-    this.#source = source
-    this.#rawName = rawName
+    this.#ctx = ctx
     this.#index = index
-    this.#nextBoundary = nextBoundary
-    this.#limits = limits
-    this.#budget = budget
-    this.#codec = codec
-    this.#signal = signal
+    /** @readonly */
+    this.name = name
+    /** @readonly */
+    this.isDirectory = name.endsWith('/')
+    this.#rawName = rawName
+    /** @readonly */
+    this.method = method
+    /** @readonly */
+    this.flags = flags
+    /** @readonly */
+    this.crc32 = entryCrc
+    /** @readonly */
+    this.compressedSize = compressedSize
+    /** @readonly */
+    this.uncompressedSize = uncompressedSize
+    /** @readonly */
+    this.lastModified = lastModified
+    /** @readonly */
+    this.comment = comment
+    /** @readonly */
+    this.externalAttributes = externalAttributes
+    /** @readonly */
+    this.localHeaderOffset = localHeaderOffset
+    /** @readonly */
+    this.isZip64 = isZip64
+    /** @internal */
+    this._boundary = boundary
   }
 
-  /** @param {number} boundary */
-  _setBoundary(boundary) {
-    this.#nextBoundary = boundary
-  }
-
-  /** @returns {number} */
-  _rawNameLen() {
-    return this.#rawName.byteLength
-  }
-
-  /** @returns {number} */
-  _index() {
-    return this.#index
-  }
-
-  /**
-   * @param {ZipEntryReadOptions | undefined} options
-   * @returns {Promise<number>}
-   */
-  async #prepareRead(options) {
-    checkAborted(options?.signal ?? this.#signal)
+  /** @param {ZipEntryReadOptions | undefined} options */
+  #checkUpfront(options) {
+    checkAborted(options?.signal ?? this.#ctx.signal)
     checkEntryLimitsUpfront(
       this.method,
       this.compressedSize,
       this.uncompressedSize,
-      this.#limits,
-      this.#budget.decompressedBytes,
+      this.#ctx.limits,
+      this.#ctx.budget.decompressedBytes,
       this.#index,
       this.localHeaderOffset
     )
-    if (this.#dataOffset !== null) return this.#dataOffset
+  }
 
-    const off = this.localHeaderOffset
+  /**
+   * @param {Uint8Array} hdr
+   * @param {Uint8Array} varPart
+   * @param {Uint8Array | null} ddBuf
+   * @returns {number}
+   */
+  #verifyLocalBuffers(hdr, varPart, ddBuf) {
+    const {
+      localHeaderOffset: off,
+      compressedSize: comp,
+      uncompressedSize: uncomp,
+      crc32: expectedCrc,
+      flags,
+      method,
+      _boundary: boundary,
+    } = this
     const idx = this.#index
-    if (off + LFH_LEN > this.#nextBoundary) throw fail(E_OVERLAP, off, idx)
-
-    const hdr = await readRange(this.#source, off, LFH_LEN)
     if (readU32(hdr, 0) !== SIG_LOCAL_FILE_HEADER) throw fail(E_INV, off, idx)
 
     const lfhFlags = readU16(hdr, 6)
@@ -1177,23 +1080,16 @@ export class ZipEntryHandle {
     const lfhExtraLen = readU16(hdr, 28)
 
     if (
-      lfhMethod !== this.method ||
-      (lfhFlags & ~0x0006) !== (this.flags & ~0x0006) ||
+      lfhMethod !== method ||
+      (lfhFlags & ~0x0006) !== (flags & ~0x0006) ||
       lfhNameLen !== this.#rawName.byteLength
     ) {
       throw fail(E_MISMATCH, off, idx)
     }
 
     const dataOffset = off + LFH_LEN + lfhNameLen + lfhExtraLen
-    if (dataOffset + this.compressedSize > this.#nextBoundary) {
-      throw fail(E_OVERLAP, off, idx)
-    }
+    if (dataOffset + comp > boundary) throw fail(E_OVERLAP, off, idx)
 
-    const varPart = await readRange(
-      this.#source,
-      off + LFH_LEN,
-      lfhNameLen + lfhExtraLen
-    )
     const lfhName = varPart.subarray(0, lfhNameLen)
     if (!bytesEqual(lfhName, this.#rawName)) throw fail(E_MISMATCH, off, idx)
 
@@ -1204,10 +1100,8 @@ export class ZipEntryHandle {
             lfhNameLen,
             lfhExtraLen,
             true,
-            lfhUncomp === UINT32_MAX,
-            lfhComp === UINT32_MAX,
-            false,
-            false,
+            (lfhUncomp === UINT32_MAX ? 1 : 0) |
+              (lfhComp === UINT32_MAX ? 2 : 0),
             lfhName,
             (lfhFlags & FLAG_UTF8) !== 0,
             off
@@ -1215,65 +1109,128 @@ export class ZipEntryHandle {
         : null
 
     if (extra !== null) {
-      if (extra.uncompressedSize !== undefined) {
-        lfhUncomp = extra.uncompressedSize
-      }
-      if (extra.compressedSize !== undefined) lfhComp = extra.compressedSize
-      // Cross-check local 0x7075 Unicode Path override against central entry name
-      if (extra.unicodeName !== null) {
-        const localUnicode = normalizeEntryName(extra.unicodeName, {
-          maxNameBytes: this.#limits.maxNameBytes,
-        })
-        if (localUnicode !== this.name) throw fail(E_MISMATCH, off, idx)
+      lfhUncomp = extra.uncompressedSize ?? lfhUncomp
+      lfhComp = extra.compressedSize ?? lfhComp
+      if (
+        extra.unicodeName !== null &&
+        normalizeEntryName(extra.unicodeName, {
+          maxNameBytes: this.#ctx.limits.maxNameBytes,
+        }) !== this.name
+      ) {
+        throw fail(E_MISMATCH, off, idx)
       }
     }
 
-    if ((this.flags & FLAG_DATA_DESCRIPTOR) === 0) {
-      if (
-        lfhCrc !== this.crc32 ||
-        lfhComp !== this.compressedSize ||
-        lfhUncomp !== this.uncompressedSize
-      ) {
-        throw fail(E_MISMATCH, off, idx)
-      }
-    } else {
-      if (
-        (lfhCrc !== 0 && lfhCrc !== this.crc32) ||
-        (lfhComp !== 0 && lfhComp !== this.compressedSize) ||
-        (lfhUncomp !== 0 && lfhUncomp !== this.uncompressedSize)
-      ) {
-        throw fail(E_MISMATCH, off, idx)
-      }
-      // Verify trailing bit-3 data descriptor and include it in overlap check
+    const isDd = (flags & FLAG_DATA_DESCRIPTOR) !== 0
+    if (
+      (lfhCrc !== expectedCrc && (!isDd || lfhCrc !== 0)) ||
+      (lfhComp !== comp && (!isDd || lfhComp !== 0)) ||
+      (lfhUncomp !== uncomp && (!isDd || lfhUncomp !== 0))
+    ) {
+      throw fail(E_MISMATCH, off, idx)
+    }
+    if (isDd) {
       const ddIsZip64 =
-        (extra?.hasZip64 ?? false) ||
-        this.compressedSize >= UINT32_MAX ||
-        this.uncompressedSize >= UINT32_MAX
-      const ddOffset = dataOffset + this.compressedSize
-      const avail = this.#nextBoundary - ddOffset
-      const minDdLen = ddIsZip64 ? 20 : 12
-      const maxDdLen = ddIsZip64 ? 24 : 16
-      if (avail < minDdLen) throw fail(E_OVERLAP, off, idx)
-
-      const ddBuf = await readRange(
-        this.#source,
-        ddOffset,
-        Math.min(avail, maxDdLen)
-      )
+        (extra?.hasZip64 ?? false) || comp >= UINT32_MAX || uncomp >= UINT32_MAX
+      const ddOffset = dataOffset + comp
+      if (ddBuf === null || ddBuf.byteLength < (ddIsZip64 ? 20 : 12)) {
+        throw fail(E_OVERLAP, off, idx)
+      }
       const ddLen = verifyDataDescriptor(
         ddBuf,
         ddIsZip64,
-        this.crc32,
-        this.compressedSize,
-        this.uncompressedSize,
+        expectedCrc,
+        comp,
+        uncomp,
         ddOffset,
         idx
       )
-      if (ddOffset + ddLen > this.#nextBoundary) throw fail(E_OVERLAP, off, idx)
+      if (ddOffset + ddLen > boundary) throw fail(E_OVERLAP, off, idx)
     }
 
     this.#dataOffset = dataOffset
     return dataOffset
+  }
+
+  /**
+   * @param {Uint8Array} mem
+   * @param {ZipEntryReadOptions | undefined} options
+   * @returns {number}
+   */
+  #prepareReadSync(mem, options) {
+    this.#checkUpfront(options)
+    if (this.#dataOffset !== null) return this.#dataOffset
+    const off = this.localHeaderOffset
+    const boundary = this._boundary
+    if (off + LFH_LEN > boundary) throw fail(E_OVERLAP, off, this.#index)
+    const hdr = mem.subarray(off, off + LFH_LEN)
+    const varEnd = off + LFH_LEN + readU16(hdr, 26) + readU16(hdr, 28)
+    if (varEnd > boundary) throw fail(E_OVERLAP, off, this.#index)
+    const ddStart = varEnd + this.compressedSize
+    const ddBuf =
+      (this.flags & FLAG_DATA_DESCRIPTOR) !== 0 && ddStart <= boundary
+        ? mem.subarray(ddStart, Math.min(boundary, ddStart + 24))
+        : null
+    return this.#verifyLocalBuffers(
+      hdr,
+      mem.subarray(off + LFH_LEN, varEnd),
+      ddBuf
+    )
+  }
+
+  /**
+   * @param {ZipEntryReadOptions | undefined} options
+   * @returns {Promise<number>}
+   */
+  async #prepareReadAsync(options) {
+    this.#checkUpfront(options)
+    if (this.#dataOffset !== null) return this.#dataOffset
+    const src = this.#ctx.source
+    const off = this.localHeaderOffset
+    const boundary = this._boundary
+    if (off + LFH_LEN > boundary) throw fail(E_OVERLAP, off, this.#index)
+    const hdr = await src.read(off, LFH_LEN)
+    const varLen = readU16(hdr, 26) + readU16(hdr, 28)
+    const varEnd = off + LFH_LEN + varLen
+    if (varEnd > boundary) throw fail(E_OVERLAP, off, this.#index)
+    const varPart = await src.read(off + LFH_LEN, varLen)
+    /** @type {Uint8Array | null} */
+    let ddBuf = null
+    if ((this.flags & FLAG_DATA_DESCRIPTOR) !== 0) {
+      const ddStart = varEnd + this.compressedSize
+      const avail = boundary - ddStart
+      if (avail < 12) throw fail(E_OVERLAP, off, this.#index)
+      ddBuf = await src.read(ddStart, Math.min(avail, 24))
+    }
+    return this.#verifyLocalBuffers(hdr, varPart, ddBuf)
+  }
+
+  /**
+   * @internal
+   * @param {Uint8Array} mem
+   * @param {ZipEntryReadOptions | undefined} options
+   * @returns {Uint8Array<ArrayBuffer>}
+   */
+  _readStoreSync(mem, options) {
+    const dataOffset = this.#prepareReadSync(mem, options)
+    const slice = mem.subarray(dataOffset, dataOffset + this.compressedSize)
+    const off = this.localHeaderOffset
+    const idx = this.#index
+    if (slice.byteLength !== this.uncompressedSize) {
+      throw fail('ERR_ZIP_SIZE_MISMATCH', off, idx)
+    }
+    if (crc32(slice) !== this.crc32) {
+      throw fail('ERR_ZIP_CRC_MISMATCH', off, idx)
+    }
+    const { budget, limits } = this.#ctx
+    if (
+      budget.decompressedBytes + slice.byteLength >
+      limits.maxDecompressedBytes
+    ) {
+      throw fail(E_LIMIT, off, idx, 'maxDecompressedBytes')
+    }
+    budget.decompressedBytes += slice.byteLength
+    return copyToPlainUint8Array(slice)
   }
 
   /**
@@ -1282,33 +1239,14 @@ export class ZipEntryHandle {
    * @param {ZipEntryReadOptions} [options]
    * @returns {Promise<Uint8Array<ArrayBuffer>>}
    */
-  async bytes(options) {
-    const dataOffset = await this.#prepareRead(options)
-    if (this.method === COMPRESSION_METHOD.STORE) {
-      const slice = await readRange(
-        this.#source,
-        dataOffset,
-        this.compressedSize
-      )
-      if (slice.byteLength !== this.uncompressedSize) {
-        throw fail('ERR_ZIP_SIZE_MISMATCH', this.localHeaderOffset, this.#index)
+  bytes(options) {
+    const mem = this.#ctx.source.memory
+    if (this.method === COMPRESSION_METHOD.STORE && mem !== null) {
+      try {
+        return Promise.resolve(this._readStoreSync(mem, options))
+      } catch (err) {
+        return Promise.reject(err)
       }
-      if (crc32(slice) !== this.crc32) {
-        throw fail('ERR_ZIP_CRC_MISMATCH', this.localHeaderOffset, this.#index)
-      }
-      if (
-        this.#budget.decompressedBytes + slice.byteLength >
-        this.#limits.maxDecompressedBytes
-      ) {
-        throw fail(
-          E_LIMIT,
-          this.localHeaderOffset,
-          this.#index,
-          'maxDecompressedBytes'
-        )
-      }
-      this.#budget.decompressedBytes += slice.byteLength
-      return copyToPlainUint8Array(slice)
     }
     return collectStream(this.stream(options))
   }
@@ -1335,30 +1273,39 @@ export class ZipEntryHandle {
    * @returns {ReadableStream<Uint8Array<ArrayBuffer>>}
    */
   stream(options) {
+    const src = this.#ctx.source
     let remaining = this.compressedSize
     let cursor = -1
 
-    return createVerifiedEntryStream({
-      method: this.method,
-      compressedSize: this.compressedSize,
-      uncompressedSize: this.uncompressedSize,
-      expectedCrc32: this.crc32,
-      entryIndex: this.#index,
-      offset: this.localHeaderOffset,
-      limits: this.#limits,
-      budget: this.#budget,
-      codec: options?.codec ?? this.#codec,
-      signal: options?.signal ?? this.#signal,
-      nextCompressedChunk: async () => {
-        if (cursor === -1) cursor = await this.#prepareRead(options)
+    return createVerifiedEntryStream(
+      this.method,
+      this.compressedSize,
+      this.uncompressedSize,
+      this.crc32,
+      this.#index,
+      this.localHeaderOffset,
+      this.#ctx.limits,
+      this.#ctx.budget,
+      options?.codec ?? this.#ctx.codec,
+      options?.signal ?? this.#ctx.signal,
+      async () => {
+        if (cursor === -1) {
+          cursor =
+            src.memory === null
+              ? await this.#prepareReadAsync(options)
+              : this.#prepareReadSync(src.memory, options)
+        }
         if (remaining <= 0) return null
         const len = Math.min(remaining, READ_CHUNK)
-        const chunk = await readRange(this.#source, cursor, len)
+        const chunk =
+          src.memory === null
+            ? await src.read(cursor, len)
+            : src.memory.subarray(cursor, cursor + len)
         cursor += len
         remaining -= len
         return chunk
-      },
-    })
+      }
+    )
   }
 }
 
@@ -1368,30 +1315,26 @@ export class ZipEntryHandle {
  * @implements {ZipArchive}
  */
 export class ZipArchiveHandle {
-  /** @type {readonly ZipEntry[]} */
-  entries
-  /** @type {string} */
-  comment
-  /** @type {number} */
-  size
-  /** @type {boolean} */
-  isZip64
   /** @type {Map<string, ZipEntry>} */
   #byName
 
   /**
-   * @param {ZipEntry[]} entries
+   * @param {ZipEntryHandle[]} entries
    * @param {Map<string, ZipEntry>} byName
    * @param {string} comment
    * @param {number} size
    * @param {boolean} isZip64
+   * @param {Uint8Array | null} memory
    */
-  constructor(entries, byName, comment, size, isZip64) {
+  constructor(entries, byName, comment, size, isZip64, memory) {
+    /** @type {readonly ZipEntry[]} */
     this.entries = Object.freeze(entries)
     this.#byName = byName
     this.comment = comment
     this.size = size
     this.isZip64 = isZip64
+    /** @internal */
+    this._memory = memory
   }
 
   /** @param {string} name */
@@ -1413,34 +1356,39 @@ export class ZipArchiveHandle {
 export { ZipArchiveHandle as ZipArchive, ZipEntryHandle as ZipEntry }
 
 /**
- * Open and index a ZIP archive via its Central Directory without unpacking
- * entry payloads.
- *
- * @param {ZipReadSource} source
- * @param {ZipReadOptions} [options]
- * @returns {Promise<ZipArchiveHandle>}
+ * @param {AdaptedSource} adapted
+ * @param {ParsedEocd} eocd
+ * @param {Uint8Array} cdBytes
+ * @param {ZipLimits} limits
+ * @param {ZipCodec} codec
+ * @param {boolean} allowCaseCollisions
+ * @param {boolean} strictUtf8
+ * @param {AbortSignal | undefined} signal
+ * @returns {ZipArchiveHandle}
  */
-export async function openZip(source, options) {
-  const signal = options?.signal
-  checkAborted(signal)
-
-  const limits = resolveLimits(options?.limits)
-  const codec = options?.codec ?? defaultZipCodec
-  const strictUtf8 = options?.strictUtf8 ?? false
-
-  const adapted = adaptReadSource(source)
-  const eocd = await parseEocd(adapted, limits, strictUtf8)
-  checkAborted(signal)
-
-  const cdBytes =
-    eocd.cdSize === 0
-      ? new Uint8Array(0)
-      : await readRange(adapted, eocd.cdOffset, eocd.cdSize)
-
-  const tracker = new EntryNameTracker(options?.allowCaseCollisions ?? false)
-  const budget = { decompressedBytes: 0 }
+function buildArchiveFromCd(
+  adapted,
+  eocd,
+  cdBytes,
+  limits,
+  codec,
+  allowCaseCollisions,
+  strictUtf8,
+  signal
+) {
+  /** @type {ArchiveContext} */
+  const ctx = {
+    source: adapted,
+    limits,
+    budget: { decompressedBytes: 0 },
+    codec,
+    signal,
+  }
+  const tracker = new EntryNameTracker(allowCaseCollisions)
   /** @type {ZipEntryHandle[]} */
   const entries = new Array(eocd.totalEntries)
+  /** @type {{ entry: ZipEntryHandle, index: number, minSpan: number }[]} */
+  const spans = new Array(eocd.totalEntries)
   /** @type {Map<string, ZipEntry>} */
   const byName = new Map()
   let pos = 0
@@ -1474,26 +1422,22 @@ export async function openZip(source, options) {
     if (entryEnd > cdBytes.byteLength) throw fail(E_TRUNC, off, i)
 
     const rawName = cdBytes.subarray(varStart, varStart + nameLen)
-    const resolved = resolveHeaderFields({
-      isLocal: false,
+    const resolved = resolveHeaderFields(
+      false,
+      cdBytes,
+      pos + 8,
       method,
       flags,
-      rawComp: readU32(cdBytes, pos + 20),
-      rawUncomp: readU32(cdBytes, pos + 24),
-      rawOffset: readU32(cdBytes, pos + 42),
-      rawDisk: readU16(cdBytes, pos + 34),
       rawName,
-      extraBuf: cdBytes,
-      extraStart: varStart + nameLen,
+      cdBytes,
+      varStart + nameLen,
       extraLen,
-      dosDate: readU16(cdBytes, pos + 14),
-      dosTime: readU16(cdBytes, pos + 12),
-      strictUtf8,
       limits,
+      strictUtf8,
       tracker,
-      offset: off,
-      entryIndex: i,
-    })
+      off,
+      i
+    )
 
     const comment =
       commentLen === 0
@@ -1507,7 +1451,7 @@ export async function openZip(source, options) {
           )
 
     const handle = new ZipEntryHandle(
-      adapted,
+      ctx,
       i,
       resolved.name,
       rawName,
@@ -1521,47 +1465,41 @@ export async function openZip(source, options) {
       readU32(cdBytes, pos + 38),
       resolved.localHeaderOffset,
       resolved.isZip64,
-      eocd.cdOffset,
-      limits,
-      budget,
-      codec,
-      signal
+      eocd.cdOffset
     )
     entries[i] = handle
     byName.set(handle.name, handle)
+    const minDd =
+      (flags & FLAG_DATA_DESCRIPTOR) === 0
+        ? 0
+        : resolved.compressedSize >= UINT32_MAX ||
+            resolved.uncompressedSize >= UINT32_MAX
+          ? 20
+          : 12
+    spans[i] = {
+      entry: handle,
+      index: i,
+      minSpan: LFH_LEN + nameLen + resolved.compressedSize + minDd,
+    }
     pos = entryEnd
   }
 
   if (pos !== cdBytes.byteLength) throw fail(E_INV, eocd.cdOffset + pos)
 
-  if (entries.length > 0) {
-    const sorted = entries
-      .slice()
-      .sort((a, b) => a.localHeaderOffset - b.localHeaderOffset)
+  if (spans.length > 0) {
+    spans.sort((a, b) => a.entry.localHeaderOffset - b.entry.localHeaderOffset)
 
-    for (let i = 0; i < sorted.length; i++) {
-      const e = sorted[i]
+    for (let i = 0; i < spans.length; i++) {
+      const s = spans[i]
+      const off = s.entry.localHeaderOffset
       const nextBoundary =
-        i + 1 < sorted.length ? sorted[i + 1].localHeaderOffset : eocd.cdOffset
-      const minDd =
-        (e.flags & FLAG_DATA_DESCRIPTOR) === 0
-          ? 0
-          : e.compressedSize >= UINT32_MAX || e.uncompressedSize >= UINT32_MAX
-            ? 20
-            : 12
-      if (
-        e.localHeaderOffset < 0 ||
-        e.localHeaderOffset >= nextBoundary ||
-        e.localHeaderOffset +
-          LFH_LEN +
-          e._rawNameLen() +
-          e.compressedSize +
-          minDd >
-          nextBoundary
-      ) {
-        throw fail(E_OVERLAP, e.localHeaderOffset, e._index())
+        i + 1 < spans.length
+          ? spans[i + 1].entry.localHeaderOffset
+          : eocd.cdOffset
+      if (off < 0 || off >= nextBoundary || off + s.minSpan > nextBoundary) {
+        throw fail(E_OVERLAP, off, s.index)
       }
-      e._setBoundary(nextBoundary)
+      s.entry._boundary = nextBoundary
     }
   }
 
@@ -1570,7 +1508,47 @@ export async function openZip(source, options) {
     byName,
     eocd.comment,
     adapted.size,
-    eocd.isZip64
+    eocd.isZip64,
+    adapted.memory
+  )
+}
+
+/**
+ * Open and index a ZIP archive via its Central Directory without unpacking
+ * entry payloads. Runs synchronously inside a single resolved Promise when
+ * backed by an in-memory `Uint8Array` or `ArrayBuffer`.
+ *
+ * @param {ZipReadSource} source
+ * @param {ZipReadOptions} [options]
+ * @returns {Promise<ZipArchiveHandle>}
+ */
+export async function openZip(source, options) {
+  const signal = options?.signal
+  checkAborted(signal)
+
+  const limits = resolveLimits(options?.limits)
+  const codec = options?.codec ?? defaultZipCodec
+  const allowCaseCollisions = options?.allowCaseCollisions ?? false
+  const strictUtf8 = options?.strictUtf8 ?? false
+  const adapted = adaptReadSource(source)
+
+  const eocd = await parseEocd(adapted, limits, strictUtf8)
+  checkAborted(signal)
+  const cdBytes =
+    eocd.cdSize === 0
+      ? new Uint8Array(0)
+      : adapted.memory === null
+        ? await adapted.read(eocd.cdOffset, eocd.cdSize)
+        : adapted.memory.subarray(eocd.cdOffset, eocd.cdOffset + eocd.cdSize)
+  return buildArchiveFromCd(
+    adapted,
+    eocd,
+    cdBytes,
+    limits,
+    codec,
+    allowCaseCollisions,
+    strictUtf8,
+    signal
   )
 }
 
@@ -1601,182 +1579,16 @@ export async function unzip(source, options) {
 
   /** @type {Record<string, Uint8Array<ArrayBuffer>>} */
   const out = {}
+  const mem = archive._memory
+  const entryOpts = options?.signal ? { signal: options.signal } : undefined
   for (const entry of archive.entries) {
-    setSafeProp(out, entry.name, await entry.bytes({ signal: options?.signal }))
+    const bytes =
+      mem !== null && entry.method === COMPRESSION_METHOD.STORE
+        ? /** @type {ZipEntryHandle} */ (entry)._readStoreSync(mem, entryOpts)
+        : await entry.bytes(entryOpts)
+    setSafeProp(out, entry.name, bytes)
   }
   return out
-}
-
-/**
- * Pull-based O(chunk) byte reader over any `ZipStreamSource` with O(1)-memory
- * `AbortSignal` interruption and guaranteed stream lock release.
- */
-class StreamByteReader {
-  /** @type {ReadableStreamDefaultReader<Uint8Array> | null} */
-  #reader = null
-  /** @type {AsyncIterator<Uint8Array> | Iterator<Uint8Array> | null} */
-  #iter = null
-  /** @type {Uint8Array | null} */
-  #buf = null
-  #pos = 0
-  #eof = false
-  #abortGate = new AbortGate()
-  /** @type {Promise<void> | null} */
-  #cancelPromise = null
-  bytesRead = 0
-
-  /** @param {ZipStreamSource} source */
-  constructor(source) {
-    if (ArrayBuffer.isView(source)) {
-      this.#buf = asPlainView(source)
-      this.#eof = true
-    } else if (
-      typeof ReadableStream !== 'undefined' &&
-      source instanceof ReadableStream
-    ) {
-      this.#reader = source.getReader()
-    } else if (typeof source === 'object' && source !== null) {
-      if (Symbol.asyncIterator in source) {
-        this.#iter = source[Symbol.asyncIterator]()
-      } else if (Symbol.iterator in source) {
-        this.#iter = source[Symbol.iterator]()
-      } else {
-        throw zipError('ERR_ZIP_INVALID_OPTIONS')
-      }
-    } else {
-      throw zipError('ERR_ZIP_INVALID_OPTIONS')
-    }
-  }
-
-  #releaseReader() {
-    if (this.#reader) {
-      this.#reader.releaseLock()
-      this.#reader = null
-    }
-  }
-
-  /** @param {unknown} err */
-  abort(err) {
-    if (this.#abortGate.error !== null) return
-    this.#buf = null
-    this.#eof = true
-    this.#abortGate.trigger(err)
-    if (this.#reader) {
-      const r = this.#reader
-      this.#reader = null
-      this.#cancelPromise = r
-        .cancel(err)
-        .catch(noop)
-        .finally(() => r.releaseLock())
-    }
-  }
-
-  /**
-   * @param {number} maxLen
-   * @returns {Promise<Uint8Array | null>}
-   */
-  async readUpTo(maxLen) {
-    if (this.#abortGate.error !== null) throw this.#abortGate.error
-    if (maxLen <= 0) return new Uint8Array(0)
-    while (this.#buf === null || this.#pos >= this.#buf.byteLength) {
-      if (this.#abortGate.error !== null) throw this.#abortGate.error
-      if (this.#eof) return null
-      const pending = this.#reader
-        ? this.#reader.read()
-        : this.#iter
-          ? Promise.resolve(this.#iter.next())
-          : null
-      if (pending === null) {
-        this.#eof = true
-        return null
-      }
-      const res = await this.#abortGate.race(pending)
-      if (res.done) {
-        this.#eof = true
-        this.#releaseReader()
-        return null
-      }
-      const view = asPlainView(res.value)
-      if (view.byteLength > 0) {
-        this.#buf = view
-        this.#pos = 0
-      }
-    }
-    const take = Math.min(this.#buf.byteLength - this.#pos, maxLen)
-    const slice = this.#buf.subarray(this.#pos, this.#pos + take)
-    this.#pos += take
-    this.bytesRead += take
-    if (this.#pos >= this.#buf.byteLength) {
-      this.#buf = null
-      this.#pos = 0
-    }
-    return slice
-  }
-
-  /**
-   * @param {number} length
-   * @returns {Promise<Uint8Array>}
-   */
-  async readExact(length) {
-    if (length === 0) return new Uint8Array(0)
-    const first = await this.readUpTo(length)
-    if (first === null) throw fail(E_TRUNC, this.bytesRead)
-    if (first.byteLength === length) return first
-    const out = new Uint8Array(length)
-    out.set(first, 0)
-    let filled = first.byteLength
-    while (filled < length) {
-      const next = await this.readUpTo(length - filled)
-      if (next === null) throw fail(E_TRUNC, this.bytesRead)
-      out.set(next, filled)
-      filled += next.byteLength
-    }
-    return out
-  }
-
-  /** @param {number} length */
-  async skipExact(length) {
-    let rem = length
-    while (rem > 0) {
-      const chunk = await this.readUpTo(rem)
-      if (chunk === null) throw fail(E_TRUNC, this.bytesRead)
-      rem -= chunk.byteLength
-    }
-  }
-
-  async close() {
-    this.#buf = null
-    this.#eof = true
-    if (this.#cancelPromise !== null) {
-      const cp = this.#cancelPromise
-      this.#cancelPromise = null
-      await cp
-    }
-    if (this.#reader) {
-      const r = this.#reader
-      this.#reader = null
-      try {
-        await r.cancel().catch(noop)
-      } finally {
-        r.releaseLock()
-      }
-    } else if (this.#iter && typeof this.#iter.return === 'function') {
-      const ret = this.#iter.return.bind(this.#iter)
-      this.#iter = null
-      if (this.#abortGate.error === null) {
-        try {
-          await ret()
-        } catch {
-          // Ignore cleanup errors on iterator return
-        }
-      } else {
-        // Do not hang behind a stalled async-generator next() on abort.
-        Promise.resolve()
-          .then(() => ret())
-          .catch(noop)
-      }
-    }
-  }
 }
 
 /**
@@ -1797,9 +1609,76 @@ export async function* readZipStream(source, options) {
   const codec = options?.codec ?? defaultZipCodec
   const strictUtf8 = options?.strictUtf8 ?? false
 
-  const byteReader = new StreamByteReader(source)
+  const abortGate = new AbortGate()
+  /** @type {Uint8Array | null} */
+  let buf = ArrayBuffer.isView(source) ? asPlainView(source) : null
+  let puller = ArrayBuffer.isView(source)
+    ? null
+    : openPullSource(source, abortGate)
+  let bufPos = 0
+  let eof = buf !== null
+  let bytesRead = 0
+
+  /**
+   * @param {number} maxLen
+   * @returns {Promise<Uint8Array | null>}
+   */
+  async function readUpTo(maxLen) {
+    if (abortGate.error !== null) throw abortGate.error
+    if (maxLen <= 0) return new Uint8Array(0)
+    while (buf === null || bufPos >= buf.byteLength) {
+      if (abortGate.error !== null) throw abortGate.error
+      if (eof || puller === null) return null
+      const res = await puller.next()
+      if (res.done) {
+        eof = true
+        return null
+      }
+      const view = asPlainView(res.value)
+      if (view.byteLength > 0) {
+        buf = view
+        bufPos = 0
+      }
+    }
+    const take = Math.min(buf.byteLength - bufPos, maxLen)
+    const slice = buf.subarray(bufPos, bufPos + take)
+    bufPos += take
+    bytesRead += take
+    if (bufPos >= buf.byteLength) {
+      buf = null
+      bufPos = 0
+    }
+    return slice
+  }
+
+  /**
+   * @param {number} length
+   * @returns {Promise<Uint8Array>}
+   */
+  async function readExact(length) {
+    if (length === 0) return new Uint8Array(0)
+    const first = await readUpTo(length)
+    if (first === null) throw fail(E_TRUNC, bytesRead)
+    if (first.byteLength === length) return first
+    const out = new Uint8Array(length)
+    out.set(first, 0)
+    let filled = first.byteLength
+    while (filled < length) {
+      const next = await readUpTo(length - filled)
+      if (next === null) throw fail(E_TRUNC, bytesRead)
+      out.set(next, filled)
+      filled += next.byteLength
+    }
+    return out
+  }
+
   const onAbort = () => {
-    byteReader.abort(zipError('ERR_ZIP_ABORTED', { cause: signal?.reason }))
+    if (abortGate.error !== null) return
+    const err = zipError('ERR_ZIP_ABORTED', { cause: signal?.reason })
+    buf = null
+    eof = true
+    abortGate.trigger(err)
+    puller?.close(err)
   }
   signal?.addEventListener('abort', onAbort, { once: true })
 
@@ -1810,8 +1689,8 @@ export async function* readZipStream(source, options) {
   try {
     while (true) {
       checkAborted(signal)
-      const off = byteReader.bytesRead
-      const sig = readU32(await byteReader.readExact(4), 0)
+      const off = bytesRead
+      const sig = readU32(await readExact(4), 0)
 
       if (
         sig === SIG_CENTRAL_DIR_HEADER ||
@@ -1825,52 +1704,44 @@ export async function* readZipStream(source, options) {
         throw fail(E_LIMIT, off, entryIndex, 'maxEntries')
       }
 
-      // Extract all scalar fields before any subsequent readExact so a caller
-      // that reuses a single scratch Uint8Array across stream yields cannot
-      // overwrite `hdr`.
-      const hdr = await byteReader.readExact(LFH_LEN - 4)
+      const hdr = copyToPlainUint8Array(await readExact(LFH_LEN - 4))
       const flags = readU16(hdr, 2)
-      const rawMethod = readU16(hdr, 4)
-      const dosTime = readU16(hdr, 6)
-      const dosDate = readU16(hdr, 8)
-      const expectedCrc = readU32(hdr, 10)
-      const rawComp = readU32(hdr, 14)
-      const rawUncomp = readU32(hdr, 18)
-      const nameLen = readU16(hdr, 22)
-      const extraLen = readU16(hdr, 24)
-
-      const method = validateFlagsAndMethod(flags, rawMethod, off, entryIndex)
+      const method = validateFlagsAndMethod(
+        flags,
+        readU16(hdr, 4),
+        off,
+        entryIndex
+      )
       if ((flags & FLAG_DATA_DESCRIPTOR) !== 0) {
         throw fail('ERR_ZIP_UNSUPPORTED_STREAM_DESCRIPTOR', off, entryIndex)
       }
+      const expectedCrc = readU32(hdr, 10)
+      const nameLen = readU16(hdr, 22)
+      const extraLen = readU16(hdr, 24)
       if (nameLen > limits.maxNameBytes) {
         throw fail(E_LIMIT, off, entryIndex, 'maxNameBytes')
       }
 
-      const rawName = copyToPlainUint8Array(await byteReader.readExact(nameLen))
+      const rawName = copyToPlainUint8Array(await readExact(nameLen))
       const extraBytes =
-        extraLen > 0 ? await byteReader.readExact(extraLen) : new Uint8Array(0)
+        extraLen > 0 ? await readExact(extraLen) : new Uint8Array(0)
 
-      const resolved = resolveHeaderFields({
-        isLocal: true,
+      const resolved = resolveHeaderFields(
+        true,
+        hdr,
+        2,
         method,
         flags,
-        rawComp,
-        rawUncomp,
-        rawOffset: 0,
-        rawDisk: 0,
         rawName,
-        extraBuf: extraBytes,
-        extraStart: 0,
+        extraBytes,
+        0,
         extraLen,
-        dosDate,
-        dosTime,
-        strictUtf8,
         limits,
+        strictUtf8,
         tracker,
-        offset: off,
-        entryIndex,
-      })
+        off,
+        entryIndex
+      )
 
       const idx = entryIndex++
       /** @type {'unread' | 'streaming' | 'consumed'} */
@@ -1900,49 +1771,44 @@ export async function* readZipStream(source, options) {
         )
         state = 'streaming'
 
-        return createVerifiedEntryStream({
+        return createVerifiedEntryStream(
           method,
-          compressedSize: resolved.compressedSize,
-          uncompressedSize: resolved.uncompressedSize,
-          expectedCrc32: expectedCrc,
-          entryIndex: idx,
-          offset: off,
+          resolved.compressedSize,
+          resolved.uncompressedSize,
+          expectedCrc,
+          idx,
+          off,
           limits,
           budget,
-          codec: entryOpts?.codec ?? codec,
-          signal: entryOpts?.signal ?? signal,
-          async nextCompressedChunk() {
+          entryOpts?.codec ?? codec,
+          entryOpts?.signal ?? signal,
+          async () => {
             if (remaining <= 0) {
               state = 'consumed'
               return null
             }
-            const readP = byteReader.readUpTo(Math.min(remaining, READ_CHUNK))
-            const settled = readP.then(
-              (chunk) => {
-                if (chunk !== null) {
-                  remaining -= chunk.byteLength
-                  if (remaining === 0) state = 'consumed'
-                }
-              },
-              () => {
-                // Error surfaced by `await readP` below
+            const readP = readUpTo(Math.min(remaining, READ_CHUNK))
+            const settled = readP.then((chunk) => {
+              if (chunk !== null) {
+                remaining -= chunk.byteLength
+                if (remaining === 0) state = 'consumed'
               }
-            )
+            }, noop)
             inFlightRead = settled
             try {
               const chunk = await readP
-              if (chunk === null) throw fail(E_TRUNC, byteReader.bytesRead, idx)
+              if (chunk === null) throw fail(E_TRUNC, bytesRead, idx)
               await settled
               return chunk
             } finally {
               if (inFlightRead === settled) inFlightRead = null
             }
           },
-          async onCancel() {
+          async () => {
             if (inFlightRead !== null) await inFlightRead
             state = remaining === 0 ? 'consumed' : 'unread'
-          },
-        })
+          }
+        )
       }
 
       const drain = () => {
@@ -1956,9 +1822,10 @@ export async function* readZipStream(source, options) {
           const cur = getState()
           if (cur === 'consumed') return
           if (cur === 'streaming') throw fail(E_STATE, off, idx)
-          if (remaining > 0) {
-            await byteReader.skipExact(remaining)
-            remaining = 0
+          while (remaining > 0) {
+            const chunk = await readUpTo(remaining)
+            if (chunk === null) throw fail(E_TRUNC, bytesRead)
+            remaining -= chunk.byteLength
           }
           state = 'consumed'
         })()
@@ -1997,7 +1864,11 @@ export async function* readZipStream(source, options) {
     }
   } finally {
     signal?.removeEventListener('abort', onAbort)
-    await byteReader.close()
+    buf = null
+    eof = true
+    const p = puller
+    puller = null
+    if (p !== null) await p.close(abortGate.error ?? undefined)
   }
 }
 

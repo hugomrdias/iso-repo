@@ -7,8 +7,6 @@
 
 import { zipError } from './errors.js'
 
-const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER)
-
 /**
  * Return a plain `Uint8Array` view (never a Node `Buffer` or subclass) over an
  * `ArrayBufferView` or `ArrayBuffer` without copying when possible.
@@ -26,11 +24,7 @@ export function asPlainView(input) {
     }
     return new Uint8Array(input.buffer, input.byteOffset, input.byteLength)
   }
-  throw zipError(
-    'ERR_ZIP_INVALID_OPTIONS',
-    undefined,
-    'Expected a Uint8Array, ArrayBuffer, or ArrayBufferView'
-  )
+  throw zipError('ERR_ZIP_INVALID_OPTIONS')
 }
 
 /**
@@ -142,17 +136,14 @@ export function readI32(buf, offset) {
  * @returns {number}
  */
 export function readU64Safe(buf, offset, archiveOffset) {
-  const lo = BigInt(readU32(buf, offset))
-  const hi = BigInt(readU32(buf, offset + 4))
-  const value = (hi << 32n) | lo
-  if (value > MAX_SAFE_BIGINT) {
-    throw zipError(
-      'ERR_ZIP_INVALID_ARCHIVE',
-      { offset: archiveOffset ?? offset },
-      'ZIP64 integer exceeds JavaScript safe integer range'
-    )
+  const lo = readU32(buf, offset)
+  const hi = readU32(buf, offset + 4)
+  if (hi > 0x1fffff) {
+    throw zipError('ERR_ZIP_INVALID_ARCHIVE', {
+      offset: archiveOffset ?? offset,
+    })
   }
-  return Number(value)
+  return hi * 0x100000000 + lo
 }
 
 /**
@@ -189,9 +180,8 @@ export function writeU32(buf, offset, value) {
  * @param {number} value
  */
 export function writeU64(buf, offset, value) {
-  const big = BigInt(value)
-  writeU32(buf, offset, Number(big & 0xffffffffn))
-  writeU32(buf, offset + 4, Number((big >> 32n) & 0xffffffffn))
+  writeU32(buf, offset, value >>> 0)
+  writeU32(buf, offset + 4, Math.floor(value / 0x100000000) >>> 0)
 }
 
 /**
@@ -308,4 +298,90 @@ export function raceSignal(promise, signal) {
       }
     )
   })
+}
+
+/**
+ * Unified pull adapter for `ReadableStream<T>`, `AsyncIterable<T>`, and
+ * `Iterable<T>` with guaranteed lock release, `AbortGate` racing, and
+ * non-blocking cleanup on abort (never awaits `it.return()` behind a stalled
+ * async generator).
+ *
+ * @template T
+ * @param {ReadableStream<T> | AsyncIterable<T> | Iterable<T>} source
+ * @param {AbortGate} [gate]
+ * @returns {{ next: () => Promise<IteratorResult<T, unknown>>, close: (reason?: unknown) => Promise<void> }}
+ */
+export function openPullSource(source, gate) {
+  if (
+    typeof ReadableStream !== 'undefined' &&
+    source instanceof ReadableStream
+  ) {
+    const reader = source.getReader()
+    let released = false
+    /** @type {Promise<void> | null} */
+    let closePromise = null
+    const release = () => {
+      if (!released) {
+        released = true
+        reader.releaseLock()
+      }
+    }
+    return {
+      async next() {
+        const readP = reader.read()
+        /** @type {ReadableStreamReadResult<T>} */
+        let res
+        try {
+          res = gate ? await gate.race(readP) : await readP
+        } catch (err) {
+          if (!gate || gate.error === null) release()
+          throw err
+        }
+        if (res.done) {
+          release()
+          return { done: true, value: undefined }
+        }
+        return { done: false, value: res.value }
+      },
+      close(reason) {
+        if (closePromise !== null) return closePromise
+        if (released) return Promise.resolve()
+        closePromise = reader.cancel(reason).catch(noop).finally(release)
+        return closePromise
+      },
+    }
+  }
+
+  if (
+    typeof source === 'object' &&
+    source !== null &&
+    (Symbol.asyncIterator in source || Symbol.iterator in source)
+  ) {
+    const it =
+      Symbol.asyncIterator in source
+        ? source[Symbol.asyncIterator]()
+        : source[Symbol.iterator]()
+    let closed = false
+    return {
+      async next() {
+        const stepP = Promise.resolve(it.next())
+        const res = gate ? await gate.race(stepP) : await stepP
+        if (res.done) closed = true
+        return res
+      },
+      close() {
+        if (closed) return Promise.resolve()
+        closed = true
+        if (typeof it.return !== 'function') return Promise.resolve()
+        const p = Promise.resolve().then(() => it.return?.())
+        if (gate && gate.error !== null) {
+          p.catch(noop)
+          return Promise.resolve()
+        }
+        return p.then(noop, noop)
+      },
+    }
+  }
+
+  throw zipError('ERR_ZIP_INVALID_OPTIONS')
 }

@@ -28,6 +28,7 @@ const CP437_HIGH =
 const WINDOWS_RESERVED_RE =
   /^(?:con|prn|aux|nul|com[1-9\u00b9\u00b2\u00b3]|lpt[1-9\u00b9\u00b2\u00b3])$/i
 const SHORT_ASCII_MAX = 64
+const E_NAME = /** @type {const} */ ('ERR_ZIP_INVALID_NAME')
 
 /**
  * Encode a JS string as UTF-8 bytes.
@@ -76,18 +77,16 @@ export function decodeZipString(bytes, isUtf8, strictUtf8, code, offset) {
   const len = bytes.byteLength
   if (len === 0) return ''
 
-  // Fast flat-string path for short pure-ASCII filenames
+  // Fast flat-string path for short pure-ASCII filenames (avoids spread overhead)
   if (len <= SHORT_ASCII_MAX) {
-    let isAscii = true
-    for (let i = 0; i < len; i++) {
-      if (bytes[i] >= 0x80) {
-        isAscii = false
-        break
-      }
+    let ascii = ''
+    let i = 0
+    for (; i < len; i++) {
+      const b = bytes[i]
+      if (b >= 0x80) break
+      ascii += String.fromCharCode(b)
     }
-    if (isAscii) {
-      return String.fromCharCode(...bytes)
-    }
+    if (i === len) return ascii
   }
 
   if (isUtf8 || strictUtf8) {
@@ -111,14 +110,21 @@ export function decodeZipString(bytes, isUtf8, strictUtf8, code, offset) {
  * Check whether a single path segment matches a Windows reserved device name
  * (bare or before the first `.`, e.g. `CON`, `nul.txt`, `COM1.tar.gz`).
  *
- * @param {string} seg
+ * @param {string} name
+ * @param {number} start
+ * @param {number} end
  * @returns {boolean}
  */
-function isWindowsReservedName(seg) {
+function isWindowsReservedName(name, start, end) {
+  const c0 = name.charCodeAt(start) | 0x20
+  // Only c(on/om), p(rn), a(ux), n(ul), l(pt) can match Windows reserved devices
+  if (c0 !== 99 && c0 !== 112 && c0 !== 97 && c0 !== 110 && c0 !== 108) {
+    return false
+  }
+  const seg = name.slice(start, end)
   const dot = seg.indexOf('.')
   const stem = (dot === -1 ? seg : seg.slice(0, dot)).trimEnd()
-  if (stem.length < 3 || stem.length > 4) return false
-  return WINDOWS_RESERVED_RE.test(stem)
+  return stem.length >= 3 && stem.length <= 4 && WINDOWS_RESERVED_RE.test(stem)
 }
 
 /**
@@ -142,7 +148,7 @@ function isWindowsReservedName(seg) {
  */
 export function normalizeEntryName(name, options) {
   if (typeof name !== 'string' || name.length === 0) {
-    throw zipError('ERR_ZIP_INVALID_NAME')
+    throw zipError(E_NAME)
   }
 
   const maxNameBytes = Math.min(
@@ -154,19 +160,14 @@ export function normalizeEntryName(name, options) {
     options?.isDirectory === true && !name.endsWith('/') ? `${name}/` : name
   const len = normalized.length
 
-  // Reject unpaired UTF-16 surrogates so written names always round-trip cleanly
-  if (!normalized.isWellFormed()) {
-    throw zipError('ERR_ZIP_INVALID_NAME')
-  }
-
   // Reject leading slash (absolute POSIX path or UNC path)
   if (normalized.charCodeAt(0) === 0x2f) {
-    throw zipError('ERR_ZIP_INVALID_NAME')
+    throw zipError(E_NAME)
   }
 
   const bodyEnd = normalized.charCodeAt(len - 1) === 0x2f ? len - 1 : len
   if (bodyEnd === 0) {
-    throw zipError('ERR_ZIP_INVALID_NAME')
+    throw zipError(E_NAME)
   }
 
   let hasNonAscii = false
@@ -176,7 +177,7 @@ export function normalizeEntryName(name, options) {
       const ch = normalized.charCodeAt(i)
       // Reject C0/DEL control chars, backslash, and colon (drives + NTFS ADS)
       if (ch <= 0x1f || ch === 0x7f || ch === 0x5c || ch === 0x3a) {
-        throw zipError('ERR_ZIP_INVALID_NAME')
+        throw zipError(E_NAME)
       }
       if (ch >= 0x80) hasNonAscii = true
       if (ch !== 0x2f) continue
@@ -184,17 +185,22 @@ export function normalizeEntryName(name, options) {
 
     const segLen = i - segStart
     if (segLen === 0) {
-      throw zipError('ERR_ZIP_INVALID_NAME')
+      throw zipError(E_NAME)
     }
     const lastChar = normalized.charCodeAt(i - 1)
     // Reject '.', '..', and any trailing '.' or space on a segment
     if (lastChar === 0x2e || lastChar === 0x20) {
-      throw zipError('ERR_ZIP_INVALID_NAME')
+      throw zipError(E_NAME)
     }
-    if (segLen >= 3 && isWindowsReservedName(normalized.slice(segStart, i))) {
-      throw zipError('ERR_ZIP_INVALID_NAME')
+    if (segLen >= 3 && isWindowsReservedName(normalized, segStart, i)) {
+      throw zipError(E_NAME)
     }
     segStart = i + 1
+  }
+
+  // Reject unpaired UTF-16 surrogates (pure ASCII is always well-formed)
+  if (hasNonAscii && !normalized.isWellFormed()) {
+    throw zipError(E_NAME)
   }
 
   const byteLength = hasNonAscii
@@ -202,7 +208,7 @@ export function normalizeEntryName(name, options) {
     : len
   if (byteLength > maxNameBytes) {
     throw byteLength > UINT16_MAX
-      ? zipError('ERR_ZIP_INVALID_NAME')
+      ? zipError(E_NAME)
       : zipError('ERR_ZIP_LIMIT_EXCEEDED', { limit: 'maxNameBytes' })
   }
 
