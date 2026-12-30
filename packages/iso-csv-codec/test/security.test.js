@@ -324,6 +324,10 @@ describe('CSV security invariants, DoS bounds, and privacy-safe errors', () => {
       'ERR_CSV_INVALID_OPTIONS'
     )
     assertErrorCode(
+      () => parse('a', { delimiter: '"', quote: '"' }),
+      'ERR_CSV_INVALID_OPTIONS'
+    )
+    assertErrorCode(
       () => parse('a', { comment: ',' }),
       'ERR_CSV_INVALID_OPTIONS'
     )

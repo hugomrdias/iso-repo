@@ -15,6 +15,7 @@ import {
   prepareHeaders,
   setSafeProp,
 } from './options.js'
+import { applySepDirective, matchSepDirective } from './sep.js'
 import { isBlankSpan, parseUnquotedLine, sliceTrimmed } from './shared.js'
 import { decodeCsvInput } from './utf8.js'
 
@@ -73,7 +74,7 @@ function readUnquotedFieldInMixedRow(src, start, len, cfg, rowNum, colNum) {
   }
 
   const value = cfg.trim
-    ? sliceTrimmed(src, start, i, cfg.trimTab)
+    ? sliceTrimmed(src, start, i, cfg.trimSpace, cfg.trimTab)
     : src.slice(start, i)
   if (value.length > cfg.maxFieldLength) {
     throw csvError('ERR_CSV_MAX_FIELD_LENGTH', rowNum, colNum, start)
@@ -159,7 +160,7 @@ function readQuotedField(src, quoteStart, len, cfg, rowNum, colNum) {
   if (cfg.trim) {
     while (k < len) {
       const c = src.charCodeAt(k)
-      if (c === 32 || (cfg.trimTab && c === 9)) k++
+      if ((cfg.trimSpace && c === 32) || (cfg.trimTab && c === 9)) k++
       else break
     }
   }
@@ -221,7 +222,7 @@ function readMixedRowField(src, p, len, cfg, rowNum, colNum) {
   if (cfg.trim) {
     while (fieldStart < len) {
       const c = src.charCodeAt(fieldStart)
-      if (c === 32 || (cfg.trimTab && c === 9)) fieldStart++
+      if ((cfg.trimSpace && c === 32) || (cfg.trimTab && c === 9)) fieldStart++
       else break
     }
   }
@@ -400,10 +401,20 @@ function parseQuotedRowToObject(
  * @returns {CsvRow<T>[]}
  */
 export function parse(input, options) {
-  const cfg = normalizeParseOptions(options)
+  let cfg = normalizeParseOptions(options)
   const src = decodeCsvInput(input, cfg.maxBytes, cfg.bom)
   const len = src.length
   if (len === 0) return []
+
+  let pos = 0
+  if (cfg.sepDirective) {
+    const sep = matchSepDirective(src)
+    if (sep !== undefined) {
+      cfg = applySepDirective(cfg, sep.delimiter)
+      pos = sep.nextPos
+      if (pos >= len) return []
+    }
+  }
 
   const delimChar = cfg.delimiter
   const delimCode = cfg.delimCode
@@ -424,11 +435,10 @@ export function parse(input, options) {
   let expectedCols = -1
   let totalCells = 0
 
-  let pos = 0
-  let nextQuote = hasQuote ? src.indexOf(quoteChar, 0) : -1
-  let nextDelim = src.indexOf(delimChar, 0)
-  let nextNl = src.indexOf('\n', 0)
-  let nextCr = src.indexOf('\r', 0)
+  let nextQuote = hasQuote ? src.indexOf(quoteChar, pos) : -1
+  let nextDelim = src.indexOf(delimChar, pos)
+  let nextNl = src.indexOf('\n', pos)
+  let nextCr = src.indexOf('\r', pos)
 
   while (pos < len) {
     if (nextNl !== -1 && nextNl < pos) nextNl = src.indexOf('\n', pos)
@@ -466,7 +476,7 @@ export function parse(input, options) {
     if (nextQuote === -1 || nextQuote >= lineEnd) {
       if (
         skipEmpty === 'greedy' &&
-        isBlankSpan(src, pos, lineEnd, delimCode !== 9)
+        isBlankSpan(src, pos, lineEnd, delimCode !== 32, delimCode !== 9)
       ) {
         pos = afterLine
         continue
@@ -555,9 +565,31 @@ export function parse(input, options) {
  * @returns {CsvRecord<T>[]}
  */
 export function parseObjects(input, options) {
-  const cfg = normalizeObjectOptions(options)
+  let cfg = normalizeObjectOptions(options)
   const src = decodeCsvInput(input, cfg.maxBytes, cfg.bom)
   const len = src.length
+
+  /** @type {string[] | undefined} */
+  let keys
+  let hasUnsafeHeader = false
+
+  if (Array.isArray(cfg.headers)) {
+    const prepared = prepareHeaders(cfg.headers, cfg, 1)
+    keys = prepared.keys
+    hasUnsafeHeader = prepared.hasUnsafeHeader
+  }
+
+  if (len === 0) return []
+
+  let pos = 0
+  if (cfg.sepDirective) {
+    const sep = matchSepDirective(src)
+    if (sep !== undefined) {
+      cfg = applySepDirective(cfg, sep.delimiter)
+      pos = sep.nextPos
+      if (pos >= len) return []
+    }
+  }
 
   const delimChar = cfg.delimiter
   const delimCode = cfg.delimCode
@@ -575,18 +607,6 @@ export function parseObjects(input, options) {
   const cast = cfg.cast
   const nullProto = cfg.nullPrototype
 
-  /** @type {string[] | undefined} */
-  let keys
-  let hasUnsafeHeader = false
-
-  if (Array.isArray(cfg.headers)) {
-    const prepared = prepareHeaders(cfg.headers, cfg, 1)
-    keys = prepared.keys
-    hasUnsafeHeader = prepared.hasUnsafeHeader
-  }
-
-  if (len === 0) return []
-
   const headerRowOffset = Array.isArray(cfg.headers) ? 1 : 2
   /** @type {CsvRecord<T>[]} */
   const records = []
@@ -595,11 +615,10 @@ export function parseObjects(input, options) {
   let fastDirectEligible =
     headerCount > 0 && !trim && cast === undefined && !hasUnsafeHeader
 
-  let pos = 0
-  let nextQuote = hasQuote ? src.indexOf(quoteChar, 0) : -1
-  let nextDelim = src.indexOf(delimChar, 0)
-  let nextNl = src.indexOf('\n', 0)
-  let nextCr = src.indexOf('\r', 0)
+  let nextQuote = hasQuote ? src.indexOf(quoteChar, pos) : -1
+  let nextDelim = src.indexOf(delimChar, pos)
+  let nextNl = src.indexOf('\n', pos)
+  let nextCr = src.indexOf('\r', pos)
 
   while (pos < len) {
     if (nextNl !== -1 && nextNl < pos) nextNl = src.indexOf('\n', pos)
@@ -634,7 +653,7 @@ export function parseObjects(input, options) {
     if (
       isUnquotedLine &&
       skipEmpty === 'greedy' &&
-      isBlankSpan(src, pos, lineEnd, delimCode !== 9)
+      isBlankSpan(src, pos, lineEnd, delimCode !== 32, delimCode !== 9)
     ) {
       pos = afterLine
       continue

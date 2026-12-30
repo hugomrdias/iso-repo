@@ -5,6 +5,7 @@
  * @module
  */
 
+export { detectDelimiter } from './detect.js'
 export { CsvError } from './errors.js'
 export {
   semicolonCsvOptions,

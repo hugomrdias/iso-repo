@@ -7,6 +7,7 @@ Fast, strict, zero-dependency isomorphic RFC 4180 CSV & TSV parser, serializer, 
 - **`indexOf`-accelerated bulk scanning** — monotonic newline and quote lookahead skips unquoted rows without char-by-char state machines, zero regexes on hot paths, and direct-to-object row creation in `parseObjects` without intermediate arrays.
 - **Strict & safe by default** — upfront `maxBytes`, `maxRows`, `maxColumns`, `maxCells`, and `maxFieldLength` bounds; strict UTF-8 decoding with UTF-8 BOM handling; strict RFC 4180 quote validation (rejects unclosed quotes, stray quotes, and trailing garbage); `__proto__`/`constructor`/`prototype`-safe header keys; optional duplicate-header and column-count enforcement; privacy-safe `CsvError` (`code`, `row`, `column`, `offset`) that never leaks cell values.
 - **Exact string preservation** — no silent number, date, or boolean guessing (`"00123"` stays `"00123"`); opt-in `cast(value, context)` callback when custom coercion is wanted.
+- **Opt-in delimiter detection & Excel `sep=<char>` support** — bounded, quote-aware `detectDelimiter(sample, options?)` heuristic (default candidates `[';', '\t', '|', ',']`, keeping `parse()` strict by default) plus opt-in `sepDirective: true` across one-shot and streaming parsers.
 - **`O(row)`-memory streaming (`iso-csv-codec/scanner`)** — `CsvScanner`, `streamRows` / `streamRowsSync`, `streamObjects` / `streamObjectsSync`, plus Web `TransformStream` helpers (`createCsvParseStream`, `createCsvStringifyStream`) across arbitrary `string` or `Uint8Array` chunk boundaries.
 - **RFC 4180 serializer & formula-injection defense (`iso-csv-codec/stringify`)** — `stringify`, `stringifyObjects`, and chainable `CsvWriter` with minimal quoting, customizable delimiter/newline/BOM, and optional `escapeFormulas` neutralization (`=`, `+`, `-`, `@`, `\t`, `\n`, `\r`, skipping leading `\uFEFF` and leaving native `number`/`bigint` values numeric).
 
@@ -18,12 +19,12 @@ pnpm add iso-csv-codec
 
 ## Subpath Exports
 
-| Subpath                   | Contents                                                                                                                                |
-| :------------------------ | :-------------------------------------------------------------------------------------------------------------------------------------- |
-| `iso-csv-codec`           | `parse`, `parseObjects`, `stringify`, `stringifyObjects`, `CsvError`, presets (`strictCsvOptions`, `tsvOptions`, `semicolonCsvOptions`) |
-| `iso-csv-codec/scanner`   | `CsvScanner`, `streamRows`, `streamRowsSync`, `streamObjects`, `streamObjectsSync`, `createCsvParseStream`, `createCsvStringifyStream`  |
-| `iso-csv-codec/stringify` | `stringify`, `stringifyObjects`, `CsvWriter`                                                                                            |
-| `iso-csv-codec/types`     | TypeScript type definitions                                                                                                             |
+| Subpath                   | Contents                                                                                                                                                   |
+| :------------------------ | :--------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `iso-csv-codec`           | `parse`, `parseObjects`, `detectDelimiter`, `stringify`, `stringifyObjects`, `CsvError`, presets (`strictCsvOptions`, `tsvOptions`, `semicolonCsvOptions`) |
+| `iso-csv-codec/scanner`   | `CsvScanner`, `streamRows`, `streamRowsSync`, `streamObjects`, `streamObjectsSync`, `createCsvParseStream`, `createCsvStringifyStream`                     |
+| `iso-csv-codec/stringify` | `stringify`, `stringifyObjects`, `CsvWriter`                                                                                                               |
+| `iso-csv-codec/types`     | TypeScript type definitions                                                                                                                                |
 
 ## Usage
 
@@ -49,6 +50,27 @@ const records = parseObjects(csvBytes, {
 // TSV or semicolon CSV presets
 const tsvRecords = parseObjects('sku\tprice\nA-1\t9.99\n', tsvOptions)
 ```
+
+### Opt-In Delimiter Detection & Excel `sep=<char>` Directives
+
+`parse()` and `parseObjects()` never guess delimiters or strip metadata rows by default. For European/bank exports or Excel CSVs with a leading `sep=<char>` header line, combine `detectDelimiter()` with `sepDirective: true`:
+
+```js
+import { detectDelimiter, parseObjects } from 'iso-csv-codec'
+
+// Bounded, quote-aware heuristic (samples at most 32 KiB / 20 rows by default;
+// evaluates [';', '\t', '|', ','] so decimal commas like 1,50 don't win ties)
+const delimiter = detectDelimiter(csvBytes)
+
+// Recognizes and strips a leading sep=<char> / "sep=<char>" directive (after
+// optional UTF-8 BOM), applying its delimiter and disabling quoting for sep="
+const records = parseObjects(csvBytes, {
+  delimiter,
+  sepDirective: true,
+})
+```
+
+`sepDirective: true` also works across `CsvScanner`, `streamRows`, `streamObjects`, and `createCsvParseStream`, handling directives split across arbitrary chunk or UTF-8 BOM boundaries. Because `detectDelimiter()` is a heuristic that breaks consistent-width ties by `candidates` order (placing `','` last so European decimal commas like `1,50` do not beat `';'`), pass custom `candidates` (e.g. `candidates: [',', ';', '\t', '|']`) for comma files that may contain unquoted semicolons in every row, or pass an explicit delimiter (such as `semicolonCsvOptions` or `tsvOptions`) whenever the format is known ahead of time.
 
 ### Streaming (`O(row)` Memory) & Web `TransformStream`
 

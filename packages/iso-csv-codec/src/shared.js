@@ -16,13 +16,14 @@ import { csvError } from './errors.js'
  * @param {string} str
  * @param {number} start
  * @param {number} end
+ * @param {boolean} trimSpace
  * @param {boolean} trimTab
  * @returns {boolean}
  */
-export function isBlankSpan(str, start, end, trimTab) {
+export function isBlankSpan(str, start, end, trimSpace, trimTab) {
   for (let i = start; i < end; i++) {
     const c = str.charCodeAt(i)
-    if (c !== 32 && !(trimTab && c === 9)) return false
+    if (!(trimSpace && c === 32) && !(trimTab && c === 9)) return false
   }
   return true
 }
@@ -33,20 +34,21 @@ export function isBlankSpan(str, start, end, trimTab) {
  * @param {string} str
  * @param {number} start
  * @param {number} end
+ * @param {boolean} trimSpace
  * @param {boolean} trimTab
  * @returns {string}
  */
-export function sliceTrimmed(str, start, end, trimTab) {
+export function sliceTrimmed(str, start, end, trimSpace, trimTab) {
   let s = start
   let e = end
   while (s < e) {
     const c = str.charCodeAt(s)
-    if (c === 32 || (trimTab && c === 9)) s++
+    if ((trimSpace && c === 32) || (trimTab && c === 9)) s++
     else break
   }
   while (e > s) {
     const c = str.charCodeAt(e - 1)
-    if (c === 32 || (trimTab && c === 9)) e--
+    if ((trimSpace && c === 32) || (trimTab && c === 9)) e--
     else break
   }
   return str.slice(s, e)
@@ -85,6 +87,7 @@ export function parseUnquotedLine(
   const maxColumns = cfg.maxColumns
   const maxFieldLength = cfg.maxFieldLength
   const trim = cfg.trim
+  const trimSpace = cfg.trimSpace
   const trimTab = cfg.trimTab
   const cast = applyCast ? cfg.cast : undefined
   const checkLen = lineEnd - pos > maxFieldLength
@@ -108,7 +111,9 @@ export function parseUnquotedLine(
       delim = src.indexOf(delimChar, p)
     }
     const end = delim === -1 || delim >= lineEnd ? lineEnd : delim
-    const raw = trim ? sliceTrimmed(src, p, end, trimTab) : src.slice(p, end)
+    const raw = trim
+      ? sliceTrimmed(src, p, end, trimSpace, trimTab)
+      : src.slice(p, end)
     if (checkLen && raw.length > maxFieldLength) {
       throw csvError(
         'ERR_CSV_MAX_FIELD_LENGTH',

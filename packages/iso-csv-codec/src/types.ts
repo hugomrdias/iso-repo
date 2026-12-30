@@ -104,6 +104,16 @@ export interface CsvParseOptions<T = string> {
    */
   bom?: boolean
   /**
+   * Recognize and strip a leading Excel `sep=<char>` directive line
+   * (`sep=<char>`, `"sep=<char>"`, or `"sep="""`, case-insensitive `sep=`)
+   * after an optional UTF-8 BOM, applying its single-character delimiter for
+   * the remainder of the document/stream (and disabling quoting when the
+   * declared delimiter equals the active quote character, e.g. `sep="`).
+   *
+   * @default false
+   */
+  sepDirective?: boolean
+  /**
    * Skip empty lines (`true` skips 0-character lines; `'greedy'` also skips
    * whitespace-only unquoted lines).
    *
@@ -311,6 +321,62 @@ export interface CsvStringifyStreamOptions extends CsvStringifyOptions {
    * @default 'string'
    */
   output?: 'string' | 'bytes'
+}
+
+/**
+ * Options for {@link detectDelimiter}.
+ */
+export interface CsvDetectDelimiterOptions {
+  /**
+   * Ordered list of single-character candidate delimiters to evaluate.
+   * Ties are broken by total multi-column rows and then by candidate order.
+   *
+   * Places `','` last by default so European decimal commas (e.g. `1,50`) do
+   * not beat `';'`, `'\t'`, or `'|'`.
+   *
+   * @default [';', '\t', '|', ',']
+   */
+  candidates?: readonly string[]
+  /**
+   * Delimiter returned when the sample is empty, single-column, or ambiguous.
+   *
+   * @default ','
+   */
+  fallback?: string
+  /**
+   * Single-character quote delimiter used to mask delimiters and newlines
+   * inside quoted fields, or `false` / `''` to disable quote handling.
+   *
+   * @default '"'
+   */
+  quote?: string | false
+  /**
+   * Strip a leading UTF-8 BOM (`0xEF 0xBB 0xBF` / `U+FEFF`) before inspecting
+   * the sample.
+   *
+   * @default true
+   */
+  bom?: boolean
+  /**
+   * Recognize a leading Excel `sep=<char>` directive line and immediately
+   * return its declared delimiter.
+   *
+   * @default true
+   */
+  sepDirective?: boolean
+  /**
+   * Maximum number of bytes (for `Uint8Array`) or UTF-16 code units (for
+   * `string`) inspected from the start of the sample.
+   *
+   * @default 32768 (32 KiB)
+   */
+  maxBytes?: number
+  /**
+   * Maximum number of logical CSV rows sampled for scoring.
+   *
+   * @default 20
+   */
+  maxLines?: number
 }
 
 /**
