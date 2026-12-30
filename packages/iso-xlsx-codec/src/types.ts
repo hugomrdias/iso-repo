@@ -273,6 +273,63 @@ export interface XlsxCellCoords {
 }
 
 /**
+ * Semantic classification of an Excel number format.
+ * - `'none'`: general, numeric, currency, percent, scientific, or text format.
+ * - `'date'`: calendar date without time-of-day components (e.g. `yyyy-mm-dd`, built-in `14–17`).
+ * - `'datetime'`: calendar date with time-of-day components (e.g. `yyyy-mm-dd hh:mm:ss`, built-in `22`).
+ * - `'time'`: clock time-of-day without calendar date components (e.g. `h:mm`, `mm:ss`, built-in `18–21`, `32–33`, `45`, `47`).
+ * - `'duration'`: elapsed duration using `[h]`/`[m]`/`[s]` (e.g. `[h]:mm`, built-in `46`).
+ */
+export type XlsxFormatKind = 'none' | 'date' | 'datetime' | 'time' | 'duration'
+
+/**
+ * Resolved number-format metadata for an `<xf>` entry in `xl/styles.xml`.
+ */
+export interface XlsxNumberFormat {
+  /** Semantic classification of the number format. */
+  readonly kind: XlsxFormatKind
+  /** Resolved `numFmtId` (`0` for General or when omitted). */
+  readonly numFmtId: number
+  /** Custom `formatCode` string from `<numFmts>`, when defined in `xl/styles.xml`. */
+  readonly formatCode?: string
+}
+
+/**
+ * Context passed to a custom numeric cell formatter ({@link XlsxFormatNumber}).
+ */
+export interface XlsxNumberFormatContext {
+  /** Zero-based row index. */
+  readonly row: number
+  /** Zero-based column index. */
+  readonly column: number
+  /** Zero-based `<cellXfs>` style index from the cell's `s` attribute, or `-1` when absent. */
+  readonly styleIndex: number
+  /** Whether the workbook uses the 1904 date system. */
+  readonly date1904: boolean
+}
+
+/**
+ * Custom per-cell formatter invoked for numeric cells (`t=""` / `t="n"`).
+ * When provided, its return value replaces default date/number conversion
+ * (including when `rawDates: true` is set).
+ */
+export type XlsxFormatNumber = (
+  value: number,
+  format: XlsxNumberFormat,
+  context: XlsxNumberFormatContext
+) => XlsxScalarValue
+
+/**
+ * Handling policy for out-of-range Excel calendar date serials (`< 0`, or
+ * `>= 2_958_466` in 1900 mode / `>= 2_957_004` in 1904 mode, past `9999-12-31`,
+ * which Excel displays as `###`).
+ * - `'raw'` (default): keep the raw numeric serial without throwing or fabricating bogus dates.
+ * - `'null'`: return `null`.
+ * - `'error'`: throw `XlsxError('ERR_XLSX_INVALID_VALUE')`.
+ */
+export type XlsxDateOutOfRangePolicy = 'raw' | 'null' | 'error'
+
+/**
  * Handling policy for Excel's fictitious 1900 serial `60` (`1900-02-29`).
  * - `'error'` (default): throw `XlsxError('ERR_XLSX_INVALID_VALUE')` rather than silently corrupting the date.
  * - `'raw'`: return the raw numeric serial in reader APIs (or `null` in `excelSerialToDate`).
@@ -372,8 +429,19 @@ export interface XlsxOpenOptions {
   codec?: ZipCodec
   /** Policy for Excel 1900 fictitious date serial `60`. Default: `'error'`. */
   serial60?: XlsxSerial60Policy
+  /**
+   * Policy for out-of-range calendar date serials (`< 0`, or past `9999-12-31`,
+   * which Excel renders as `###`). Default: `'raw'`.
+   */
+  dateOutOfRange?: XlsxDateOutOfRangePolicy
   /** Keep date-formatted numbers as raw serial numbers instead of converting to `Date`. Default: `false`. */
   rawDates?: boolean
+  /**
+   * Optional per-cell numeric formatter receiving each numeric cell's raw value
+   * and resolved {@link XlsxNumberFormat} metadata. When supplied, replaces
+   * default date/number conversion (even when `rawDates: true`).
+   */
+  formatNumber?: XlsxFormatNumber
   /** Optional `AbortSignal` to cancel reading. */
   signal?: AbortSignal
 }
@@ -386,8 +454,12 @@ export interface XlsxSheetReadOptions {
   limits?: Partial<XlsxLimits>
   /** Override `serial60` policy for this read. */
   serial60?: XlsxSerial60Policy
+  /** Override `dateOutOfRange` policy for this read. */
+  dateOutOfRange?: XlsxDateOutOfRangePolicy
   /** Keep date-formatted numbers as raw serial numbers. */
   rawDates?: boolean
+  /** Override `formatNumber` callback for this read. */
+  formatNumber?: XlsxFormatNumber
   /**
    * Skip completely empty rows when materializing `sheet.rows` in `read()`.
    * Default: `false` (preserves sparse row positions).
@@ -488,6 +560,10 @@ export interface XlsxWorkbookHandle {
   readonly sheetNames: readonly string[]
   /** Lazy handles for each sheet in workbook order. */
   readonly sheets: readonly XlsxSheetHandle[]
+  /** Resolved number-format metadata for each `<xf>` entry in `xl/styles.xml`. */
+  readonly styles: readonly XlsxNumberFormat[]
+  /** Look up resolved number-format metadata by 0-based `<cellXfs>` style index. */
+  getStyle: (index: number) => XlsxNumberFormat | undefined
   /** Look up a sheet handle by 0-based index or exact name. */
   getSheet: (selector: XlsxSheetSelector) => XlsxSheetHandle | undefined
   /** Selectively read a single worksheet by 0-based index or exact name. */

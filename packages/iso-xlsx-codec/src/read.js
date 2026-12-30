@@ -12,7 +12,19 @@ import { XmlScanner } from 'iso-xml-codec/scanner'
 import { openZip } from 'iso-zip-codec/reader'
 import { EXCEL_MAX_ROWS } from './constants.js'
 import { decodeCellRef, unescapeOoxmlString } from './coords.js'
-import { excelSerialToDate, parseIsoDateCell } from './dates.js'
+import {
+  classifyFormatCode,
+  classifyNumFmtId,
+  EXCEL_MAX_DATE_SERIAL_1900,
+  EXCEL_MAX_DATE_SERIAL_1904,
+  excelSerialToDate,
+  FMT_DATE,
+  FMT_DATETIME,
+  FMT_MULTI,
+  FMT_NONE,
+  MS_PER_DAY,
+  parseIsoDateCell,
+} from './dates.js'
 import {
   checkAborted,
   resolveXlsxLimits,
@@ -21,6 +33,7 @@ import {
   xlsxError,
 } from './errors.js'
 import {
+  EMPTY_STYLES,
   findWorkbookTarget,
   localName,
   parseRelationshipsXml,
@@ -35,9 +48,13 @@ import { noop, raceAbort, readBoundedBytes } from './stream.js'
 
 /**
  * @import { ZipArchive, ZipCodec, ZipEntry } from 'iso-zip-codec/types'
+ * @import { ParsedStyles } from './ooxml.js'
  * @import {
  *   XlsxCellValue,
+ *   XlsxDateOutOfRangePolicy,
+ *   XlsxFormatNumber,
  *   XlsxLimits,
+ *   XlsxNumberFormat,
  *   XlsxOpenOptions,
  *   XlsxReadObjectsOptions,
  *   XlsxReadOptions,
@@ -61,24 +78,106 @@ import { noop, raceAbort, readBoundedBytes } from './stream.js'
  * @typedef {{
  *   sheetIndex: number
  *   date1904: boolean
- *   xfIsDate: Uint8Array
+ *   styles: ParsedStyles
  *   sharedStrings: readonly string[] | null
  *   limits: XlsxLimits
  *   xmlLimits?: XlsxXmlLimits
  *   serial60: XlsxSerial60Policy
+ *   dateOutOfRange: XlsxDateOutOfRangePolicy
  *   rawDates: boolean
+ *   formatNumber?: XlsxFormatNumber
  *   cellBudget?: { count: number }
  *   onMissingSharedStrings?: () => never
  * }} WorksheetScanContext
  */
 
 const VALID_SERIAL60 = new Set(['error', 'raw', 'null', 'feb28', 'mar1'])
+const VALID_DATE_OUT_OF_RANGE = new Set(['raw', 'null', 'error'])
 
-/** @param {XlsxSerial60Policy | undefined} value */
-function resolveSerial60(value) {
+/**
+ * @internal
+ * @param {XlsxSerial60Policy | undefined} value
+ * @returns {XlsxSerial60Policy}
+ */
+export function resolveSerial60(value) {
   if (value === undefined) return 'error'
   if (!VALID_SERIAL60.has(value)) throw xlsxError('ERR_XLSX_INVALID_OPTIONS')
   return value
+}
+
+/**
+ * @internal
+ * @param {XlsxDateOutOfRangePolicy | undefined} value
+ * @returns {XlsxDateOutOfRangePolicy}
+ */
+export function resolveDateOutOfRange(value) {
+  if (value === undefined) return 'raw'
+  if (!VALID_DATE_OUT_OF_RANGE.has(value)) {
+    throw xlsxError('ERR_XLSX_INVALID_OPTIONS')
+  }
+  return value
+}
+
+/**
+ * @internal
+ * @param {XlsxFormatNumber | undefined} value
+ * @returns {XlsxFormatNumber | undefined}
+ */
+export function resolveFormatNumber(value) {
+  if (value === undefined) return undefined
+  if (typeof value !== 'function') throw xlsxError('ERR_XLSX_INVALID_OPTIONS')
+  return value
+}
+
+/**
+ * Convert an Excel calendar date/datetime serial cell applying
+ * `dateOutOfRange` and `serial60` policies.
+ *
+ * @internal
+ * @param {number} serial
+ * @param {boolean} date1904
+ * @param {XlsxSerial60Policy} serial60
+ * @param {XlsxDateOutOfRangePolicy} dateOutOfRange
+ * @param {number} sheetIndex
+ * @param {number} row
+ * @param {number} column
+ * @returns {Date | number | null}
+ */
+export function decodeDateSerial(
+  serial,
+  date1904,
+  serial60,
+  dateOutOfRange,
+  sheetIndex,
+  row,
+  column
+) {
+  const maxSerial = date1904
+    ? EXCEL_MAX_DATE_SERIAL_1904
+    : EXCEL_MAX_DATE_SERIAL_1900
+  if (
+    serial < 0 ||
+    serial >= maxSerial ||
+    Math.round(serial * MS_PER_DAY) >= maxSerial * MS_PER_DAY
+  ) {
+    if (dateOutOfRange === 'raw') return serial
+    if (dateOutOfRange === 'null') return null
+    throw xlsxError('ERR_XLSX_INVALID_VALUE', { sheetIndex, row, column })
+  }
+  if (!date1904 && serial >= 60 && serial < 61) {
+    if (serial60 === 'raw') return serial
+    if (serial60 === 'error') {
+      throw xlsxError(
+        'ERR_XLSX_INVALID_VALUE',
+        { sheetIndex, row, column },
+        'Excel 1900 date serial 60 represents non-existent date 1900-02-29'
+      )
+    }
+  }
+  return excelSerialToDate(serial, {
+    date1904,
+    serial60: serial60 === 'raw' ? 'error' : serial60,
+  })
 }
 
 /**
@@ -153,14 +252,17 @@ export function createWorksheetScanner(ctx, onRow, onMerge) {
   const {
     sheetIndex,
     date1904,
-    xfIsDate,
+    styles,
     sharedStrings,
     limits,
     xmlLimits,
     serial60,
+    dateOutOfRange,
     rawDates,
+    formatNumber,
     onMissingSharedStrings,
   } = ctx
+  const xfKind = styles.xfKind
 
   const {
     maxRows,
@@ -311,19 +413,52 @@ export function createWorksheetScanner(ctx, onRow, onMerge) {
             column: cellCol,
           })
         }
-        const isDate =
-          !rawDates &&
-          cellStyleIdx >= 0 &&
-          cellStyleIdx < xfIsDate.length &&
-          xfIsDate[cellStyleIdx] === 1
-        scalar = isDate
-          ? !date1904 && num >= 60 && num < 61 && serial60 === 'raw'
-            ? num
-            : excelSerialToDate(num, {
-                date1904,
-                serial60: serial60 === 'raw' ? 'error' : serial60,
-              })
-          : num
+        const effectiveStyleIdx = Math.max(cellStyleIdx, 0)
+        if (formatNumber !== undefined) {
+          try {
+            scalar =
+              formatNumber(
+                num,
+                styles.getFormatForValue(effectiveStyleIdx, num),
+                {
+                  row: currentRowIndex,
+                  column: cellCol,
+                  styleIndex: cellStyleIdx,
+                  date1904,
+                }
+              ) ?? null
+          } catch (err) {
+            if (XlsxError.is(err)) throw err
+            throw xlsxError('ERR_XLSX_INVALID_VALUE', {
+              sheetIndex,
+              row: currentRowIndex,
+              column: cellCol,
+              cause: err,
+            })
+          }
+        } else if (rawDates) {
+          scalar = num
+        } else {
+          let kind =
+            effectiveStyleIdx < xfKind.length
+              ? xfKind[effectiveStyleIdx]
+              : FMT_NONE
+          if (kind === FMT_MULTI) {
+            kind = styles.resolveKind(effectiveStyleIdx, num)
+          }
+          scalar =
+            kind === FMT_DATE || kind === FMT_DATETIME
+              ? decodeDateSerial(
+                  num,
+                  date1904,
+                  serial60,
+                  dateOutOfRange,
+                  sheetIndex,
+                  currentRowIndex,
+                  cellCol
+                )
+              : num
+        }
         hasContent = true
       }
     } else {
@@ -423,8 +558,15 @@ export function createWorksheetScanner(ctx, onRow, onMerge) {
           }
           lastColIndex = cellCol
           cellType = attrs.t ?? ''
-          cellStyleIdx =
-            attrs.s === undefined ? -1 : Number.parseInt(attrs.s, 10)
+          if (attrs.s === undefined) {
+            cellStyleIdx = -1
+          } else {
+            const parsedStyle = Number.parseInt(attrs.s, 10)
+            cellStyleIdx =
+              Number.isInteger(parsedStyle) && parsedStyle >= 0
+                ? parsedStyle
+                : -1
+          }
           hasFormula = false
           hasValueEl = false
           hasInlineEl = false
@@ -656,14 +798,20 @@ export class XlsxSheetHandle {
       {
         sheetIndex: this.index,
         date1904: this.#workbook.date1904,
-        xfIsDate: this.#workbook._xfIsDate,
+        styles: this.#workbook._styles,
         sharedStrings,
         limits,
         xmlLimits: this.#workbook._xmlLimits,
         serial60: resolveSerial60(
           options?.serial60 ?? this.#workbook._serial60
         ),
+        dateOutOfRange: resolveDateOutOfRange(
+          options?.dateOutOfRange ?? this.#workbook._dateOutOfRange
+        ),
         rawDates: options?.rawDates ?? this.#workbook._rawDates,
+        formatNumber: resolveFormatNumber(
+          options?.formatNumber ?? this.#workbook._formatNumber
+        ),
       },
       { includeEmptyRows: options?.includeEmptyRows ?? false, signal }
     )
@@ -695,14 +843,20 @@ export class XlsxSheetHandle {
       {
         sheetIndex: this.index,
         date1904: this.#workbook.date1904,
-        xfIsDate: this.#workbook._xfIsDate,
+        styles: this.#workbook._styles,
         sharedStrings,
         limits,
         xmlLimits: this.#workbook._xmlLimits,
         serial60: resolveSerial60(
           options?.serial60 ?? this.#workbook._serial60
         ),
+        dateOutOfRange: resolveDateOutOfRange(
+          options?.dateOutOfRange ?? this.#workbook._dateOutOfRange
+        ),
         rawDates: options?.rawDates ?? this.#workbook._rawDates,
+        formatNumber: resolveFormatNumber(
+          options?.formatNumber ?? this.#workbook._formatNumber
+        ),
         cellBudget,
       },
       (item) => {
@@ -807,7 +961,9 @@ export class XlsxSheetHandle {
     for await (const item of this.streamRows({
       limits: options?.limits,
       serial60: options?.serial60,
+      dateOutOfRange: options?.dateOutOfRange,
       rawDates: options?.rawDates,
+      formatNumber: options?.formatNumber,
       includeEmptyRows: !skipEmptyRows,
       signal: options?.signal,
     })) {
@@ -872,8 +1028,8 @@ export class XlsxWorkbookHandle {
   #sharedStringsEntry
   /** @type {Promise<{ strings: string[], maxCharLen: number }> | null} */
   #sharedStringsPromise = null
-  /** @internal @type {Uint8Array} */
-  _xfIsDate
+  /** @internal @type {ParsedStyles} */
+  _styles
   /** @internal @type {XlsxLimits} */
   _limits
   /** @internal @type {XlsxXmlLimits | undefined} */
@@ -882,8 +1038,12 @@ export class XlsxWorkbookHandle {
   _codec
   /** @internal @type {XlsxSerial60Policy} */
   _serial60
+  /** @internal @type {XlsxDateOutOfRangePolicy} */
+  _dateOutOfRange
   /** @internal @type {boolean} */
   _rawDates
+  /** @internal @type {XlsxFormatNumber | undefined} */
+  _formatNumber
   /** @internal @type {AbortSignal | undefined} */
   _signal
 
@@ -893,24 +1053,28 @@ export class XlsxWorkbookHandle {
    *   date1904: boolean
    *   sheetInfos: Array<{ name: string, index: number, state: XlsxSheetState, path: string, entry: ZipEntry }>
    *   sharedStringsEntry: ZipEntry | undefined
-   *   xfIsDate: Uint8Array
+   *   styles: ParsedStyles
    *   limits: XlsxLimits
    *   xmlLimits?: XlsxXmlLimits
    *   codec?: ZipCodec
    *   serial60: XlsxSerial60Policy
+   *   dateOutOfRange: XlsxDateOutOfRangePolicy
    *   rawDates: boolean
+   *   formatNumber?: XlsxFormatNumber
    *   signal?: AbortSignal
    * }} init
    */
   constructor(init) {
     this.date1904 = init.date1904
     this.#sharedStringsEntry = init.sharedStringsEntry
-    this._xfIsDate = init.xfIsDate
+    this._styles = init.styles
     this._limits = init.limits
     this._xmlLimits = init.xmlLimits
     this._codec = init.codec
     this._serial60 = init.serial60
+    this._dateOutOfRange = init.dateOutOfRange
     this._rawDates = init.rawDates
+    this._formatNumber = init.formatNumber
     this._signal = init.signal
 
     const handles = init.sheetInfos.map((info) => {
@@ -920,6 +1084,25 @@ export class XlsxWorkbookHandle {
     })
     this.sheets = Object.freeze(handles)
     this.sheetNames = Object.freeze(handles.map((s) => s.name))
+  }
+
+  /**
+   * Resolved number-format metadata for each `<xf>` entry in `xl/styles.xml`.
+   *
+   * @returns {readonly XlsxNumberFormat[]}
+   */
+  get styles() {
+    return this._styles.getAllFormats()
+  }
+
+  /**
+   * Look up resolved number-format metadata by 0-based `<cellXfs>` style index.
+   *
+   * @param {number} index
+   * @returns {XlsxNumberFormat | undefined}
+   */
+  getStyle(index) {
+    return this._styles.getFormat(index)
   }
 
   /**
@@ -1014,7 +1197,9 @@ export async function openXlsx(source, options) {
   checkAborted(signal)
   const limits = resolveXlsxLimits(options?.limits)
   const serial60 = resolveSerial60(options?.serial60)
+  const dateOutOfRange = resolveDateOutOfRange(options?.dateOutOfRange)
   const rawDates = options?.rawDates ?? false
+  const formatNumber = resolveFormatNumber(options?.formatNumber)
   const xmlLimits = options?.xmlLimits
   const codec = options?.codec
 
@@ -1072,14 +1257,14 @@ export async function openXlsx(source, options) {
 
   const stylesEntry =
     resolved.stylesPath === null ? undefined : archive.get(resolved.stylesPath)
-  const xfIsDate =
+  const styles =
     stylesEntry === undefined
-      ? new Uint8Array(0)
+      ? EMPTY_STYLES
       : parseStylesXml(
           await readPart(/** @type {string} */ (resolved.stylesPath)),
           limits,
           xmlLimits
-        ).xfIsDate
+        )
 
   return new XlsxWorkbookHandle({
     date1904: wbMeta.date1904,
@@ -1088,12 +1273,14 @@ export async function openXlsx(source, options) {
       resolved.sharedStringsPath === null
         ? undefined
         : archive.get(resolved.sharedStringsPath),
-    xfIsDate,
+    styles,
     limits,
     xmlLimits,
     codec,
     serial60,
+    dateOutOfRange,
     rawDates,
+    formatNumber,
     signal,
   })
 }
@@ -1161,4 +1348,4 @@ export async function readXlsxObjects(source, options) {
   return wb.readObjects(options?.sheet ?? 0, options)
 }
 
-export { XlsxError }
+export { classifyFormatCode, classifyNumFmtId, XlsxError }

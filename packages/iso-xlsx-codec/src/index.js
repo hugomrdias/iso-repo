@@ -16,7 +16,12 @@ export {
   EXCEL_MAX_SHEET_NAME_CHARS,
 } from './constants.js'
 export { decodeCellRef, encodeCellRef } from './coords.js'
-export { dateToExcelSerial, excelSerialToDate } from './dates.js'
+export {
+  classifyFormatCode,
+  classifyNumFmtId,
+  dateToExcelSerial,
+  excelSerialToDate,
+} from './dates.js'
 export { XlsxError } from './errors.js'
 export {
   openXlsx,

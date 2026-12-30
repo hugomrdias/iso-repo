@@ -19,13 +19,26 @@ import {
   REL_WORKSHEET_STRICT,
 } from './constants.js'
 import { unescapeOoxmlString } from './coords.js'
-import { isDateFormatCode, isDateNumFmtId } from './dates.js'
+import {
+  classifyNumFmtIdCode,
+  FMT_MULTI,
+  FMT_NONE,
+  FORMAT_KINDS,
+  parseFormatCodeRule,
+  resolveFormatRule,
+} from './dates.js'
 import { wrapCodecError, xlsxError } from './errors.js'
 import { readBoundedBytes } from './stream.js'
 
 /**
  * @import { XmlScannerHandlers } from 'iso-xml-codec/types'
- * @import { XlsxLimits, XlsxSheetState, XlsxXmlLimits } from './types.js'
+ * @import { MultiSectionFormatRule } from './dates.js'
+ * @import {
+ *   XlsxLimits,
+ *   XlsxNumberFormat,
+ *   XlsxSheetState,
+ *   XlsxXmlLimits,
+ * } from './types.js'
  */
 
 /**
@@ -34,7 +47,148 @@ import { readBoundedBytes } from './stream.js'
  * @typedef {{ date1904: boolean, sheets: WorkbookSheetEntry[] }} ParsedWorkbookMeta
  * @typedef {{ name: string, index: number, state: XlsxSheetState, path: string }} ResolvedSheetPart
  * @typedef {{ sheets: ResolvedSheetPart[], stylesPath: string | null, sharedStringsPath: string | null }} ResolvedWorkbookParts
+ * @typedef {{
+ *   xfKind: Uint8Array<ArrayBuffer>
+ *   xfNumFmtId: Uint32Array<ArrayBuffer>
+ *   customNumFmts: Map<number, string>
+ *   resolveKind: (xfIndex: number, value: number) => number
+ *   getFormat: (xfIndex: number) => XlsxNumberFormat | undefined
+ *   getFormatForValue: (xfIndex: number, value: number) => XlsxNumberFormat
+ *   getAllFormats: () => readonly XlsxNumberFormat[]
+ * }} ParsedStyles
  */
+
+/**
+ * Default number-format metadata for unstyled cells or out-of-range style indices.
+ *
+ * @type {Readonly<XlsxNumberFormat>}
+ */
+export const DEFAULT_NUMBER_FORMAT = Object.freeze({
+  kind: /** @type {'none'} */ ('none'),
+  numFmtId: 0,
+})
+
+/**
+ * Build a {@link ParsedStyles} table with lazy per-`xf` {@link XlsxNumberFormat}
+ * caching so the default numeric hot path allocates zero style objects.
+ *
+ * @param {Uint8Array<ArrayBuffer>} xfKind
+ * @param {Uint32Array<ArrayBuffer>} xfNumFmtId
+ * @param {Map<number, string>} customNumFmts
+ * @param {Map<number, MultiSectionFormatRule> | null} xfRules
+ * @returns {ParsedStyles}
+ */
+function createParsedStyles(xfKind, xfNumFmtId, customNumFmts, xfRules) {
+  /** @type {Array<XlsxNumberFormat | undefined> | null} */
+  let cache = null
+  /** @type {Map<number, Array<XlsxNumberFormat | undefined>> | null} */
+  let multiCache = null
+  /** @type {readonly XlsxNumberFormat[] | null} */
+  let all = null
+
+  /**
+   * Resolve the effective `FMT_*` kind for a heterogeneous multi-section `xf`.
+   *
+   * @param {number} xfIndex
+   * @param {number} value
+   * @returns {number}
+   */
+  const resolveKind = (xfIndex, value) => {
+    const rule = xfRules?.get(xfIndex)
+    return rule === undefined ? FMT_NONE : resolveFormatRule(rule, value)
+  }
+
+  /** @param {number} xfIndex @returns {XlsxNumberFormat | undefined} */
+  const getFormat = (xfIndex) => {
+    if (!Number.isInteger(xfIndex) || xfIndex < 0 || xfIndex >= xfKind.length) {
+      return undefined
+    }
+    if (cache === null) cache = new Array(xfKind.length)
+    let entry = cache[xfIndex]
+    if (entry === undefined) {
+      const numFmtId = xfNumFmtId[xfIndex]
+      const rawKind = xfKind[xfIndex]
+      const staticKindCode =
+        rawKind === FMT_MULTI
+          ? (xfRules?.get(xfIndex)?.sections[0].kind ?? FMT_NONE)
+          : rawKind
+      const kind = FORMAT_KINDS[staticKindCode]
+      const formatCode = customNumFmts.get(numFmtId)
+      entry = Object.freeze(
+        formatCode === undefined
+          ? { kind, numFmtId }
+          : { kind, numFmtId, formatCode }
+      )
+      cache[xfIndex] = entry
+    }
+    return entry
+  }
+
+  /**
+   * Return the cached frozen {@link XlsxNumberFormat} for `(xfIndex, value)`,
+   * resolving heterogeneous multi-section / conditional formats per value.
+   *
+   * @param {number} xfIndex
+   * @param {number} value
+   * @returns {XlsxNumberFormat}
+   */
+  const getFormatForValue = (xfIndex, value) => {
+    if (xfIndex < 0 || xfIndex >= xfKind.length) return DEFAULT_NUMBER_FORMAT
+    if (xfKind[xfIndex] !== FMT_MULTI) {
+      return getFormat(xfIndex) ?? DEFAULT_NUMBER_FORMAT
+    }
+    const kindCode = resolveKind(xfIndex, value)
+    if (multiCache === null) multiCache = new Map()
+    let slots = multiCache.get(xfIndex)
+    if (slots === undefined) {
+      slots = new Array(5)
+      multiCache.set(xfIndex, slots)
+    }
+    let entry = slots[kindCode]
+    if (entry === undefined) {
+      const numFmtId = xfNumFmtId[xfIndex]
+      const formatCode = customNumFmts.get(numFmtId)
+      const kind = FORMAT_KINDS[kindCode]
+      entry = Object.freeze(
+        formatCode === undefined
+          ? { kind, numFmtId }
+          : { kind, numFmtId, formatCode }
+      )
+      slots[kindCode] = entry
+    }
+    return entry
+  }
+
+  /** @returns {readonly XlsxNumberFormat[]} */
+  const getAllFormats = () => {
+    if (all === null) {
+      const list = new Array(xfKind.length)
+      for (let i = 0; i < xfKind.length; i++) {
+        list[i] = /** @type {XlsxNumberFormat} */ (getFormat(i))
+      }
+      all = Object.freeze(list)
+    }
+    return all
+  }
+
+  return {
+    xfKind,
+    xfNumFmtId,
+    customNumFmts,
+    resolveKind,
+    getFormat,
+    getFormatForValue,
+    getAllFormats,
+  }
+}
+
+/** Shared empty {@link ParsedStyles} singleton when `xl/styles.xml` is absent. */
+export const EMPTY_STYLES = createParsedStyles(
+  new Uint8Array(0),
+  new Uint32Array(0),
+  new Map(),
+  null
+)
 
 /** @param {string} name */
 export function localName(name) {
@@ -70,16 +224,19 @@ function scanXmlBytes(bytes, handlers, xmlLimits) {
 }
 
 /**
- * Parse `xl/styles.xml` into a compact `xfIsDate` table indexed by cell `s`.
+ * Parse `xl/styles.xml` into a compact per-`xf` format-kind table and lazy
+ * {@link XlsxNumberFormat} metadata lookup indexed by cell `s`.
  *
  * @param {Uint8Array} bytes
  * @param {XlsxLimits} limits
  * @param {XlsxXmlLimits | undefined} xmlLimits
- * @returns {{ xfIsDate: Uint8Array<ArrayBuffer> }}
+ * @returns {ParsedStyles}
  */
 export function parseStylesXml(bytes, limits, xmlLimits) {
-  /** @type {Map<number, boolean>} */
-  const customFmtIsDate = new Map()
+  /** @type {Map<number, { kind: number, rule: MultiSectionFormatRule | null }>} */
+  const customFmtParsed = new Map()
+  /** @type {Map<number, string>} */
+  const customNumFmts = new Map()
   /** @type {number[]} */
   const xfNumFmtIds = []
   let inNumFmts = false
@@ -104,9 +261,11 @@ export function parseStylesXml(bytes, limits, xmlLimits) {
           if (
             attrs.formatCode !== undefined &&
             Number.isInteger(id) &&
-            id >= 0
+            id >= 0 &&
+            id <= 0xffff_ffff
           ) {
-            customFmtIsDate.set(id, isDateFormatCode(attrs.formatCode))
+            customNumFmts.set(id, attrs.formatCode)
+            customFmtParsed.set(id, parseFormatCodeRule(attrs.formatCode))
           }
         } else if (inCellXfs && local === 'xf') {
           if (xfNumFmtIds.length >= maxStyles) {
@@ -116,7 +275,9 @@ export function parseStylesXml(bytes, limits, xmlLimits) {
             attrs.numFmtId === undefined
               ? 0
               : Number.parseInt(attrs.numFmtId, 10)
-          xfNumFmtIds.push(Number.isInteger(id) && id >= 0 ? id : 0)
+          xfNumFmtIds.push(
+            Number.isInteger(id) && id >= 0 && id <= 0xffff_ffff ? id : 0
+          )
         }
       },
       onCloseTag(name) {
@@ -128,13 +289,26 @@ export function parseStylesXml(bytes, limits, xmlLimits) {
     xmlLimits
   )
 
-  const xfIsDate = new Uint8Array(xfNumFmtIds.length)
-  for (let i = 0; i < xfNumFmtIds.length; i++) {
+  const count = xfNumFmtIds.length
+  const xfKind = new Uint8Array(count)
+  const xfNumFmtId = new Uint32Array(count)
+  /** @type {Map<number, MultiSectionFormatRule> | null} */
+  let xfRules = null
+  for (let i = 0; i < count; i++) {
     const id = xfNumFmtIds[i]
-    const custom = customFmtIsDate.get(id)
-    xfIsDate[i] = (custom === undefined ? isDateNumFmtId(id) : custom) ? 1 : 0
+    xfNumFmtId[i] = id
+    const custom = customFmtParsed.get(id)
+    if (custom === undefined) {
+      xfKind[i] = classifyNumFmtIdCode(id)
+    } else if (custom.rule === null) {
+      xfKind[i] = custom.kind
+    } else {
+      xfKind[i] = FMT_MULTI
+      if (xfRules === null) xfRules = new Map()
+      xfRules.set(i, custom.rule)
+    }
   }
-  return { xfIsDate }
+  return createParsedStyles(xfKind, xfNumFmtId, customNumFmts, xfRules)
 }
 
 /** @param {string} partPath */

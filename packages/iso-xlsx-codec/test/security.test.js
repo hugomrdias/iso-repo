@@ -312,19 +312,21 @@ describe('iso-xlsx-codec security & resource limits', () => {
         </Relationships>`,
         'xl/styles.xml': `<?xml version="1.0" encoding="UTF-8"?>
         <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-          <numFmts count="2">
+          <numFmts count="3">
             <numFmt numFmtId="164" formatCode="${manyZeros}"/>
             <numFmt numFmtId="165" formatCode="mm:ss.000"/>
+            <numFmt numFmtId="166" formatCode="yyyy-mm-dd hh:mm:ss.000"/>
           </numFmts>
-          <cellXfs count="3">
+          <cellXfs count="4">
             <xf numFmtId="0"/>
             <xf numFmtId="164"/>
             <xf numFmtId="165"/>
+            <xf numFmtId="166"/>
           </cellXfs>
         </styleSheet>`,
         'xl/worksheets/sheet1.xml': `<?xml version="1.0" encoding="UTF-8"?>
         <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-          <sheetData><row r="1"><c r="A1" s="1"><v>45292</v></c><c r="B1" s="2"><v>45292.5</v></c></row></sheetData>
+          <sheetData><row r="1"><c r="A1" s="1"><v>45292</v></c><c r="B1" s="2"><v>0.5</v></c><c r="C1" s="3"><v>45292.5</v></c></row></sheetData>
         </worksheet>`,
       }).map(([name, text]) => ({
         name,
@@ -334,14 +336,19 @@ describe('iso-xlsx-codec security & resource limits', () => {
     )
 
     const t0 = performance.now()
-    const wb = await readXlsx(raw)
+    const handle = await openXlsx(raw)
+    const sheet = await handle.readSheet(0)
     const elapsed = performance.now() - t0
     assert.ok(
       elapsed < 500,
       `Expected linear-time styles parse, took ${elapsed}ms`
     )
-    assert.equal(wb.sheets[0].rows[0][0], 45292)
-    assert.ok(wb.sheets[0].rows[0][1] instanceof Date)
+    assert.equal(handle.getStyle(1)?.kind, 'none')
+    assert.equal(handle.getStyle(2)?.kind, 'time')
+    assert.equal(handle.getStyle(3)?.kind, 'datetime')
+    assert.equal(sheet.rows[0][0], 45292)
+    assert.equal(sheet.rows[0][1], 0.5)
+    assert.ok(sheet.rows[0][2] instanceof Date)
   })
 
   it('enforces cumulative maxCells across multiple sheets, object-mode header expansion, cached sharedStrings overrides, and CDATA/formula lengths', async () => {
