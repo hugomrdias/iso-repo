@@ -266,32 +266,23 @@ function parseExtraFields(
       hasZip64 = true
       let zPos = pos
       const zEnd = pos + size
-      if (isLocal && (needMask & 3) !== 0) {
-        if (zPos + 16 <= zEnd || (needMask & 3) === 3) {
-          uncompressedSize = readZ64(zPos, zEnd)
-          compressedSize = readZ64(zPos + 8, zEnd)
-        } else {
-          const val = readZ64(zPos, zEnd)
-          if (needMask & 1) uncompressedSize = val
-          else compressedSize = val
-        }
-      } else if (!isLocal) {
-        if (needMask & 1) {
-          uncompressedSize = readZ64(zPos, zEnd)
-          zPos += 8
-        }
-        if (needMask & 2) {
-          compressedSize = readZ64(zPos, zEnd)
-          zPos += 8
-        }
-        if (needMask & 4) {
-          localHeaderOffset = readZ64(zPos, zEnd)
-          zPos += 8
-        }
-        if (needMask & 8) {
-          if (zPos + 4 > zEnd) throw fail(E_INV, off)
-          diskNumberStart = readU32(buf, zPos)
-        }
+      const mask =
+        isLocal && (needMask & 3) !== 0 && zPos + 16 <= zEnd ? 3 : needMask
+      if (mask & 1) {
+        uncompressedSize = readZ64(zPos, zEnd)
+        zPos += 8
+      }
+      if (mask & 2) {
+        compressedSize = readZ64(zPos, zEnd)
+        zPos += 8
+      }
+      if (!isLocal && mask & 4) {
+        localHeaderOffset = readZ64(zPos, zEnd)
+        zPos += 8
+      }
+      if (!isLocal && mask & 8) {
+        if (zPos + 4 > zEnd) throw fail(E_INV, off)
+        diskNumberStart = readU32(buf, zPos)
       }
     } else if (id === EXTRA_EXTENDED_TIMESTAMP) {
       mtime = parseExtendedTimestamp(buf, pos, size) ?? mtime
@@ -427,6 +418,44 @@ function resolveHeaderFields(
 }
 
 /**
+ * Enforce `maxEntryBytes`, cumulative `maxDecompressedBytes`, and DEFLATE
+ * `maxCompressionRatio` limits both upfront and live during decompression.
+ *
+ * @param {number} method
+ * @param {number} compressedSize
+ * @param {number} entryTotalBytes
+ * @param {number} addBytes
+ * @param {ZipLimits} limits
+ * @param {number} currentDecompressedBytes
+ * @param {number} entryIndex
+ * @param {number} offset
+ */
+function checkDecompressLimits(
+  method,
+  compressedSize,
+  entryTotalBytes,
+  addBytes,
+  limits,
+  currentDecompressedBytes,
+  entryIndex,
+  offset
+) {
+  if (entryTotalBytes > limits.maxEntryBytes) {
+    throw fail(E_LIMIT, offset, entryIndex, 'maxEntryBytes')
+  }
+  if (currentDecompressedBytes + addBytes > limits.maxDecompressedBytes) {
+    throw fail(E_LIMIT, offset, entryIndex, 'maxDecompressedBytes')
+  }
+  if (
+    method === COMPRESSION_METHOD.DEFLATE &&
+    entryTotalBytes > MIN_RATIO_CHECK_BYTES &&
+    entryTotalBytes / Math.max(compressedSize, 1) > limits.maxCompressionRatio
+  ) {
+    throw fail(E_LIMIT, offset, entryIndex, 'maxCompressionRatio')
+  }
+}
+
+/**
  * @param {number} method
  * @param {number} compressedSize
  * @param {number} uncompressedSize
@@ -444,26 +473,22 @@ function checkEntryLimitsUpfront(
   entryIndex,
   offset
 ) {
-  if (uncompressedSize > limits.maxEntryBytes) {
-    throw fail(E_LIMIT, offset, entryIndex, 'maxEntryBytes')
-  }
+  checkDecompressLimits(
+    method,
+    compressedSize,
+    uncompressedSize,
+    uncompressedSize,
+    limits,
+    currentDecompressedBytes,
+    entryIndex,
+    offset
+  )
   if (
-    currentDecompressedBytes + uncompressedSize >
-    limits.maxDecompressedBytes
+    method === COMPRESSION_METHOD.DEFLATE &&
+    compressedSize === 0 &&
+    uncompressedSize > 0
   ) {
-    throw fail(E_LIMIT, offset, entryIndex, 'maxDecompressedBytes')
-  }
-  if (method === COMPRESSION_METHOD.DEFLATE) {
-    if (compressedSize === 0 && uncompressedSize > 0) {
-      throw fail(E_INV, offset, entryIndex)
-    }
-    if (
-      uncompressedSize > MIN_RATIO_CHECK_BYTES &&
-      uncompressedSize / Math.max(compressedSize, 1) >
-        limits.maxCompressionRatio
-    ) {
-      throw fail(E_LIMIT, offset, entryIndex, 'maxCompressionRatio')
-    }
+    throw fail(E_INV, offset, entryIndex)
   }
 }
 
@@ -550,12 +575,9 @@ async function parseEocd(source, limits, strictUtf8) {
       const canHaveZip64 =
         eocdOffset >= LOC64_LEN &&
         (cdOffset32 + cdSize32 < eocdOffset ||
-          cdSize32 === UINT32_MAX ||
-          cdOffset32 === UINT32_MAX ||
-          diskNum32 === UINT16_MAX ||
-          cdDisk32 === UINT16_MAX ||
-          diskEntries32 === UINT16_MAX ||
-          totalEntries32 === UINT16_MAX)
+          Math.max(cdSize32, cdOffset32) === UINT32_MAX ||
+          Math.max(diskNum32, cdDisk32, diskEntries32, totalEntries32) ===
+            UINT16_MAX)
 
       if (canHaveZip64) {
         const loc =
@@ -579,7 +601,7 @@ async function parseEocd(source, limits, strictUtf8) {
         }
       }
 
-      let isZip64 = false
+      const isZip64 = eocd64 !== null
       let totalEntries = totalEntries32
       let cdSize = cdSize32
       let cdOffset = cdOffset32
@@ -587,22 +609,15 @@ async function parseEocd(source, limits, strictUtf8) {
 
       if (eocd64 === null) {
         if (
-          diskNum32 === UINT16_MAX ||
-          cdDisk32 === UINT16_MAX ||
-          cdSize32 === UINT32_MAX ||
-          cdOffset32 === UINT32_MAX
+          Math.max(diskNum32, cdDisk32) === UINT16_MAX ||
+          Math.max(cdSize32, cdOffset32) === UINT32_MAX
         ) {
           throw fail(E_INV, eocdOffset)
         }
-        if (
-          diskNum32 !== 0 ||
-          cdDisk32 !== 0 ||
-          diskEntries32 !== totalEntries32
-        ) {
+        if (diskNum32 | cdDisk32 | (diskEntries32 ^ totalEntries32)) {
           throw fail(E_MULTI, eocdOffset)
         }
       } else {
-        isZip64 = true
         const recordSize = readU64Safe(eocd64, 4, eocd64Offset)
         if (
           readU32(eocd64, 0) !== SIG_EOCD64 ||
@@ -612,32 +627,30 @@ async function parseEocd(source, limits, strictUtf8) {
           throw fail(E_INV, eocd64Offset)
         }
         const diskEntries64 = readU64Safe(eocd64, 24, eocd64Offset)
-        const totalEntries64 = readU64Safe(eocd64, 32, eocd64Offset)
-        const cdSize64 = readU64Safe(eocd64, 40, eocd64Offset)
-        const cdOffset64 = readU64Safe(eocd64, 48, eocd64Offset)
+        totalEntries = readU64Safe(eocd64, 32, eocd64Offset)
+        cdSize = readU64Safe(eocd64, 40, eocd64Offset)
+        cdOffset = readU64Safe(eocd64, 48, eocd64Offset)
+        cdEndLimit = eocd64Offset
 
         if (
-          readU32(eocd64, 16) !== 0 ||
-          readU32(eocd64, 20) !== 0 ||
-          diskEntries64 !== totalEntries64
+          readU32(eocd64, 16) ||
+          readU32(eocd64, 20) ||
+          diskEntries64 !== totalEntries
         ) {
           throw fail(E_MULTI, eocd64Offset)
         }
+        /** @param {number} v32 @param {number} max @param {number} v64 */
+        const bad = (v32, max, v64) => v32 !== max && v32 !== v64
         if (
-          (diskNum32 !== UINT16_MAX && diskNum32 !== 0) ||
-          (cdDisk32 !== UINT16_MAX && cdDisk32 !== 0) ||
-          (diskEntries32 !== UINT16_MAX && diskEntries32 !== diskEntries64) ||
-          (totalEntries32 !== UINT16_MAX &&
-            totalEntries32 !== totalEntries64) ||
-          (cdSize32 !== UINT32_MAX && cdSize32 !== cdSize64) ||
-          (cdOffset32 !== UINT32_MAX && cdOffset32 !== cdOffset64)
+          bad(diskNum32, UINT16_MAX, 0) ||
+          bad(cdDisk32, UINT16_MAX, 0) ||
+          bad(diskEntries32, UINT16_MAX, diskEntries64) ||
+          bad(totalEntries32, UINT16_MAX, totalEntries) ||
+          bad(cdSize32, UINT32_MAX, cdSize) ||
+          bad(cdOffset32, UINT32_MAX, cdOffset)
         ) {
           throw fail(E_INV, eocdOffset)
         }
-        totalEntries = totalEntries64
-        cdSize = cdSize64
-        cdOffset = cdOffset64
-        cdEndLimit = eocd64Offset
       }
 
       if (cdOffset + cdSize !== cdEndLimit) throw fail(E_INV, cdOffset)
@@ -783,19 +796,16 @@ function createVerifiedEntryStream(
   function acceptChunk(chunk) {
     const chunkLen = chunk.byteLength
     const nextEntry = entryBytes + chunkLen
-    if (nextEntry > limits.maxEntryBytes) {
-      throw fail(E_LIMIT, offset, entryIndex, 'maxEntryBytes')
-    }
-    if (budget.decompressedBytes + chunkLen > limits.maxDecompressedBytes) {
-      throw fail(E_LIMIT, offset, entryIndex, 'maxDecompressedBytes')
-    }
-    if (
-      method === COMPRESSION_METHOD.DEFLATE &&
-      nextEntry > MIN_RATIO_CHECK_BYTES &&
-      nextEntry / Math.max(compressedSize, 1) > limits.maxCompressionRatio
-    ) {
-      throw fail(E_LIMIT, offset, entryIndex, 'maxCompressionRatio')
-    }
+    checkDecompressLimits(
+      method,
+      compressedSize,
+      nextEntry,
+      chunkLen,
+      limits,
+      budget.decompressedBytes,
+      entryIndex,
+      offset
+    )
     if (nextEntry > uncompressedSize) {
       throw fail('ERR_ZIP_SIZE_MISMATCH', offset, entryIndex)
     }
@@ -815,10 +825,6 @@ function createVerifiedEntryStream(
     }
   }
 
-  /** @param {unknown} err @param {ZipErrorCode} code */
-  const asZipErr = (err, code) =>
-    ZipError.is(err) ? err : zipError(code, { entryIndex, offset, cause: err })
-
   const isDeflate = method === COMPRESSION_METHOD.DEFLATE
   /** @type {WritableStreamDefaultWriter<Uint8Array> | null} */
   let inflateWriter = null
@@ -832,20 +838,26 @@ function createVerifiedEntryStream(
   let sourceError = null
   let aborted = false
 
+  function releaseInflate() {
+    inflateReader?.releaseLock()
+    inflateReader = null
+    inflateWriter?.releaseLock()
+    inflateWriter = null
+  }
+
   /** @param {unknown} reason */
   function cleanup(reason) {
     aborted = true
-    if (inflateWriter) {
-      inflateWriter.abort(reason).catch(noop)
-      inflateWriter.releaseLock()
-      inflateWriter = null
-    }
-    if (inflateReader) {
-      inflateReader.cancel(reason).catch(noop)
-      inflateReader.releaseLock()
-      inflateReader = null
-    }
+    inflateWriter?.abort(reason).catch(noop)
+    inflateReader?.cancel(reason).catch(noop)
+    releaseInflate()
   }
+
+  /** @param {unknown} err */
+  const asCodecErr = (err) =>
+    ZipError.is(err)
+      ? err
+      : zipError('ERR_ZIP_CODEC_ERROR', { entryIndex, offset, cause: err })
 
   return new ReadableStream({
     start(controller) {
@@ -864,7 +876,6 @@ function createVerifiedEntryStream(
         feedPromise = (async () => {
           try {
             while (!aborted) {
-              checkAborted(signal)
               /** @type {Uint8Array | null} */
               let chunk
               try {
@@ -890,13 +901,12 @@ function createVerifiedEntryStream(
         feedPromise.catch(noop)
       } catch (err) {
         cleanup(err)
-        controller.error(asZipErr(err, 'ERR_ZIP_CODEC_ERROR'))
+        controller.error(asCodecErr(err))
       }
     },
     async pull(controller) {
       if (isDeflate && !inflateReader) return
       try {
-        checkAborted(signal)
         if (!isDeflate) {
           const chunk = await raceSignal(nextCompressedChunk(), signal)
           checkAborted(signal)
@@ -921,10 +931,7 @@ function createVerifiedEntryStream(
             if (feedPromise) await feedPromise
             if (feedError !== null) throw feedError
             verifyEof()
-            inflateReader?.releaseLock()
-            inflateReader = null
-            inflateWriter?.releaseLock()
-            inflateWriter = null
+            releaseInflate()
             controller.close()
             return
           }
@@ -939,7 +946,7 @@ function createVerifiedEntryStream(
           (sourceError !== null &&
             (err === sourceError || feedError === sourceError))
             ? (sourceError ?? err)
-            : asZipErr(err, 'ERR_ZIP_CODEC_ERROR')
+            : asCodecErr(err)
         cleanup(outErr)
         if (isDeflate) await onCancel?.(outErr)
         controller.error(outErr)
@@ -986,8 +993,6 @@ export class ZipEntryHandle {
   #ctx
   /** @type {Uint8Array} */
   #rawName
-  /** @type {number} */
-  #index
   /** @type {number | null} */
   #dataOffset = null
 
@@ -1026,7 +1031,8 @@ export class ZipEntryHandle {
     boundary
   ) {
     this.#ctx = ctx
-    this.#index = index
+    /** @internal */
+    this._index = index
     /** @readonly */
     this.name = name
     /** @readonly */
@@ -1054,6 +1060,14 @@ export class ZipEntryHandle {
     this.isZip64 = isZip64
     /** @internal */
     this._boundary = boundary
+    const minDd =
+      (flags & FLAG_DATA_DESCRIPTOR) === 0
+        ? 0
+        : compressedSize >= UINT32_MAX || uncompressedSize >= UINT32_MAX
+          ? 20
+          : 12
+    /** @internal */
+    this._minSpan = LFH_LEN + rawName.byteLength + compressedSize + minDd
   }
 
   /** @param {ZipEntryReadOptions | undefined} options */
@@ -1065,7 +1079,7 @@ export class ZipEntryHandle {
       this.uncompressedSize,
       this.#ctx.limits,
       this.#ctx.budget.decompressedBytes,
-      this.#index,
+      this._index,
       this.localHeaderOffset
     )
   }
@@ -1085,8 +1099,8 @@ export class ZipEntryHandle {
       flags,
       method,
       _boundary: boundary,
+      _index: idx,
     } = this
-    const idx = this.#index
     if (readU32(hdr, 0) !== SIG_LOCAL_FILE_HEADER) throw fail(E_INV, off, idx)
 
     const lfhFlags = readU16(hdr, 6)
@@ -1171,6 +1185,19 @@ export class ZipEntryHandle {
   }
 
   /**
+   * @param {Uint8Array} hdr
+   * @returns {number}
+   */
+  #lfhVarEnd(hdr) {
+    const varEnd =
+      this.localHeaderOffset + LFH_LEN + readU16(hdr, 26) + readU16(hdr, 28)
+    if (varEnd > this._boundary) {
+      throw fail(E_OVERLAP, this.localHeaderOffset, this._index)
+    }
+    return varEnd
+  }
+
+  /**
    * @param {Uint8Array} mem
    * @param {ZipEntryReadOptions | undefined} options
    * @returns {number}
@@ -1180,10 +1207,9 @@ export class ZipEntryHandle {
     if (this.#dataOffset !== null) return this.#dataOffset
     const off = this.localHeaderOffset
     const boundary = this._boundary
-    if (off + LFH_LEN > boundary) throw fail(E_OVERLAP, off, this.#index)
+    if (off + LFH_LEN > boundary) throw fail(E_OVERLAP, off, this._index)
     const hdr = mem.subarray(off, off + LFH_LEN)
-    const varEnd = off + LFH_LEN + readU16(hdr, 26) + readU16(hdr, 28)
-    if (varEnd > boundary) throw fail(E_OVERLAP, off, this.#index)
+    const varEnd = this.#lfhVarEnd(hdr)
     const ddStart = varEnd + this.compressedSize
     const ddBuf =
       (this.flags & FLAG_DATA_DESCRIPTOR) !== 0 && ddStart <= boundary
@@ -1206,18 +1232,16 @@ export class ZipEntryHandle {
     const src = this.#ctx.source
     const off = this.localHeaderOffset
     const boundary = this._boundary
-    if (off + LFH_LEN > boundary) throw fail(E_OVERLAP, off, this.#index)
+    if (off + LFH_LEN > boundary) throw fail(E_OVERLAP, off, this._index)
     const hdr = await src.read(off, LFH_LEN)
-    const varLen = readU16(hdr, 26) + readU16(hdr, 28)
-    const varEnd = off + LFH_LEN + varLen
-    if (varEnd > boundary) throw fail(E_OVERLAP, off, this.#index)
-    const varPart = await src.read(off + LFH_LEN, varLen)
+    const varEnd = this.#lfhVarEnd(hdr)
+    const varPart = await src.read(off + LFH_LEN, varEnd - off - LFH_LEN)
     /** @type {Uint8Array | null} */
     let ddBuf = null
     if ((this.flags & FLAG_DATA_DESCRIPTOR) !== 0) {
       const ddStart = varEnd + this.compressedSize
       const avail = boundary - ddStart
-      if (avail < 12) throw fail(E_OVERLAP, off, this.#index)
+      if (avail < 12) throw fail(E_OVERLAP, off, this._index)
       ddBuf = await src.read(ddStart, Math.min(avail, 24))
     }
     return this.#verifyLocalBuffers(hdr, varPart, ddBuf)
@@ -1229,7 +1253,7 @@ export class ZipEntryHandle {
    */
   #verifyStoreSlice(slice) {
     const off = this.localHeaderOffset
-    const idx = this.#index
+    const idx = this._index
     if (slice.byteLength !== this.uncompressedSize) {
       throw fail('ERR_ZIP_SIZE_MISMATCH', off, idx)
     }
@@ -1317,7 +1341,7 @@ export class ZipEntryHandle {
    * @returns {ReadableStream<Uint8Array<ArrayBuffer>>}
    */
   stream(options) {
-    const src = this.#ctx.source
+    const { source: src, limits, budget, codec, signal } = this.#ctx
     let remaining = this.compressedSize
     let cursor = -1
 
@@ -1326,12 +1350,12 @@ export class ZipEntryHandle {
       this.compressedSize,
       this.uncompressedSize,
       this.crc32,
-      this.#index,
+      this._index,
       this.localHeaderOffset,
-      this.#ctx.limits,
-      this.#ctx.budget,
-      options?.codec ?? this.#ctx.codec,
-      options?.signal ?? this.#ctx.signal,
+      limits,
+      budget,
+      options?.codec ?? codec,
+      options?.signal ?? signal,
       async () => {
         if (cursor === -1) {
           cursor =
@@ -1431,8 +1455,6 @@ function buildArchiveFromCd(
   const tracker = new EntryNameTracker(allowCaseCollisions)
   /** @type {ZipEntryHandle[]} */
   const entries = new Array(eocd.totalEntries)
-  /** @type {{ entry: ZipEntryHandle, index: number, minSpan: number }[]} */
-  const spans = new Array(eocd.totalEntries)
   /** @type {Map<string, ZipEntry>} */
   const byName = new Map()
   let pos = 0
@@ -1513,37 +1535,25 @@ function buildArchiveFromCd(
     )
     entries[i] = handle
     byName.set(handle.name, handle)
-    const minDd =
-      (flags & FLAG_DATA_DESCRIPTOR) === 0
-        ? 0
-        : resolved.compressedSize >= UINT32_MAX ||
-            resolved.uncompressedSize >= UINT32_MAX
-          ? 20
-          : 12
-    spans[i] = {
-      entry: handle,
-      index: i,
-      minSpan: LFH_LEN + nameLen + resolved.compressedSize + minDd,
-    }
     pos = entryEnd
   }
 
   if (pos !== cdBytes.byteLength) throw fail(E_INV, eocd.cdOffset + pos)
 
-  if (spans.length > 0) {
-    spans.sort((a, b) => a.entry.localHeaderOffset - b.entry.localHeaderOffset)
+  if (entries.length > 0) {
+    const sorted = entries
+      .slice()
+      .sort((a, b) => a.localHeaderOffset - b.localHeaderOffset)
 
-    for (let i = 0; i < spans.length; i++) {
-      const s = spans[i]
-      const off = s.entry.localHeaderOffset
+    for (let i = 0; i < sorted.length; i++) {
+      const e = sorted[i]
+      const off = e.localHeaderOffset
       const nextBoundary =
-        i + 1 < spans.length
-          ? spans[i + 1].entry.localHeaderOffset
-          : eocd.cdOffset
-      if (off < 0 || off >= nextBoundary || off + s.minSpan > nextBoundary) {
-        throw fail(E_OVERLAP, off, s.index)
+        i + 1 < sorted.length ? sorted[i + 1].localHeaderOffset : eocd.cdOffset
+      if (off < 0 || off >= nextBoundary || off + e._minSpan > nextBoundary) {
+        throw fail(E_OVERLAP, off, e._index)
       }
-      s.entry._boundary = nextBoundary
+      e._boundary = nextBoundary
     }
   }
 
@@ -1672,7 +1682,6 @@ export async function* readZipStream(source, options) {
     if (abortGate.error !== null) throw abortGate.error
     if (maxLen <= 0) return new Uint8Array(0)
     while (buf === null || bufPos >= buf.byteLength) {
-      if (abortGate.error !== null) throw abortGate.error
       if (eof || puller === null) return null
       const res = await puller.next()
       if (res.done) {
@@ -1877,6 +1886,10 @@ export async function* readZipStream(source, options) {
         return drainPromise
       }
 
+      const readBytes = (
+        /** @type {ZipEntryReadOptions | undefined} */ entryOpts
+      ) => collectStream(openStream(entryOpts))
+
       yield {
         name: resolved.name,
         isDirectory: resolved.name.endsWith('/'),
@@ -1888,24 +1901,14 @@ export async function* readZipStream(source, options) {
         lastModified: resolved.lastModified,
         isZip64: resolved.isZip64,
         stream: openStream,
-        bytes: (entryOpts) => collectStream(openStream(entryOpts)),
+        bytes: readBytes,
         async text(entryOpts) {
-          return decodeUtf8Strict(
-            await collectStream(openStream(entryOpts)),
-            E_INV,
-            off
-          )
+          return decodeUtf8Strict(await readBytes(entryOpts), E_INV, off)
         },
         drain,
       }
 
-      if (drainPromise === null) {
-        const afterState = getState()
-        if (afterState === 'streaming') throw fail(E_STATE, off, idx)
-        if (afterState === 'unread') await drain()
-      } else {
-        await drainPromise
-      }
+      await drain()
     }
   } finally {
     signal?.removeEventListener('abort', onAbort)

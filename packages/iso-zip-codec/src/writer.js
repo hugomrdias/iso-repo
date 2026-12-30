@@ -377,167 +377,121 @@ function buildEocdRecords(
 }
 
 /**
- * Normalize a streaming `ZipInputData` into an async chunk source that
- * validates every chunk is a byte buffer and always releases `ReadableStream`
- * locks cleanly.
- *
- * @param {ReadableStream<Uint8Array> | AsyncIterable<Uint8Array> | Iterable<Uint8Array> | Blob} data
- * @param {AbortGate} gate
- * @returns {{ next: () => Promise<Uint8Array | null>, cancel: (reason?: unknown) => Promise<void> }}
- */
-function openInputChunkSource(data, gate) {
-  const puller = openPullSource(
-    /** @type {ReadableStream<Uint8Array> | AsyncIterable<Uint8Array> | Iterable<Uint8Array>} */ (
-      typeof Blob !== 'undefined' && data instanceof Blob ? data.stream() : data
-    ),
-    gate
-  )
-  return {
-    async next() {
-      while (true) {
-        const res = await puller.next()
-        if (res.done) return null
-        const view = asPlainView(res.value)
-        if (view.byteLength > 0) return view
-      }
-    },
-    cancel: (reason) => puller.close(reason),
-  }
-}
-
-/**
  * Core ZIP serializer engine shared by `ZipWriter`, `streamZip`,
  * `createZipStream`, and `zip`.
+ *
+ * @param {ZipWriteOptions | undefined} options
+ * @param {(chunk: Uint8Array<ArrayBuffer>) => Promise<void> | void} emit
+ * @param {(err: unknown) => void} [onAbort]
  */
-class ZipWriterEngine {
-  /** @type {ZipCompressionMethod} */
-  #defaultMethod
-  /** @type {ZipCodec} */
-  #codec
-  /** @type {Uint8Array} */
-  #archiveCommentBytes
-  /** @type {Date | number | undefined} */
-  #defaultLastModified
-  /** @type {boolean} */
-  #forceZip64
-  /** @type {number} */
-  #maxNameBytes
-  /** @type {number} */
-  #maxCommentBytes
-  /** @type {AbortSignal | undefined} */
-  #signal
-  /** @type {EntryNameTracker} */
-  #tracker
+function createWriterEngine(options, emit, onAbort) {
+  const defaultMethod = resolveMethod(
+    options?.method,
+    COMPRESSION_METHOD.DEFLATE
+  )
+  const codec = options?.codec ?? defaultZipCodec
+  const defaultLastModified = options?.defaultLastModified
+  const forceZip64 = options?.forceZip64 ?? false
+  const maxNameBytes = options?.maxNameBytes ?? DEFAULT_ZIP_LIMITS.maxNameBytes
+  const maxCommentBytes = Math.min(
+    UINT16_MAX,
+    options?.maxCommentBytes ?? DEFAULT_ZIP_LIMITS.maxCommentBytes
+  )
+  const signal = options?.signal
+  const tracker = new EntryNameTracker(options?.allowCaseCollisions ?? false)
   /** @type {CentralDirEntry[]} */
-  #entries = []
-  #offset = 0
-  #finalized = false
-  #abortGate = new AbortGate()
+  const entries = []
+  const abortGate = new AbortGate()
+  let offset = 0
+  let finalized = false
   /** @type {((reason?: unknown) => void) | null} */
-  #activeCancel = null
+  let activeCancel = null
   /** @type {(() => void) | null} */
-  #onSignalAbort = null
-  /** @type {((err: unknown) => void) | undefined} */
-  #onAbort
-  /** @type {(chunk: Uint8Array<ArrayBuffer>) => Promise<void> | void} */
-  #emit
+  let onSignalAbort = null
 
-  /**
-   * @param {ZipWriteOptions | undefined} options
-   * @param {(chunk: Uint8Array<ArrayBuffer>) => Promise<void> | void} emit
-   * @param {(err: unknown) => void} [onAbort]
-   */
-  constructor(options, emit, onAbort) {
-    this.#defaultMethod = resolveMethod(
-      options?.method,
-      COMPRESSION_METHOD.DEFLATE
-    )
-    this.#codec = options?.codec ?? defaultZipCodec
-    this.#defaultLastModified = options?.defaultLastModified
-    this.#forceZip64 = options?.forceZip64 ?? false
-    this.#maxNameBytes =
-      options?.maxNameBytes ?? DEFAULT_ZIP_LIMITS.maxNameBytes
-    this.#maxCommentBytes = Math.min(
-      UINT16_MAX,
-      options?.maxCommentBytes ?? DEFAULT_ZIP_LIMITS.maxCommentBytes
-    )
-    this.#signal = options?.signal
-    this.#tracker = new EntryNameTracker(options?.allowCaseCollisions ?? false)
-    this.#emit = emit
-    this.#onAbort = onAbort
+  const archiveComment = options?.comment ?? ''
+  if (typeof archiveComment !== 'string') throw zipError(E_OPT)
+  const archiveCommentBytes = encodeUtf8(archiveComment)
+  if (archiveCommentBytes.byteLength > maxCommentBytes) {
+    throw zipError('ERR_ZIP_LIMIT_EXCEEDED', { limit: 'maxCommentBytes' })
+  }
 
-    const archiveComment = options?.comment ?? ''
-    if (typeof archiveComment !== 'string') {
-      throw zipError(E_OPT)
-    }
-    this.#archiveCommentBytes = encodeUtf8(archiveComment)
-    if (this.#archiveCommentBytes.byteLength > this.#maxCommentBytes) {
-      throw zipError('ERR_ZIP_LIMIT_EXCEEDED', { limit: 'maxCommentBytes' })
-    }
-
-    if (this.#signal) {
-      if (this.#signal.aborted) {
-        this.markAborted(this.#signal.reason)
-      } else {
-        this.#onSignalAbort = () => this.markAborted(this.#signal?.reason)
-        this.#signal.addEventListener('abort', this.#onSignalAbort, {
-          once: true,
-        })
-      }
+  function dispose() {
+    if (signal && onSignalAbort) {
+      signal.removeEventListener('abort', onSignalAbort)
+      onSignalAbort = null
     }
   }
 
-  get abortGate() {
-    return this.#abortGate
+  /**
+   * @param {unknown} [reason]
+   * @param {boolean} [wrapAbort=true]
+   */
+  function markAborted(reason, wrapAbort = true) {
+    if (abortGate.error !== null) return
+    dispose()
+    const err =
+      !wrapAbort || ZipError.is(reason)
+        ? reason
+        : zipError('ERR_ZIP_ABORTED', { cause: reason })
+    abortGate.trigger(err)
+    if (activeCancel) {
+      const cancel = activeCancel
+      activeCancel = null
+      cancel(err)
+    }
+    onAbort?.(err)
+  }
+
+  if (signal) {
+    if (signal.aborted) {
+      markAborted(signal.reason)
+    } else {
+      onSignalAbort = () => markAborted(signal.reason)
+      signal.addEventListener('abort', onSignalAbort, { once: true })
+    }
   }
 
   /** @param {Uint8Array<ArrayBuffer>} chunk */
-  #writeChunk(chunk) {
-    if (this.#abortGate.error !== null) throw this.#abortGate.error
+  function writeChunk(chunk) {
+    if (abortGate.error !== null) throw abortGate.error
     if (chunk.byteLength === 0) return undefined
-    this.#offset += chunk.byteLength
-    return this.#emit(chunk)
+    offset += chunk.byteLength
+    return emit(chunk)
   }
 
   /** @param {ZipInputEntry} entry */
-  async writeEntry(entry) {
-    if (this.#abortGate.error !== null) throw this.#abortGate.error
-    if (this.#finalized) throw zipError(E_STATE)
-    if (typeof entry !== 'object' || entry === null) {
-      throw zipError(E_OPT)
-    }
+  async function writeEntry(entry) {
+    if (abortGate.error !== null) throw abortGate.error
+    if (finalized) throw zipError(E_STATE)
+    if (typeof entry !== 'object' || entry === null) throw zipError(E_OPT)
 
     const name = normalizeEntryName(entry.name, {
       isDirectory: entry.isDirectory,
-      maxNameBytes: this.#maxNameBytes,
+      maxNameBytes,
     })
     const isDirectory = name.endsWith('/')
-    this.#tracker.add(name, this.#entries.length, this.#offset)
+    tracker.add(name, entries.length, offset)
 
     const commentStr = entry.comment ?? ''
-    if (typeof commentStr !== 'string') {
-      throw zipError(E_OPT)
-    }
+    if (typeof commentStr !== 'string') throw zipError(E_OPT)
     const commentBytes =
       commentStr.length === 0 ? new Uint8Array(0) : encodeUtf8(commentStr)
-    if (commentBytes.byteLength > this.#maxCommentBytes) {
+    if (commentBytes.byteLength > maxCommentBytes) {
       throw zipError('ERR_ZIP_LIMIT_EXCEEDED', {
         limit: 'maxCommentBytes',
-        entryIndex: this.#entries.length,
+        entryIndex: entries.length,
       })
     }
 
     const nameBytes = encodeUtf8(name)
-    const lastModified = resolveDate(
-      entry.lastModified,
-      this.#defaultLastModified
-    )
+    const lastModified = resolveDate(entry.lastModified, defaultLastModified)
     const { dosTime, dosDate } = encodeDosDateTime(lastModified)
     const extTimestamp = encodeExtendedTimestamp(lastModified)
     const externalAttributes =
       entry.externalAttributes ?? (isDirectory ? EXT_ATTR_DIR : EXT_ATTR_FILE)
-    const localHeaderOffset = this.#offset
-    const entryForceZip64 = Boolean(this.#forceZip64 || entry.zip64)
+    const localHeaderOffset = offset
+    const entryForceZip64 = Boolean(forceZip64 || entry.zip64)
 
     /** @type {Uint8Array | null} */
     let knownBytes = null
@@ -564,29 +518,28 @@ class ZipWriterEngine {
 
     // Known-size entry or directory (no bit 3 unless explicitly requested)
     if (knownBytes !== null && (isDirectory || entry.dataDescriptor !== true)) {
-      const raw = knownBytes
       method = isDirectory
         ? COMPRESSION_METHOD.STORE
-        : raw.byteLength === 0 && entry.method === undefined
+        : knownBytes.byteLength === 0 && entry.method === undefined
           ? COMPRESSION_METHOD.STORE
-          : resolveMethod(entry.method, this.#defaultMethod)
+          : resolveMethod(entry.method, defaultMethod)
 
-      entryCrc = raw.byteLength === 0 ? 0 : crc32(raw)
+      entryCrc = knownBytes.byteLength === 0 ? 0 : crc32(knownBytes)
       const payload =
         method === COMPRESSION_METHOD.DEFLATE
           ? copyToPlainUint8Array(
-              await this.#abortGate.race(compressOneShot(this.#codec, raw))
+              await abortGate.race(compressOneShot(codec, knownBytes))
             )
-          : copyToPlainUint8Array(raw)
+          : copyToPlainUint8Array(knownBytes)
 
-      uncompressedSize = raw.byteLength
+      uncompressedSize = knownBytes.byteLength
       compressedSize = payload.byteLength
       useZip64 =
         entryForceZip64 ||
         uncompressedSize >= UINT32_MAX ||
         compressedSize >= UINT32_MAX
 
-      const r1 = this.#writeChunk(
+      const r1 = writeChunk(
         buildLocalFileHeader(
           flags,
           method,
@@ -603,16 +556,16 @@ class ZipWriterEngine {
       )
       if (r1 !== undefined) await r1
       if (compressedSize > 0) {
-        const r2 = this.#writeChunk(payload)
+        const r2 = writeChunk(payload)
         if (r2 !== undefined) await r2
       }
     } else {
       // Streaming entry with bit-3 data descriptor and O(chunk) memory.
-      method = resolveMethod(entry.method, this.#defaultMethod)
+      method = resolveMethod(entry.method, defaultMethod)
       useZip64 = entryForceZip64 || localHeaderOffset >= UINT32_MAX
       flags = FLAG_UTF8 | FLAG_DATA_DESCRIPTOR
 
-      await this.#writeChunk(
+      await writeChunk(
         buildLocalFileHeader(
           flags,
           method,
@@ -628,34 +581,49 @@ class ZipWriterEngine {
         )
       )
 
-      const chunkSource = openInputChunkSource(
+      const rawStream =
         knownBytes === null
-          ? /** @type {ReadableStream<Uint8Array> | AsyncIterable<Uint8Array> | Iterable<Uint8Array> | Blob} */ (
-              data
-            )
+          ? typeof Blob !== 'undefined' && data instanceof Blob
+            ? data.stream()
+            : data
           : knownBytes.byteLength > 0
             ? [knownBytes]
-            : [],
-        this.#abortGate
+            : []
+      const puller = openPullSource(
+        /** @type {ReadableStream<Uint8Array> | AsyncIterable<Uint8Array> | Iterable<Uint8Array>} */ (
+          rawStream
+        ),
+        abortGate
       )
       const crc = new Crc32()
 
-      try {
-        if (method === COMPRESSION_METHOD.STORE) {
-          this.#activeCancel = (reason) => {
-            chunkSource.cancel(reason).catch(noop)
-          }
-          while (true) {
-            const chunk = await chunkSource.next()
-            if (chunk === null) break
-            const plain = copyToPlainUint8Array(chunk)
+      const nextPlainChunk = async () => {
+        while (true) {
+          const res = await puller.next()
+          if (res.done) return null
+          const view = asPlainView(res.value)
+          if (view.byteLength > 0) {
+            const plain = copyToPlainUint8Array(view)
             crc.update(plain)
             uncompressedSize += plain.byteLength
+            return plain
+          }
+        }
+      }
+
+      try {
+        if (method === COMPRESSION_METHOD.STORE) {
+          activeCancel = (reason) => {
+            puller.close(reason).catch(noop)
+          }
+          while (true) {
+            const plain = await nextPlainChunk()
+            if (plain === null) break
             compressedSize += plain.byteLength
-            await this.#writeChunk(plain)
+            await writeChunk(plain)
           }
         } else {
-          const deflate = getDeflateTransform(this.#codec)
+          const deflate = getDeflateTransform(codec)
           const dWriter = deflate.writable.getWriter()
           const dReader = deflate.readable.getReader()
           let pipeAborted = false
@@ -664,18 +632,15 @@ class ZipWriterEngine {
             pipeAborted = true
             dWriter.abort(reason).catch(noop)
             dReader.cancel(reason).catch(noop)
-            chunkSource.cancel(reason).catch(noop)
+            puller.close(reason).catch(noop)
           }
-          this.#activeCancel = abortPipe
+          activeCancel = abortPipe
 
           const feedPromise = (async () => {
             try {
               while (!pipeAborted) {
-                const chunk = await chunkSource.next()
-                if (pipeAborted || chunk === null) break
-                const plain = copyToPlainUint8Array(chunk)
-                crc.update(plain)
-                uncompressedSize += plain.byteLength
+                const plain = await nextPlainChunk()
+                if (pipeAborted || plain === null) break
                 await dWriter.write(plain)
               }
               if (!pipeAborted) await dWriter.close()
@@ -688,12 +653,12 @@ class ZipWriterEngine {
 
           try {
             while (true) {
-              const { value, done } = await this.#abortGate.race(dReader.read())
+              const { value, done } = await abortGate.race(dReader.read())
               if (done) break
               if (value && value.byteLength > 0) {
                 const plain = copyToPlainUint8Array(value)
                 compressedSize += plain.byteLength
-                await this.#writeChunk(plain)
+                await writeChunk(plain)
               }
             }
             await feedPromise
@@ -708,10 +673,10 @@ class ZipWriterEngine {
           }
         }
       } catch (err) {
-        await chunkSource.cancel(err)
+        await puller.close(err)
         throw err
       } finally {
-        this.#activeCancel = null
+        activeCancel = null
       }
 
       if (
@@ -719,13 +684,13 @@ class ZipWriterEngine {
         (uncompressedSize >= UINT32_MAX || compressedSize >= UINT32_MAX)
       ) {
         throw zipError(E_STATE, {
-          offset: this.#offset,
-          entryIndex: this.#entries.length,
+          offset,
+          entryIndex: entries.length,
         })
       }
 
       entryCrc = crc.digest()
-      await this.#writeChunk(
+      await writeChunk(
         buildDataDescriptor(
           entryCrc,
           compressedSize,
@@ -735,7 +700,7 @@ class ZipWriterEngine {
       )
     }
 
-    this.#entries.push({
+    entries.push({
       flags,
       method,
       dosTime,
@@ -752,58 +717,32 @@ class ZipWriterEngine {
     })
   }
 
-  async finalize() {
-    if (this.#abortGate.error !== null) throw this.#abortGate.error
-    if (this.#finalized) throw zipError(E_STATE)
-    this.#finalized = true
+  async function finalize() {
+    if (abortGate.error !== null) throw abortGate.error
+    if (finalized) throw zipError(E_STATE)
+    finalized = true
     try {
-      const cdOffset = this.#offset
-      for (let i = 0; i < this.#entries.length; i++) {
-        const r = this.#writeChunk(buildCentralDirHeader(this.#entries[i]))
+      const cdOffset = offset
+      for (let i = 0; i < entries.length; i++) {
+        const r = writeChunk(buildCentralDirHeader(entries[i]))
         if (r !== undefined) await r
       }
-      const cdSize = this.#offset - cdOffset
-      const r = this.#writeChunk(
+      const r = writeChunk(
         buildEocdRecords(
-          this.#entries.length,
-          cdSize,
+          entries.length,
+          offset - cdOffset,
           cdOffset,
-          this.#archiveCommentBytes,
-          this.#forceZip64
+          archiveCommentBytes,
+          forceZip64
         )
       )
       if (r !== undefined) await r
     } finally {
-      this.dispose()
+      dispose()
     }
   }
 
-  /**
-   * @param {unknown} [reason]
-   * @param {boolean} [wrapAbort=true]
-   */
-  markAborted(reason, wrapAbort = true) {
-    if (this.#abortGate.error !== null) return
-    this.dispose()
-    const err =
-      !wrapAbort || ZipError.is(reason)
-        ? reason
-        : zipError('ERR_ZIP_ABORTED', { cause: reason })
-    this.#abortGate.trigger(err)
-    if (this.#activeCancel) {
-      const cancel = this.#activeCancel
-      this.#activeCancel = null
-      cancel(err)
-    }
-    this.#onAbort?.(err)
-  }
-
-  dispose() {
-    if (this.#signal && this.#onSignalAbort) {
-      this.#signal.removeEventListener('abort', this.#onSignalAbort)
-      this.#onSignalAbort = null
-    }
-  }
+  return { abortGate, writeEntry, finalize, markAborted }
 }
 
 /**
@@ -811,90 +750,89 @@ class ZipWriterEngine {
  * backpressure and cancellation.
  */
 export class ZipWriter {
-  /** @type {ReadableStream<Uint8Array<ArrayBuffer>>} */
-  readable
-  /** @type {ZipWriterEngine} */
+  /** @type {ReturnType<typeof createWriterEngine>} */
   #engine
-  /** @type {ReadableStreamDefaultController<Uint8Array<ArrayBuffer>> | null} */
-  #controller = null
-  /** @type {((err?: unknown) => void) | null} */
-  #pullWaiter = null
-  #canceled = false
-  #closed = false
-  #busy = false
+  /** @type {(fn: () => Promise<void>, closeAfter?: boolean) => Promise<void>} */
+  #run
 
   /** @param {ZipWriteOptions} [options] */
   constructor(options) {
+    /** @type {ReadableStreamDefaultController<Uint8Array<ArrayBuffer>> | null} */
+    let controller = null
+    /** @type {((err?: unknown) => void) | null} */
+    let pullWaiter = null
+    let canceled = false
+    let closed = false
+    let busy = false
+
     const settlePull = (/** @type {unknown} */ err) => {
-      const waiter = this.#pullWaiter
-      this.#pullWaiter = null
+      const waiter = pullWaiter
+      pullWaiter = null
       waiter?.(err)
     }
 
+    /** @type {ReadableStream<Uint8Array<ArrayBuffer>>} */
     this.readable = new ReadableStream(
       {
-        start: (controller) => {
-          this.#controller = controller
+        start(ctrl) {
+          controller = ctrl
         },
         pull: () => settlePull(undefined),
-        cancel: (reason) => {
-          this.#canceled = true
-          this.#engine.markAborted(reason)
+        cancel(reason) {
+          canceled = true
+          engine.markAborted(reason)
         },
       },
       { highWaterMark: 1 }
     )
 
-    this.#engine = new ZipWriterEngine(
+    const engine = createWriterEngine(
       options,
       async (chunk) => {
-        if (this.#engine.abortGate.error !== null) {
-          throw this.#engine.abortGate.error
-        }
-        if (!this.#controller) return
-        this.#controller.enqueue(chunk)
-        if (
-          this.#controller.desiredSize !== null &&
-          this.#controller.desiredSize <= 0
-        ) {
+        if (engine.abortGate.error !== null) throw engine.abortGate.error
+        if (!controller) return
+        controller.enqueue(chunk)
+        if (controller.desiredSize !== null && controller.desiredSize <= 0) {
           await new Promise((resolve, reject) => {
-            if (this.#engine.abortGate.error !== null) {
-              reject(this.#engine.abortGate.error)
+            if (engine.abortGate.error !== null) {
+              reject(engine.abortGate.error)
               return
             }
-            this.#pullWaiter = (err) =>
+            pullWaiter = (err) =>
               err === undefined ? resolve(undefined) : reject(err)
           })
         }
       },
       (err) => {
-        this.#closed = true
+        closed = true
         settlePull(err)
-        if (!this.#canceled && this.#controller) {
+        if (!canceled && controller) {
           try {
-            this.#controller.error(err)
+            controller.error(err)
           } catch {
             // Controller already closed or errored
           }
         }
       }
     )
-  }
 
-  /** @param {() => Promise<void>} fn */
-  async #runExclusive(fn) {
-    if (this.#engine.abortGate.error !== null) {
-      throw this.#engine.abortGate.error
-    }
-    if (this.#closed || this.#busy) throw zipError(E_STATE)
-    this.#busy = true
-    try {
-      await fn()
-    } catch (err) {
-      this.#engine.markAborted(err, false)
-      throw err
-    } finally {
-      this.#busy = false
+    this.#engine = engine
+    this.#run = async (fn, closeAfter) => {
+      if (engine.abortGate.error !== null) throw engine.abortGate.error
+      if (closed || busy) throw zipError(E_STATE)
+      busy = true
+      try {
+        await fn()
+        if (closeAfter) {
+          closed = true
+          if (!canceled && controller) controller.close()
+        }
+      } catch (err) {
+        engine.markAborted(err, false)
+        throw err
+      } finally {
+        busy = false
+      }
     }
   }
 
@@ -905,7 +843,7 @@ export class ZipWriter {
    * @returns {Promise<void>}
    */
   add(entry) {
-    return this.#runExclusive(() => this.#engine.writeEntry(entry))
+    return this.#run(() => this.#engine.writeEntry(entry))
   }
 
   /**
@@ -915,11 +853,7 @@ export class ZipWriter {
    * @returns {Promise<void>}
    */
   close() {
-    return this.#runExclusive(async () => {
-      await this.#engine.finalize()
-      this.#closed = true
-      if (!this.#canceled && this.#controller) this.#controller.close()
-    })
+    return this.#run(() => this.#engine.finalize(), true)
   }
 
   /** @internal */
@@ -989,43 +923,52 @@ export function createZipStream(options) {
 }
 
 /**
+ * Drive `onEntry` across any `ZipInputEntries | ReadableStream<ZipInputEntry>`,
+ * keeping arrays / sync iterables / plain records free of async-generator and
+ * pull-adapter overhead while preserving `AbortGate` racing and stream cleanup.
+ *
  * @param {ZipInputEntries | ReadableStream<ZipInputEntry>} entries
  * @param {AbortGate} gate
- * @returns {AsyncGenerator<ZipInputEntry, void, void>}
+ * @param {(entry: ZipInputEntry) => Promise<void>} onEntry
  */
-async function* iterateInputEntries(entries, gate) {
+async function forEachEntry(entries, gate, onEntry) {
   if (typeof entries !== 'object' || entries === null) {
     throw zipError(E_OPT)
   }
-  const isPullable =
+  const isAsyncSource =
     (typeof ReadableStream !== 'undefined' &&
       entries instanceof ReadableStream) ||
-    Symbol.asyncIterator in entries ||
-    Symbol.iterator in entries
-  if (!isPullable) {
-    for (const [name, data] of Object.entries(
-      /** @type {Record<string, ZipInputData>} */ (entries)
-    )) {
-      if (gate.error !== null) throw gate.error
-      yield { name, data }
+    Symbol.asyncIterator in entries
+  if (isAsyncSource) {
+    const puller = openPullSource(
+      /** @type {ReadableStream<ZipInputEntry> | AsyncIterable<ZipInputEntry>} */ (
+        entries
+      ),
+      gate
+    )
+    try {
+      while (true) {
+        const res = await puller.next()
+        if (res.done) break
+        await onEntry(res.value)
+      }
+    } finally {
+      await puller.close(gate.error ?? undefined)
     }
     return
   }
-
-  const puller = openPullSource(
-    /** @type {ReadableStream<ZipInputEntry> | AsyncIterable<ZipInputEntry> | Iterable<ZipInputEntry>} */ (
-      entries
-    ),
-    gate
-  )
-  try {
-    while (true) {
-      const res = await puller.next()
-      if (res.done) break
-      yield res.value
+  if (Symbol.iterator in entries) {
+    for (const entry of /** @type {Iterable<ZipInputEntry>} */ (entries)) {
+      if (gate.error !== null) throw gate.error
+      await onEntry(entry)
     }
-  } finally {
-    await puller.close(gate.error ?? undefined)
+    return
+  }
+  for (const [name, data] of Object.entries(
+    /** @type {Record<string, ZipInputData>} */ (entries)
+  )) {
+    if (gate.error !== null) throw gate.error
+    await onEntry({ name, data })
   }
 }
 
@@ -1039,12 +982,11 @@ async function* iterateInputEntries(entries, gate) {
  */
 export function streamZip(entries, options) {
   const writer = new ZipWriter(options)
-  const gate = writer._getAbortGate()
   ;(async () => {
     try {
-      for await (const entry of iterateInputEntries(entries, gate)) {
-        await writer.add(entry)
-      }
+      await forEachEntry(entries, writer._getAbortGate(), (entry) =>
+        writer.add(entry)
+      )
       await writer.close()
     } catch (err) {
       writer._fail(err)
@@ -1064,15 +1006,15 @@ export async function zip(entries, options) {
   /** @type {Uint8Array[]} */
   const chunks = []
   let total = 0
-  const engine = new ZipWriterEngine(options, (chunk) => {
+  const engine = createWriterEngine(options, (chunk) => {
     chunks.push(chunk)
     total += chunk.byteLength
   })
 
   try {
-    for await (const entry of iterateInputEntries(entries, engine.abortGate)) {
-      await engine.writeEntry(entry)
-    }
+    await forEachEntry(entries, engine.abortGate, (entry) =>
+      engine.writeEntry(entry)
+    )
     await engine.finalize()
     return concatBytes(chunks, total)
   } catch (err) {

@@ -224,6 +224,31 @@ export function noop() {
 }
 
 /**
+ * Race `promise` against a one-shot abort subscription, detaching immediately
+ * on settlement for O(1) memory across arbitrarily many chunks.
+ *
+ * @template T
+ * @param {Promise<T>} promise
+ * @param {(reject: (err: unknown) => void) => () => void} subscribe
+ * @returns {Promise<T>}
+ */
+function raceWithCleanup(promise, subscribe) {
+  return new Promise((resolve, reject) => {
+    const detach = subscribe(reject)
+    promise.then(
+      (val) => {
+        detach()
+        resolve(val)
+      },
+      (err) => {
+        detach()
+        reject(err)
+      }
+    )
+  })
+}
+
+/**
  * O(1)-memory abort gate that races individual async operations without
  * accumulating `.then` reactions on a shared unsettled Promise.
  */
@@ -254,20 +279,9 @@ export class AbortGate {
       promise.catch(noop)
       return Promise.reject(this.error)
     }
-    return new Promise((resolve, reject) => {
-      /** @param {unknown} err */
-      const onAbort = (err) => reject(err)
-      this.#waiters.add(onAbort)
-      promise.then(
-        (val) => {
-          this.#waiters.delete(onAbort)
-          resolve(val)
-        },
-        (err) => {
-          this.#waiters.delete(onAbort)
-          reject(err)
-        }
-      )
+    return raceWithCleanup(promise, (reject) => {
+      this.#waiters.add(reject)
+      return () => this.#waiters.delete(reject)
     })
   }
 }
@@ -287,20 +301,11 @@ export function raceSignal(promise, signal) {
     promise.catch(noop)
     return Promise.reject(zipError('ERR_ZIP_ABORTED', { cause: signal.reason }))
   }
-  return new Promise((resolve, reject) => {
+  return raceWithCleanup(promise, (reject) => {
     const onAbort = () =>
       reject(zipError('ERR_ZIP_ABORTED', { cause: signal.reason }))
     signal.addEventListener('abort', onAbort, { once: true })
-    promise.then(
-      (val) => {
-        signal.removeEventListener('abort', onAbort)
-        resolve(val)
-      },
-      (err) => {
-        signal.removeEventListener('abort', onAbort)
-        reject(err)
-      }
-    )
+    return () => signal.removeEventListener('abort', onAbort)
   })
 }
 
