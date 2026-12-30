@@ -76,9 +76,11 @@ const convertedStream = streamCsvToXlsx(response.body, { sheetName: 'Import' })
 const csvText = await xlsxToCsv(xlsxBytes, { sheet: 'Ledger' })
 ```
 
-### Excel 1900 Serial `60` Policy
+### Excel 1900 Serial `60` & ZIP Limit Notes
 
 Excel's 1900 date system inherits Lotus 1-2-3's fictitious `1900-02-29` as serial `60`. By default (`serial60: 'error'`), `excelSerialToDate` and readers throw `XlsxError('ERR_XLSX_INVALID_VALUE')` instead of silently corrupting dates. Pass `serial60: 'raw' | 'null' | 'feb28' | 'mar1'` to handle it explicitly.
+
+`openXlsx` / `readXlsx` inherit `iso-zip-codec`'s default ZIP-bomb limits (`100 MiB` per entry / `256 MiB` total). Pass `zipLimits: { maxEntryBytes, maxDecompressedBytes }` when reading trusted workbooks with very large worksheets (> 100 MiB uncompressed XML).
 
 ## Benchmarks
 

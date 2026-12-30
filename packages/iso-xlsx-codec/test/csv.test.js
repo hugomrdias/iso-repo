@@ -575,5 +575,24 @@ describe('iso-xlsx-codec/csv transforms', () => {
       assert.equal(xlsxDownstreamCancelled, true)
       assert.equal(pendingXlsx2.locked, false)
     }
+
+    // 7. Malformed CSV errors surface as XlsxError('ERR_XLSX_INVALID_VALUE') on both csvToXlsx and createCsvToXlsxStream
+    await assert.rejects(
+      () => csvToXlsx('"unclosed quote'),
+      (err) => XlsxError.is(err) && err.code === 'ERR_XLSX_INVALID_VALUE'
+    )
+    const csvPair = createCsvToXlsxStream()
+    const csvReadErr = collectBytes(csvPair.readable)
+    const csvWriter = csvPair.writable.getWriter()
+    await csvWriter.write('"unclosed')
+    await assert.rejects(
+      () => csvWriter.close(),
+      (err) => XlsxError.is(err) && err.code === 'ERR_XLSX_INVALID_VALUE'
+    )
+    csvWriter.releaseLock()
+    await assert.rejects(
+      () => csvReadErr,
+      (err) => XlsxError.is(err) && err.code === 'ERR_XLSX_INVALID_VALUE'
+    )
   })
 })

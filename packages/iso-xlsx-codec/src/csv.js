@@ -514,8 +514,9 @@ export function createCsvToXlsxStream(options) {
             rowIndex++
           }
         } catch (err) {
-          writer.abort(err)
-          throw err
+          const wrapped = wrapCodecError(err)
+          writer.abort(wrapped)
+          throw wrapped
         }
       },
       async close() {
@@ -528,8 +529,9 @@ export function createCsvToXlsxStream(options) {
           }
           await writer.close()
         } catch (err) {
-          writer.abort(err)
-          throw err
+          const wrapped = wrapCodecError(err)
+          writer.abort(wrapped)
+          throw wrapped
         }
       },
       abort(reason) {

@@ -19,6 +19,7 @@ import {
 const symbol = Symbol.for('iso-repo/xlsx-error')
 const zipErrorSymbol = Symbol.for('iso-repo/zip-error')
 const xmlErrorSymbol = Symbol.for('iso-repo/xml-error')
+const csvErrorSymbol = Symbol.for('iso-repo/csv-error')
 
 /** @type {Readonly<Record<XlsxErrorCode, string>>} */
 const ERROR_MESSAGES = {
@@ -278,7 +279,48 @@ export function resolveXlsxLimits(overrides) {
 }
 
 /**
- * Wrap a ZIP or XML error into a structured {@link XlsxError} preserving cause.
+ * Walk a bounded `.cause` chain looking for an already-structured
+ * {@link XlsxError} or `CsvError` wrapped inside a `ZipError` stream error.
+ *
+ * @param {unknown} err
+ * @returns {XlsxError | null}
+ */
+function findNestedXlsxError(err) {
+  let cur = err
+  for (
+    let depth = 0;
+    depth < 8 && cur !== null && typeof cur === 'object';
+    depth++
+  ) {
+    if (XlsxError.is(cur)) return cur
+    cur = /** @type {{ cause?: unknown }} */ (cur).cause
+  }
+  return null
+}
+
+/**
+ * Walk a bounded `.cause` chain looking for a `CsvError` (cross-realm marker).
+ *
+ * @param {unknown} err
+ * @returns {{ code?: unknown } | null}
+ */
+function findNestedCsvError(err) {
+  let cur = err
+  for (
+    let depth = 0;
+    depth < 8 && cur !== null && typeof cur === 'object';
+    depth++
+  ) {
+    if (csvErrorSymbol in cur) return /** @type {{ code?: unknown }} */ (cur)
+    cur = /** @type {{ cause?: unknown }} */ (cur).cause
+  }
+  return null
+}
+
+/**
+ * Wrap a ZIP, XML, or CSV error into a structured {@link XlsxError} preserving
+ * cause and unwrapping any nested {@link XlsxError} propagated through
+ * `iso-zip-codec` stream wrappers.
  *
  * Uses cross-realm `Symbol.for('iso-repo/*-error')` markers so writers and
  * readers do not pull in each other's codec modules for error classification.
@@ -287,7 +329,27 @@ export function resolveXlsxLimits(overrides) {
  * @returns {XlsxError}
  */
 export function wrapCodecError(err) {
-  if (XlsxError.is(err)) return err
+  const nestedXlsx = findNestedXlsxError(err)
+  if (nestedXlsx !== null) return nestedXlsx
+
+  const nestedCsv = findNestedCsvError(err)
+  if (nestedCsv !== null) {
+    const code = nestedCsv.code
+    if (
+      code === 'ERR_CSV_MAX_BYTES' ||
+      code === 'ERR_CSV_MAX_ROWS' ||
+      code === 'ERR_CSV_MAX_COLUMNS' ||
+      code === 'ERR_CSV_MAX_CELLS' ||
+      code === 'ERR_CSV_MAX_FIELD_LENGTH'
+    ) {
+      return xlsxError('ERR_XLSX_LIMIT_EXCEEDED', { cause: nestedCsv })
+    }
+    if (code === 'ERR_CSV_INVALID_OPTIONS') {
+      return xlsxError('ERR_XLSX_INVALID_OPTIONS', { cause: nestedCsv })
+    }
+    return xlsxError('ERR_XLSX_INVALID_VALUE', { cause: nestedCsv })
+  }
+
   if (typeof err === 'object' && err !== null) {
     const code = /** @type {{ code?: unknown }} */ (err).code
     if (zipErrorSymbol in err) {

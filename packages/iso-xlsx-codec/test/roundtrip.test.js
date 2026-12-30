@@ -123,6 +123,19 @@ describe('iso-xlsx-codec coordinates, dates, and roundtrip', () => {
       '1904-03-01T00:00:00.000Z'
     )
 
+    // Pre-epoch dates reject with ERR_XLSX_INVALID_VALUE (no negative serials)
+    assert.throws(
+      () => dateToExcelSerial(new Date('1850-01-01T00:00:00.000Z')),
+      (err) => XlsxError.is(err) && err.code === 'ERR_XLSX_INVALID_VALUE'
+    )
+    assert.throws(
+      () =>
+        dateToExcelSerial(new Date('1903-12-31T00:00:00.000Z'), {
+          date1904: true,
+        }),
+      (err) => XlsxError.is(err) && err.code === 'ERR_XLSX_INVALID_VALUE'
+    )
+
     // Out-of-range serials reject with ERR_XLSX_INVALID_VALUE (never Invalid Date)
     for (const badSerial of [1e12, -1e12]) {
       assert.throws(
@@ -649,5 +662,50 @@ describe('iso-xlsx-codec coordinates, dates, and roundtrip', () => {
       { a: null, b: null },
       { a: 3, b: 4 },
     ])
+
+    // 5. Out-of-order and duplicate <row r> rejected strictly
+    const outOfOrderRows = await makeRawXlsx({
+      '_rels/.rels': `<?xml version="1.0" encoding="UTF-8"?>
+        <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+          <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+        </Relationships>`,
+      'xl/workbook.xml': `<?xml version="1.0" encoding="UTF-8"?>
+        <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+          <sheets><sheet name="S1" sheetId="1" r:id="rId1"/></sheets>
+        </workbook>`,
+      'xl/_rels/workbook.xml.rels': `<?xml version="1.0" encoding="UTF-8"?>
+        <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+          <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+        </Relationships>`,
+      'xl/worksheets/sheet1.xml': `<?xml version="1.0" encoding="UTF-8"?>
+        <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+          <sheetData>
+            <row r="3"><c r="A3"><v>3</v></c></row>
+            <row r="1"><c r="A1"><v>1</v></c></row>
+          </sheetData>
+        </worksheet>`,
+    })
+    await assert.rejects(
+      () => readXlsx(outOfOrderRows),
+      (err) => XlsxError.is(err) && err.code === 'ERR_XLSX_INVALID_CELL_REF'
+    )
+
+    // 6. Duplicate headers: last column wins by default, or rejected when rejectDuplicateHeaders: true
+    const dupHeaderBytes = await writeXlsx({
+      sheets: [
+        {
+          name: 'Dup',
+          rows: [
+            ['a', 'a'],
+            [1, 2],
+          ],
+        },
+      ],
+    })
+    assert.deepEqual(await readXlsxObjects(dupHeaderBytes), [{ a: 2 }])
+    await assert.rejects(
+      () => readXlsxObjects(dupHeaderBytes, { rejectDuplicateHeaders: true }),
+      (err) => XlsxError.is(err) && err.code === 'ERR_XLSX_INVALID_VALUE'
+    )
   })
 })

@@ -366,5 +366,40 @@ describe('iso-xlsx-codec streaming reader & writer', () => {
       (err) => XlsxError.is(err) && err.code === 'ERR_XLSX_ABORTED'
     )
     assert.equal(yielded, 3)
+
+    // 6. Streaming writers preserve exact XlsxError codes on both readable and writable sides
+    await assert.rejects(
+      () => collectBytes(streamXlsx([{ name: 'NaN', rows: [[Number.NaN]] }])),
+      (err) =>
+        XlsxError.is(err) &&
+        err.code === 'ERR_XLSX_INVALID_VALUE' &&
+        err.row === 0 &&
+        err.column === 0
+    )
+    await assert.rejects(
+      () =>
+        collectBytes(
+          streamXlsx([{ name: 'Cap', rows: [[1, 2, 3]] }], {
+            limits: { maxCells: 2 },
+          })
+        ),
+      (err) =>
+        XlsxError.is(err) &&
+        err.code === 'ERR_XLSX_LIMIT_EXCEEDED' &&
+        err.limit === 'maxCells'
+    )
+
+    const wsPair = createXlsxWriteStream()
+    const readableErrPromise = collectBytes(wsPair.readable)
+    const wWriter = wsPair.writable.getWriter()
+    await assert.rejects(
+      () => wWriter.write([Number.NaN]),
+      (err) => XlsxError.is(err) && err.code === 'ERR_XLSX_INVALID_VALUE'
+    )
+    wWriter.releaseLock()
+    await assert.rejects(
+      () => readableErrPromise,
+      (err) => XlsxError.is(err) && err.code === 'ERR_XLSX_INVALID_VALUE'
+    )
   })
 })

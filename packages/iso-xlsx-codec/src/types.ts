@@ -358,7 +358,14 @@ export type XlsxReadSource = ZipReadSource
 export interface XlsxOpenOptions {
   /** Partial override of default XLSX security limits. */
   limits?: Partial<XlsxLimits>
-  /** Passthrough ZIP reader security limits. */
+  /**
+   * Passthrough ZIP reader security limits.
+   *
+   * Note: `iso-zip-codec` enforces default ZIP-bomb budgets (`maxEntryBytes`
+   * = 100 MiB, `maxDecompressedBytes` = 256 MiB). Raise `zipLimits` explicitly
+   * when reading trusted workbooks whose individual worksheet XML exceeds
+   * 100 MiB uncompressed.
+   */
   zipLimits?: Partial<ZipLimits>
   /** Passthrough XML scanner security limits. */
   xmlLimits?: XlsxXmlLimits
@@ -383,10 +390,8 @@ export interface XlsxSheetReadOptions {
   /** Keep date-formatted numbers as raw serial numbers. */
   rawDates?: boolean
   /**
-   * Skip completely empty rows when materializing `sheet.rows` (or include
-   * gap rows in `streamRows` when set to `false`? In `read()`, default `false`
-   * preserves row positions; in `streamRows()`, empty gaps are skipped unless
-   * `includeEmptyRows: true`).
+   * Skip completely empty rows when materializing `sheet.rows` in `read()`.
+   * Default: `false` (preserves sparse row positions).
    */
   skipEmptyRows?: boolean
   /** Include empty gap rows in `streamRows()`. Default: `false`. */
@@ -427,9 +432,13 @@ export interface XlsxReadObjectsOptions extends XlsxOpenOptions {
   /**
    * Header source: `true` uses the first non-empty row as column headers;
    * a string array supplies explicit headers so row 0 is treated as data.
+   * When duplicate header names appear, the last column wins unless
+   * `rejectDuplicateHeaders: true` is set.
    * Default: `true`.
    */
   headers?: true | readonly string[]
+  /** Reject duplicate header column names with `ERR_XLSX_INVALID_VALUE`. Default: `false` (last column wins). */
+  rejectDuplicateHeaders?: boolean
   /** Optional transform applied to each header string. */
   transformHeader?: (header: string, column: number) => string
   /** Create row objects with `Object.create(null)` instead of plain `{}`. Default: `false`. */

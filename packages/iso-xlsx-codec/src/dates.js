@@ -41,6 +41,8 @@ const EPOCH_1900_PRE_BUG_MS = Date.UTC(1899, 11, 31)
 const MAR_1_1900_MS = Date.UTC(1900, 2, 1)
 /** UTC timestamp of `1900-02-28T00:00:00.000Z` (serial 59 in 1900 system). */
 const FEB_28_1900_MS = Date.UTC(1900, 1, 28)
+/** UTC timestamp of `1900-01-01T00:00:00.000Z` (minimum valid 1900 date). */
+const JAN_1_1900_MS = Date.UTC(1900, 0, 1)
 /** UTC timestamp of `1904-01-01T00:00:00.000Z` (base for 1904 serials). */
 const EPOCH_1904_MS = Date.UTC(1904, 0, 1)
 
@@ -50,11 +52,13 @@ const EPOCH_1904_MS = Date.UTC(1904, 0, 1)
  * - In the 1900 date system (default):
  *   - Dates on or after `1900-03-01T00:00:00Z` use the standard `1899-12-30`
  *     epoch (`1900-03-01` -> `61`, `1970-01-01` -> `25569`).
- *   - Dates before `1900-03-01T00:00:00Z` account for Excel's Lotus 1-2-3 leap
+ *   - Dates in `[1900-01-01, 1900-03-01)` account for Excel's Lotus 1-2-3 leap
  *     year bug (`1900-01-01` -> `1`, `1900-02-28` -> `59`), never emitting the
  *     fictitious serial `60`.
+ *   - Dates before `1900-01-01T00:00:00Z` throw `ERR_XLSX_INVALID_VALUE`
+ *     (Excel's 1900 date system cannot represent negative serials).
  * - In the 1904 date system (`date1904: true`):
- *   - `1904-01-01T00:00:00Z` -> `0`.
+ *   - `1904-01-01T00:00:00Z` -> `0`; earlier dates throw `ERR_XLSX_INVALID_VALUE`.
  *
  * @param {Date} date
  * @param {DateToExcelSerialOptions} [options]
@@ -77,7 +81,21 @@ export function dateToExcelSerial(date, options) {
     )
   }
   if (options?.date1904) {
+    if (ms < EPOCH_1904_MS) {
+      throw xlsxError(
+        'ERR_XLSX_INVALID_VALUE',
+        undefined,
+        'Date precedes Excel 1904 epoch (1904-01-01)'
+      )
+    }
     return (ms - EPOCH_1904_MS) / MS_PER_DAY
+  }
+  if (ms < JAN_1_1900_MS) {
+    throw xlsxError(
+      'ERR_XLSX_INVALID_VALUE',
+      undefined,
+      'Date precedes Excel 1900 epoch (1900-01-01)'
+    )
   }
   if (ms >= MAR_1_1900_MS) {
     return (ms - EPOCH_1900_MS) / MS_PER_DAY

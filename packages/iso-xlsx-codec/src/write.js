@@ -1317,7 +1317,37 @@ export class XlsxStreamWriter {
       defaultLastModified: options?.defaultLastModified,
       signal,
     })
-    this.readable = this.#zipWriter.readable
+
+    // Wrap ZipWriter.readable so stream errors always surface as XlsxError
+    const zipReader = this.#zipWriter.readable.getReader()
+    this.readable = new ReadableStream(
+      {
+        async pull(controller) {
+          try {
+            const { done, value } = await zipReader.read()
+            if (done) {
+              zipReader.releaseLock()
+              controller.close()
+              return
+            }
+            controller.enqueue(value)
+          } catch (err) {
+            zipReader.releaseLock()
+            controller.error(wrapCodecError(err))
+          }
+        },
+        async cancel(reason) {
+          try {
+            await zipReader.cancel(reason)
+          } catch {
+            // Ignore cancel errors on already-errored stream
+          } finally {
+            zipReader.releaseLock()
+          }
+        },
+      },
+      { highWaterMark: 1 }
+    )
   }
 
   /**

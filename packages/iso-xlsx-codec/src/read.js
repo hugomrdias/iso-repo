@@ -521,6 +521,13 @@ export function createWorksheetScanner(ctx, onRow, onMerge) {
               )
             }
             if (!rowHadExplicitR) {
+              if (coords.row <= lastRowIndex) {
+                throw xlsxError(
+                  'ERR_XLSX_INVALID_CELL_REF',
+                  { sheetIndex, row: coords.row, column: coords.col },
+                  'Worksheet row numbers must be strictly increasing'
+                )
+              }
               currentRowIndex = coords.row
               rowHadExplicitR = true
             }
@@ -582,6 +589,13 @@ export function createWorksheetScanner(ctx, onRow, onMerge) {
               )
             }
             currentRowIndex = parsed - 1
+            if (currentRowIndex <= lastRowIndex) {
+              throw xlsxError(
+                'ERR_XLSX_INVALID_CELL_REF',
+                { sheetIndex, row: currentRowIndex },
+                'Worksheet row numbers must be strictly increasing'
+              )
+            }
             rowHadExplicitR = true
           } else {
             currentRowIndex = lastRowIndex + 1
@@ -1032,6 +1046,7 @@ export class XlsxSheetHandle {
   async *streamObjects(options) {
     const nullPrototype = options?.nullPrototype ?? false
     const skipEmptyRows = options?.skipEmptyRows ?? true
+    const rejectDuplicateHeaders = options?.rejectDuplicateHeaders ?? false
     const transformHeader = options?.transformHeader
     const headersOpt = options?.headers ?? true
     const limits =
@@ -1044,14 +1059,37 @@ export class XlsxSheetHandle {
     let activeHeaders = null
     let materializedProps = 0
 
-    if (Array.isArray(headersOpt)) {
-      activeHeaders = []
-      for (let i = 0; i < headersOpt.length; i++) {
-        const key = transformHeader
-          ? transformHeader(String(headersOpt[i]), i)
-          : String(headersOpt[i])
-        if (key !== '') activeHeaders.push({ index: i, key })
+    /**
+     * Build active header pairs, optionally rejecting duplicate header names.
+     *
+     * @param {readonly string[]} names
+     * @returns {Array<{ index: number, key: string }>}
+     */
+    const buildActiveHeaders = (names) => {
+      /** @type {Array<{ index: number, key: string }>} */
+      const pairs = []
+      /** @type {Set<string> | null} */
+      const seen = rejectDuplicateHeaders ? new Set() : null
+      for (let i = 0; i < names.length; i++) {
+        const key = transformHeader ? transformHeader(names[i], i) : names[i]
+        if (key === '') continue
+        if (seen !== null) {
+          if (seen.has(key)) {
+            throw xlsxError(
+              'ERR_XLSX_INVALID_VALUE',
+              { sheetIndex: this.index, column: i },
+              'Duplicate worksheet header column'
+            )
+          }
+          seen.add(key)
+        }
+        pairs.push({ index: i, key })
       }
+      return pairs
+    }
+
+    if (Array.isArray(headersOpt)) {
+      activeHeaders = buildActiveHeaders(headersOpt.map((h) => String(h)))
     } else if (headersOpt !== true) {
       throw xlsxError(
         'ERR_XLSX_INVALID_OPTIONS',
@@ -1069,12 +1107,9 @@ export class XlsxSheetHandle {
     })) {
       if (activeHeaders === null) {
         if (isEmptyRow(item.cells)) continue
-        activeHeaders = []
-        for (let i = 0; i < item.cells.length; i++) {
-          const raw = headerCellToString(item.cells[i])
-          const key = transformHeader ? transformHeader(raw, i) : raw
-          if (key !== '') activeHeaders.push({ index: i, key })
-        }
+        activeHeaders = buildActiveHeaders(
+          item.cells.map((cell) => headerCellToString(cell))
+        )
         continue
       }
       if (skipEmptyRows && isEmptyRow(item.cells)) continue
@@ -1413,9 +1448,7 @@ export async function openXlsx(source, options) {
       )
     }
     if (!isWorksheetRelType(rel.type)) {
-      // Skip non-worksheet tabs (e.g. chartsheets) or reject? Wait: chartsheets
-      // are unsupported; skip or resolve only worksheets? Better: reject external
-      // targets always, and if it is not a worksheet rel type, validate target anyway.
+      // Skip non-worksheet tabs (e.g. chartsheets) after validating their target path
       resolveOoxmlTarget(workbookPath, rel.target, rel.targetMode)
       continue
     }
