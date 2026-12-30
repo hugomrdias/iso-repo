@@ -22,7 +22,8 @@
       "packages/iso-conf",
       "packages/iso-effect",
       "packages/iso-xml-codec",
-      "packages/iso-protobuf"
+      "packages/iso-protobuf",
+      "packages/iso-zip-codec"
     ],
     "excludeExternals": true,
     "sourceLinkExternal": true,
