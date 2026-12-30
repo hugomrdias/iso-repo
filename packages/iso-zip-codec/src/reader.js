@@ -1277,11 +1277,17 @@ export class ZipEntryHandle {
         }
       }
       return (async () => {
-        const dataOffset = await this.#prepareReadAsync(options)
-        const slice = await this.#ctx.source.read(
-          dataOffset,
-          this.compressedSize
+        const sig = options?.signal ?? this.#ctx.signal
+        const dataOffset = await raceSignal(
+          this.#prepareReadAsync(options),
+          sig
         )
+        checkAborted(sig)
+        const slice = await raceSignal(
+          this.#ctx.source.read(dataOffset, this.compressedSize),
+          sig
+        )
+        checkAborted(sig)
         return this.#verifyStoreSlice(slice)
       })()
     }
