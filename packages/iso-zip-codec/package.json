@@ -1,7 +1,7 @@
 {
   "name": "iso-zip-codec",
   "type": "module",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Fast, strict, streaming, ZIP64-capable isomorphic ZIP archive codec built on Web CompressionStream and iso-hash/crc32",
   "author": "Hugo Dias <hugomrdias@gmail.com> (hugodias.me)",
   "license": "MIT",
