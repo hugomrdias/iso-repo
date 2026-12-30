@@ -1,7 +1,7 @@
 {
   "name": "iso-xlsx-codec",
   "type": "module",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Fast, strict, streaming, isomorphic OOXML XLSX spreadsheet codec and CSV transform built on iso-zip-codec and iso-xml-codec",
   "author": "Hugo Dias <hugomrdias@gmail.com> (hugodias.me)",
   "license": "MIT",

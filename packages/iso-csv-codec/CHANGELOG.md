@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.0](https://github.com/hugomrdias/iso-repo/compare/iso-csv-codec-v1.0.0...iso-csv-codec-v1.1.0) (2026-12-30)
+
+
+### Features
+
+* **iso-csv-codec:** add opt-in detectDelimiter helper and Excel sep= directive support ([#766](https://github.com/hugomrdias/iso-repo/issues/766)) ([fa0cf14](https://github.com/hugomrdias/iso-repo/commit/fa0cf1415a1136b1aef0ee40246de0a86aed1341))
+
 ## [1.0.0](https://github.com/hugomrdias/iso-repo/compare/iso-csv-codec-v0.2.0...iso-csv-codec-v1.0.0) (2026-12-29)
 
 
