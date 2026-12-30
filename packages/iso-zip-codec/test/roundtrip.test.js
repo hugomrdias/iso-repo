@@ -297,6 +297,25 @@ describe('iso-zip-codec round-trip & API', () => {
         }),
       (err) => ZipError.is(err) && err.code === 'ERR_ZIP_ABORTED'
     )
+
+    // Pre-aborted signal on Blob & custom-source STORE bytes() rejects cleanly without unhandledRejection
+    const abortedAc = new AbortController()
+    abortedAc.abort('already-aborted')
+    const blobStoreArchive = await openZip(new Blob([bigStoreZip]))
+    await assert.rejects(
+      () =>
+        /** @type {any} */ (blobStoreArchive.get('big.bin')).bytes({
+          signal: abortedAc.signal,
+        }),
+      (err) => ZipError.is(err) && err.code === 'ERR_ZIP_ABORTED'
+    )
+    await assert.rejects(
+      () =>
+        /** @type {any} */ (stalledArchive.get('big.bin')).bytes({
+          signal: abortedAc.signal,
+        }),
+      (err) => ZipError.is(err) && err.code === 'ERR_ZIP_ABORTED'
+    )
   })
 
   it('supports pluggable one-shot and streaming custom ZipCodec', async () => {

@@ -250,7 +250,10 @@ export class AbortGate {
    * @returns {Promise<T>}
    */
   race(promise) {
-    if (this.error !== null) return Promise.reject(this.error)
+    if (this.error !== null) {
+      promise.catch(noop)
+      return Promise.reject(this.error)
+    }
     return new Promise((resolve, reject) => {
       /** @param {unknown} err */
       const onAbort = (err) => reject(err)
@@ -281,6 +284,7 @@ export class AbortGate {
 export function raceSignal(promise, signal) {
   if (!signal) return promise
   if (signal.aborted) {
+    promise.catch(noop)
     return Promise.reject(zipError('ERR_ZIP_ABORTED', { cause: signal.reason }))
   }
   return new Promise((resolve, reject) => {

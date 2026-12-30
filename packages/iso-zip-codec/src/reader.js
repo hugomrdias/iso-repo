@@ -1278,6 +1278,7 @@ export class ZipEntryHandle {
       }
       return (async () => {
         const sig = options?.signal ?? this.#ctx.signal
+        checkAborted(sig)
         const dataOffset = await raceSignal(
           this.#prepareReadAsync(options),
           sig
