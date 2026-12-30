@@ -35,7 +35,7 @@ jobs:
       needs.release.outputs.paths_released != '' &&
       needs.release.outputs.paths_released != '[]'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 90
     permissions:
       contents: read
       id-token: write
