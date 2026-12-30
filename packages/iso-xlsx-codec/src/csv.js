@@ -52,6 +52,8 @@ import { streamXlsx, XlsxStreamWriter } from './write.js'
  */
 
 const VALID_MODES = new Set(['strict', 'buffered'])
+const STRICT_MODE_HINT =
+  'Strict forward XLSX stream requires metadata before worksheets and known-size ZIP headers; pass { mode: "buffered" }'
 
 /**
  * Parse a strict JSON-style number without leading zeros (preserving IDs/ZIPs
@@ -482,9 +484,11 @@ async function* streamStrictForwardXlsxRows(source, options, onTargetComplete) {
         ).strings
       } else if (targetSheetPath !== null && entry.name === targetSheetPath) {
         if (stylesPath !== null && !seenStyles && !rawDates) {
-          throw xlsxError('ERR_XLSX_UNSUPPORTED', {
-            sheetIndex: targetSheetIndex,
-          })
+          throw xlsxError(
+            'ERR_XLSX_UNSUPPORTED',
+            { sheetIndex: targetSheetIndex },
+            STRICT_MODE_HINT
+          )
         }
         foundTarget = true
         yield* streamWorksheetXml(
@@ -499,9 +503,11 @@ async function* streamStrictForwardXlsxRows(source, options, onTargetComplete) {
             serial60,
             rawDates,
             onMissingSharedStrings() {
-              throw xlsxError('ERR_XLSX_UNSUPPORTED', {
-                sheetIndex: targetSheetIndex,
-              })
+              throw xlsxError(
+                'ERR_XLSX_UNSUPPORTED',
+                { sheetIndex: targetSheetIndex },
+                STRICT_MODE_HINT
+              )
             },
           },
           { includeEmptyRows, signal }
@@ -513,7 +519,7 @@ async function* streamStrictForwardXlsxRows(source, options, onTargetComplete) {
         entry.name.includes('worksheets/') &&
         entry.name.endsWith('.xml')
       ) {
-        throw xlsxError('ERR_XLSX_UNSUPPORTED')
+        throw xlsxError('ERR_XLSX_UNSUPPORTED', undefined, STRICT_MODE_HINT)
       } else {
         await entry.drain()
       }
@@ -523,7 +529,7 @@ async function* streamStrictForwardXlsxRows(source, options, onTargetComplete) {
       ZipError.is(err) &&
       err.code === 'ERR_ZIP_UNSUPPORTED_STREAM_DESCRIPTOR'
     ) {
-      throw xlsxError('ERR_XLSX_UNSUPPORTED', { cause: err })
+      throw xlsxError('ERR_XLSX_UNSUPPORTED', { cause: err }, STRICT_MODE_HINT)
     }
     throw wrapCodecError(err)
   }

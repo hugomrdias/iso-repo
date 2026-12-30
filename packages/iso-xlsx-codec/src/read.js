@@ -573,6 +573,7 @@ export async function* streamWorksheetXml(stream, ctx, options) {
   let completed = false
   try {
     while (true) {
+      checkAborted(signal)
       const { done, value } = await raceAbort(reader.read(), signal)
       if (done) {
         completed = true

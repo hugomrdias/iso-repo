@@ -401,5 +401,43 @@ describe('iso-xlsx-codec streaming reader & writer', () => {
       () => readableErrPromise,
       (err) => XlsxError.is(err) && err.code === 'ERR_XLSX_INVALID_VALUE'
     )
+
+    // 7. Aborting inside a multi-chunk streamRows loop never leaks unhandled rejections
+    const multiChunkBytes = await writeXlsx({
+      sheets: [
+        {
+          name: 'MultiChunk',
+          rows: Array.from({ length: 400 }, (_, i) => [`row-${i}`, i]),
+        },
+      ],
+    })
+    /** @type {unknown[]} */
+    const unhandled = []
+    /** @param {unknown} reason */
+    const onUnhandled = (reason) => unhandled.push(reason)
+    const hasProcess =
+      typeof process !== 'undefined' && typeof process.on === 'function'
+    if (hasProcess) process.on('unhandledRejection', onUnhandled)
+    try {
+      for (const stopAt of [1, 5, 10, 25, 50, 100]) {
+        const acChunk = new AbortController()
+        let seen = 0
+        await assert.rejects(
+          async () => {
+            for await (const _row of streamXlsxRows(multiChunkBytes, {
+              limits: { maxXmlChunkBytes: 512 },
+              signal: acChunk.signal,
+            })) {
+              if (++seen === stopAt) acChunk.abort(new Error('mid-chunk'))
+            }
+          },
+          (err) => XlsxError.is(err) && err.code === 'ERR_XLSX_ABORTED'
+        )
+      }
+      await new Promise((r) => setTimeout(r, 10))
+    } finally {
+      if (hasProcess) process.off('unhandledRejection', onUnhandled)
+    }
+    assert.deepEqual(unhandled, [])
   })
 })

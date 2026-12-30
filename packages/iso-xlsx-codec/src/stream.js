@@ -21,7 +21,10 @@ export function noop() {
  * @returns {Promise<T>}
  */
 export async function raceAbort(promise, signal) {
-  checkAborted(signal)
+  if (signal?.aborted) {
+    promise.catch(noop)
+    checkAborted(signal)
+  }
   if (signal === undefined) return promise
   /** @type {(() => void) | undefined} */
   let onAbort
@@ -244,6 +247,7 @@ export async function* iterateSource(source, signal) {
     let completed = false
     try {
       while (true) {
+        checkAborted(signal)
         const { done, value } = await raceAbort(reader.read(), signal)
         if (done) {
           completed = true
@@ -264,6 +268,7 @@ export async function* iterateSource(source, signal) {
     let completed = false
     try {
       while (true) {
+        checkAborted(signal)
         const { done, value } = await raceAbort(iter.next(), signal)
         if (done) {
           completed = true

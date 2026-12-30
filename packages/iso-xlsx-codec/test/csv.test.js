@@ -293,7 +293,10 @@ describe('iso-xlsx-codec/csv transforms', () => {
     })
     await assert.rejects(
       () => collectBytes(streamXlsxToCsv(oooStream, { mode: 'strict' })),
-      (err) => XlsxError.is(err) && err.code === 'ERR_XLSX_UNSUPPORTED'
+      (err) =>
+        XlsxError.is(err) &&
+        err.code === 'ERR_XLSX_UNSUPPORTED' &&
+        err.message.includes('buffered')
     )
     // Same archive as random-access Uint8Array works seamlessly!
     assert.equal(await xlsxToCsv(outOfOrder), '1\r\n')

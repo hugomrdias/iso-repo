@@ -105,7 +105,7 @@ Measured on Node.js `v26.15.1` (Apple Silicon) via [`bench/bench.js`](./bench/be
 | Stream Write: 100,000 Mixed Rows        |      **478,794** | 234,480 |                  — |   232,797 |
 | Stream CSV → XLSX: 100,000 Rows         |      **293,895** |       — |                  — |         — |
 
-- **Subpath sizes & deps**: `iso-xlsx-codec/write` is `15.0 KB`, `iso-xlsx-codec/read` is `23.6 KB`, full `iso-xlsx-codec` is `33.1 KB` (`2` workspace deps: `iso-zip-codec`, `iso-xml-codec`), and `iso-xlsx-codec/csv` is `39.3 KB` gzipped (optional peer `iso-csv-codec`).
+- **Subpath sizes & deps**: `iso-xlsx-codec/write` is `15.0 KB`, `iso-xlsx-codec/read` is `23.6 KB`, full `iso-xlsx-codec` is `33.1 KB` (`2` workspace deps: `iso-zip-codec`, `iso-xml-codec`), and `iso-xlsx-codec/csv` is `39.4 KB` gzipped (optional peer `iso-csv-codec`).
 - **Selective read & streaming**: `openXlsx` reads 1-of-5 sheets in `24.4 ms` (`8.9 MiB` heap) vs `hucre` `30.8 ms`, `read-excel-file` `116.5 ms`, and `exceljs` `243.6 ms` (`75.9 MiB`); `streamXlsx` writes 100k rows in `209 ms` (`26.3 MiB` peak heap delta, `2.0×` faster than `hucre` and `exceljs`).
 
 Run locally:
