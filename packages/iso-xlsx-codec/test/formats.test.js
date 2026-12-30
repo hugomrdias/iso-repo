@@ -780,6 +780,47 @@ describe('iso-xlsx-codec date, time, duration classification and style metadata'
       csv,
       '1899-12-31T12:00:00.000Z,1440:00:00,2025-03-15,-06:00:00,2025-03-15,0,-1,2025-03-15,0,-5,1899-12-31T12:00:00.000Z,06:00:00,48:00:00\r\n'
     )
+
+    // Trailing `@` text sections (Excel default suffix) never swallow numeric values,
+    // and conditions on a non-first section (`yyyy-mm-dd;[=0]"-";General`) still match.
+    const trailingAtAndCondBytes = await writeXlsx({
+      sheets: [
+        {
+          name: 'EdgeSections',
+          rows: [
+            [
+              { value: -0.25, style: { numFmt: '[h]:mm:ss;@' } },
+              { value: 0, style: { numFmt: '[h]:mm;-[h]:mm;@' } },
+              { value: -1, style: { numFmt: 'yyyy-mm-dd;@' } },
+              { value: 0, style: { numFmt: 'yyyy-mm-dd;[=0]"-";General' } },
+              { value: 45731, style: { numFmt: 'yyyy-mm-dd;[=0]"-";General' } },
+            ],
+          ],
+        },
+      ],
+    })
+
+    // `-1` with `yyyy-mm-dd;@` still obeys dateOutOfRange: 'null'
+    // `0` with `yyyy-mm-dd;[=0]"-";General` matches `[=0]` (not Date 1899-12-31)
+    const edgeNull = await readXlsx(trailingAtAndCondBytes, {
+      dateOutOfRange: 'null',
+    })
+    assert.equal(edgeNull.sheets[0].rows[0][0], -0.25)
+    assert.equal(edgeNull.sheets[0].rows[0][1], 0)
+    assert.equal(edgeNull.sheets[0].rows[0][2], null)
+    assert.equal(edgeNull.sheets[0].rows[0][3], 0)
+    assert.ok(edgeNull.sheets[0].rows[0][4] instanceof Date)
+    assert.equal(
+      edgeNull.sheets[0].rows[0][4].toISOString(),
+      '2025-03-15T00:00:00.000Z'
+    )
+
+    // CSV formats `-0.25` with `[h]:mm:ss;@` as `-06:00:00` and `0` with `[h]:mm;-[h]:mm;@` as `00:00:00`
+    const edgeCsv = await xlsxToCsv(trailingAtAndCondBytes, {
+      escapeFormulas: false,
+      dateOutOfRange: 'null',
+    })
+    assert.equal(edgeCsv, '-06:00:00,00:00:00,,0,2025-03-15\r\n')
   })
 
   it('defaults omitted cell s attribute to style index 0 per OOXML spec', async () => {

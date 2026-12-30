@@ -277,7 +277,7 @@ function parseConditionBracket(formatCode, start, end) {
  *
  * @param {string} formatCode
  * @param {number} start
- * @returns {{ kind: number, cond: FormatCondition | null, hadSemi: boolean, nextPos: number }}
+ * @returns {{ kind: number, cond: FormatCondition | null, hasAt: boolean, hadSemi: boolean, nextPos: number }}
  */
 function scanFormatSection(formatCode, start) {
   const len = formatCode.length
@@ -285,6 +285,7 @@ function scanFormatSection(formatCode, start) {
   let hasTime = false
   let hasElapsed = false
   let hasNum = false
+  let hasAt = false
   let inFrac = false
   let lastWasS = false
   /** 0 = none, 1 = h/[h], 2 = other date/time token */
@@ -343,6 +344,10 @@ function scanFormatSection(formatCode, start) {
         cond = parseConditionBracket(formatCode, i + 1, close)
       }
       i = close
+      continue
+    }
+    if (c === 64) {
+      hasAt = true
       continue
     }
     if (c === 35 || c === 63) {
@@ -440,7 +445,7 @@ function scanFormatSection(formatCode, start) {
     else if (hasDate) kind = FMT_DATE
     else if (hasTime) kind = FMT_TIME
   }
-  return { kind, cond, hadSemi, nextPos: i }
+  return { kind, cond, hasAt, hadSemi, nextPos: i }
 }
 
 /**
@@ -465,12 +470,25 @@ export function parseFormatCodeRule(formatCode) {
   const sections = [{ kind: s0.kind, cond: s0.cond }]
   let hadSemi = s0.hadSemi
   let pos = s0.nextPos
+  let lastHasAt = s0.hasAt
   // Numeric values only ever match sections 0..2 (section 3 is text-only)
   while (hadSemi && sections.length < 3) {
     const next = scanFormatSection(formatCode, pos)
     sections.push({ kind: next.kind, cond: next.cond })
+    lastHasAt = next.hasAt
     hadSemi = next.hadSemi
     pos = next.nextPos
+  }
+
+  // Drop a trailing unconditional `@` text section (e.g. `yyyy-mm-dd;@`,
+  // `[h]:mm:ss;@`, `[h]:mm;-[h]:mm;@`) so numeric values never dispatch to text.
+  if (
+    !hadSemi &&
+    sections.length > 1 &&
+    lastHasAt &&
+    sections[sections.length - 1].cond === null
+  ) {
+    sections.pop()
   }
 
   let hasCond = false
@@ -482,15 +500,12 @@ export function parseFormatCodeRule(formatCode) {
   }
 
   if (hasCond) {
-    // Check if an unconditional fallback exists and every reachable section shares one kind
+    // Check all sections: conditional sections are tested before any fallback
     let hasFallback = false
     let allSame = true
     for (let i = 0; i < sections.length; i++) {
       if (sections[i].kind !== s0.kind) allSame = false
-      if (sections[i].cond === null) {
-        hasFallback = true
-        break
-      }
+      if (sections[i].cond === null) hasFallback = true
     }
     if (hasFallback && allSame) return { kind: s0.kind, rule: null }
     if (!hasFallback && allSame && s0.kind === FMT_NONE) {
@@ -543,11 +558,19 @@ function matchesCondition(c, v) {
 export function resolveFormatRule(rule, value) {
   const { hasCond, sections } = rule
   if (hasCond) {
+    /** @type {number} */
+    let fallbackKind = FMT_NONE
+    let hasFallback = false
     for (let i = 0; i < sections.length; i++) {
       const s = sections[i]
-      if (s.cond === null || matchesCondition(s.cond, value)) return s.kind
+      if (s.cond !== null) {
+        if (matchesCondition(s.cond, value)) return s.kind
+      } else if (!hasFallback) {
+        fallbackKind = s.kind
+        hasFallback = true
+      }
     }
-    return FMT_NONE
+    return fallbackKind
   }
   if (sections.length === 2) {
     return value < 0 ? sections[1].kind : sections[0].kind
