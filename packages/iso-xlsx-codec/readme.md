@@ -90,23 +90,23 @@ Measured on Node.js `v26.15.1` (Apple Silicon) via [`bench/bench.js`](./bench/be
 
 | Library                           |      Throughput |      Memory | Size (gzip) |  Deps |
 | :-------------------------------- | --------------: | ----------: | ----------: | ----: |
-| **`iso-xlsx-codec`**              | **441k rows/s** |     4.0 MiB | **33.4 KB** |     2 |
-| `hucre/xlsx`                      |     223k rows/s | **1.0 MiB** |    113.5 KB | **0** |
+| **`iso-xlsx-codec`**              | **435k rows/s** | **4.3 MiB** | **33.1 KB** |     2 |
+| `hucre/xlsx`                      |     222k rows/s |     6.5 MiB |    113.5 KB | **0** |
 | `read-excel-file` + `write-excel` |     145k rows/s |    17.4 MiB |     39.1 KB |     2 |
-| `exceljs`                         |      58k rows/s |    36.5 MiB |    297.8 KB |    10 |
+| `exceljs`                         |      58k rows/s |     7.8 MiB |    297.8 KB |    10 |
 
 ### Workloads (rows/s)
 
 | Workload                                | `iso-xlsx-codec` | `hucre` | `read/write-excel` | `exceljs` |
 | :-------------------------------------- | ---------------: | ------: | -----------------: | --------: |
-| Read: 10,000 Mixed Rows                 |      **219,384** | 197,107 |            196,946 |   102,718 |
-| Write: 10,000 Mixed Rows                |      **441,235** | 223,207 |            145,220 |    58,107 |
-| Selective Read: 1 of 5 Sheets (5k rows) |      **216,538** | 163,757 |             38,465 |    20,895 |
-| Stream Write: 100,000 Mixed Rows        |      **482,773** | 233,675 |                  — |   234,110 |
-| Stream CSV → XLSX: 100,000 Rows         |      **310,741** |       — |                  — |         — |
+| Read: 10,000 Mixed Rows                 |          216,497 | 196,195 |        **219,248** |   103,487 |
+| Write: 10,000 Mixed Rows                |      **434,999** | 221,969 |            145,431 |    57,805 |
+| Selective Read: 1 of 5 Sheets (5k rows) |      **205,823** | 165,498 |             43,203 |    20,633 |
+| Stream Write: 100,000 Mixed Rows        |      **478,794** | 234,480 |                  — |   232,797 |
+| Stream CSV → XLSX: 100,000 Rows         |      **293,895** |       — |                  — |         — |
 
-- **Subpath sizes & deps**: `iso-xlsx-codec/write` is `15.2 KB`, `iso-xlsx-codec/read` is `23.3 KB`, full `iso-xlsx-codec` is `33.4 KB` (`2` workspace deps: `iso-zip-codec`, `iso-xml-codec`), and `iso-xlsx-codec/csv` is `39.8 KB` gzipped (optional peer `iso-csv-codec`).
-- **Selective read & streaming**: `openXlsx` reads 1-of-5 sheets in `23.1 ms` (`8.9 MiB` heap) vs `hucre` `31.1 ms`, `read-excel-file` `130.7 ms`, and `exceljs` `240.4 ms` (`75.9 MiB`); `streamXlsx` writes 100k rows in `207 ms` (`27.4 MiB` peak heap delta, `2.1×` faster than `hucre` and `exceljs`).
+- **Subpath sizes & deps**: `iso-xlsx-codec/write` is `15.0 KB`, `iso-xlsx-codec/read` is `23.6 KB`, full `iso-xlsx-codec` is `33.1 KB` (`2` workspace deps: `iso-zip-codec`, `iso-xml-codec`), and `iso-xlsx-codec/csv` is `39.3 KB` gzipped (optional peer `iso-csv-codec`).
+- **Selective read & streaming**: `openXlsx` reads 1-of-5 sheets in `24.4 ms` (`8.9 MiB` heap) vs `hucre` `30.8 ms`, `read-excel-file` `116.5 ms`, and `exceljs` `243.6 ms` (`75.9 MiB`); `streamXlsx` writes 100k rows in `209 ms` (`26.3 MiB` peak heap delta, `2.0×` faster than `hucre` and `exceljs`).
 
 Run locally:
 

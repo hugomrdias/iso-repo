@@ -2,27 +2,14 @@
  * Optional streaming CSV ↔ XLSX transforms (`iso-xlsx-codec/csv`) composing
  * `iso-csv-codec/scanner`, `iso-zip-codec`, and `iso-xml-codec`.
  *
- * - CSV → XLSX (`csvToXlsx`, `streamCsvToXlsx`, `createCsvToXlsxStream`):
- *   true single-pass `O(row)` streaming piping `iso-csv-codec/scanner` into
- *   inline-string worksheet XML and `iso-zip-codec/writer`. Preserves exact
- *   strings (including leading zeros) by default; CSV formula-looking strings
- *   always become literal XLSX strings.
- * - XLSX → CSV (`xlsxToCsv`, `streamXlsxToCsv`, `createXlsxToCsvStream`):
- *   selective ZIP worksheet read → `XmlScanner` → `createCsvStringifyStream`
- *   with `escapeFormulas: true` by default and cached formula values exported
- *   without evaluation. Enforces an explicit `mode: 'strict' | 'buffered'`
- *   contract for forward-only byte streams.
- *
  * @module
  */
 
 import { CsvScanner, createCsvStringifyStream } from 'iso-csv-codec/scanner'
 import { readZipStream, ZipError } from 'iso-zip-codec/reader'
-import { formatDateIso } from './dates.js'
+import { formatDateIso, parseStrictIsoDate } from './dates.js'
 import {
   checkAborted,
-  createCancelController,
-  raceAbort,
   resolveXlsxLimits,
   wrapCodecError,
   XlsxError,
@@ -30,17 +17,24 @@ import {
 } from './errors.js'
 import {
   findWorkbookTarget,
-  isSharedStringsRelType,
-  isStylesRelType,
-  isWorksheetRelType,
   parseRelationshipsXml,
   parseSharedStringsStream,
   parseStylesXml,
   parseWorkbookXml,
   relsPathForPart,
-  resolveOoxmlTarget,
+  resolveWorkbookParts,
 } from './ooxml.js'
 import { openXlsx, streamWorksheetXml } from './read.js'
+import {
+  concatChunks,
+  createCancelController,
+  createPushChannel,
+  drainBytes,
+  iterateSource,
+  noop,
+  raceAbort,
+  wrapReadable,
+} from './stream.js'
 import { streamXlsx, XlsxStreamWriter } from './write.js'
 
 /**
@@ -51,8 +45,6 @@ import { streamXlsx, XlsxStreamWriter } from './write.js'
  *   XlsxCsvInputSource,
  *   XlsxReadSource,
  *   XlsxRowInput,
- *   XlsxSerial60Policy,
- *   XlsxSheetSelector,
  *   XlsxStreamRow,
  *   XlsxToCsvOptions,
  *   XlsxToCsvSource,
@@ -61,31 +53,9 @@ import { streamXlsx, XlsxStreamWriter } from './write.js'
 
 const VALID_MODES = new Set(['strict', 'buffered'])
 
-/** Intentional no-op for ignoring secondary stream cancellation errors. */
-function noop() {
-  // Intentionally empty
-}
-
 /**
- * Concatenate `Uint8Array` chunks into a single plain `Uint8Array<ArrayBuffer>`.
- *
- * @param {Uint8Array[]} chunks
- * @param {number} totalBytes
- * @returns {Uint8Array<ArrayBuffer>}
- */
-function concatChunks(chunks, totalBytes) {
-  const out = new Uint8Array(new ArrayBuffer(totalBytes))
-  let offset = 0
-  for (let i = 0; i < chunks.length; i++) {
-    out.set(chunks[i], offset)
-    offset += chunks[i].byteLength
-  }
-  return out
-}
-
-/**
- * Check if a string is a strict finite JSON-style number without leading zeros
- * (preserving IDs/ZIP codes like `"00123"` as strings).
+ * Parse a strict JSON-style number without leading zeros (preserving IDs/ZIPs
+ * like `"00123"` and >53-bit integer IDs as strings).
  *
  * @param {string} s
  * @returns {number | null}
@@ -93,122 +63,57 @@ function concatChunks(chunks, totalBytes) {
 function parseStrictNumber(s) {
   const len = s.length
   if (len === 0 || len > 64) return null
-  let i = 0
-  if (s.charCodeAt(i) === 45) {
-    // '-'
-    i++
-    if (i >= len) return null
-  }
+  let i = s.charCodeAt(0) === 45 ? 1 : 0
+  if (i >= len) return null
+
   const first = s.charCodeAt(i)
   if (first === 48) {
-    // '0': next char must be end, '.', 'e', or 'E' (reject '00', '01', '0x...')
     i++
     if (i < len) {
       const next = s.charCodeAt(i)
       if (next !== 46 && next !== 101 && next !== 69) return null
     }
   } else if (first >= 49 && first <= 57) {
-    i++
-    while (i < len) {
-      const c = s.charCodeAt(i)
-      if (c >= 48 && c <= 57) i++
-      else break
+    while (++i < len && s.charCodeAt(i) >= 48 && s.charCodeAt(i) <= 57) {
+      // integer digits
     }
   } else {
     return null
   }
 
-  let hasFractionOrExp = false
+  let hasFracOrExp = false
   if (i < len && s.charCodeAt(i) === 46) {
-    hasFractionOrExp = true
-    i++
-    if (i >= len) return null
-    const c = s.charCodeAt(i)
-    if (c < 48 || c > 57) return null
-    i++
-    while (i < len) {
-      const d = s.charCodeAt(i)
-      if (d >= 48 && d <= 57) i++
-      else break
-    }
+    hasFracOrExp = true
+    const start = ++i
+    while (i < len && s.charCodeAt(i) >= 48 && s.charCodeAt(i) <= 57) i++
+    if (i === start) return null
   }
-
   if (i < len && (s.charCodeAt(i) === 101 || s.charCodeAt(i) === 69)) {
-    hasFractionOrExp = true
+    hasFracOrExp = true
     i++
     if (i < len && (s.charCodeAt(i) === 43 || s.charCodeAt(i) === 45)) i++
-    if (i >= len) return null
-    const c = s.charCodeAt(i)
-    if (c < 48 || c > 57) return null
-    i++
-    while (i < len) {
-      const d = s.charCodeAt(i)
-      if (d >= 48 && d <= 57) i++
-      else break
-    }
+    const start = i
+    while (i < len && s.charCodeAt(i) >= 48 && s.charCodeAt(i) <= 57) i++
+    if (i === start) return null
   }
-
   if (i !== len) return null
+
   const num = Number(s)
-  if (!Number.isFinite(num)) return null
-  if (!hasFractionOrExp && !Number.isSafeInteger(num)) return null
+  if (!Number.isFinite(num) || (!hasFracOrExp && !Number.isSafeInteger(num))) {
+    return null
+  }
   return Object.is(num, -0) ? 0 : num
 }
 
-/**
- * Parse an exact `YYYY-MM-DD` calendar date into a UTC `Date`, or `null`.
- *
- * @param {string} s
- * @returns {Date | null}
- */
-function parseStrictIsoDate(s) {
-  if (s.length !== 10 || s.charCodeAt(4) !== 45 || s.charCodeAt(7) !== 45) {
-    return null
-  }
-  for (let i = 0; i < 10; i++) {
-    if (i === 4 || i === 7) continue
-    const c = s.charCodeAt(i)
-    if (c < 48 || c > 57) return null
-  }
-  const year = Number.parseInt(s.slice(0, 4), 10)
-  const month = Number.parseInt(s.slice(5, 7), 10)
-  const day = Number.parseInt(s.slice(8, 10), 10)
-  if (year < 1900 || month < 1 || month > 12 || day < 1 || day > 31) {
-    return null
-  }
-  const d = new Date(Date.UTC(year, month - 1, day))
-  if (
-    d.getUTCFullYear() !== year ||
-    d.getUTCMonth() !== month - 1 ||
-    d.getUTCDate() !== day
-  ) {
-    return null
-  }
-  return d
-}
-
-/**
- * Convert a single CSV string field when `coerceTypes` is enabled.
- *
- * @param {string} value
- * @returns {XlsxCellInput}
- */
+/** @param {string} value @returns {XlsxCellInput} */
 function coerceCsvField(value) {
   if (value.length === 0) return null
   if (value === 'true' || value === 'TRUE') return true
   if (value === 'false' || value === 'FALSE') return false
-  const num = parseStrictNumber(value)
-  if (num !== null) return num
-  const date = parseStrictIsoDate(value)
-  if (date !== null) return date
-  return value
+  return parseStrictNumber(value) ?? parseStrictIsoDate(value) ?? value
 }
 
-/**
- * Extract `iso-csv-codec` parser options from {@link CsvToXlsxOptions}.
- *
- * @param {CsvToXlsxOptions | undefined} options
- */
+/** @param {CsvToXlsxOptions | undefined} options */
 function extractCsvParseOptions(options) {
   const limits = resolveXlsxLimits(options?.limits)
   return {
@@ -229,9 +134,6 @@ function extractCsvParseOptions(options) {
 }
 
 /**
- * Convert a parsed CSV string row into an {@link XlsxRowInput} according to
- * `cast` / `coerceTypes` / `headerRow`.
- *
  * @param {string[]} row
  * @param {number} rowIndex
  * @param {CsvToXlsxOptions | undefined} options
@@ -241,109 +143,23 @@ function transformCsvRow(row, rowIndex, options) {
   const cast = options?.cast
   const coerceTypes = options?.coerceTypes ?? false
   const headerRow = options?.headerRow ?? true
-
   if (cast === undefined && (!coerceTypes || (headerRow && rowIndex === 0))) {
     return row
   }
-
   /** @type {XlsxCellInput[]} */
   const out = new Array(row.length)
-  if (cast === undefined) {
-    for (let col = 0; col < row.length; col++) {
-      out[col] = coerceCsvField(row[col])
-    }
-  } else {
-    for (let col = 0; col < row.length; col++) {
-      out[col] = cast(row[col], { row: rowIndex, column: col })
-    }
+  for (let col = 0; col < row.length; col++) {
+    out[col] =
+      cast === undefined
+        ? coerceCsvField(row[col])
+        : cast(row[col], { row: rowIndex, column: col })
   }
   return out
 }
 
 /**
- * Abort-aware chunk iterator over {@link XlsxCsvInputSource} that always
- * cancels and unlocks `ReadableStream` readers or closes `AsyncIterable`
- * iterators on abort or early termination.
- *
- * @param {XlsxCsvInputSource} source
- * @param {AbortSignal | undefined} signal
- * @returns {AsyncGenerator<string | Uint8Array, void, void>}
- */
-async function* iterateCsvSource(source, signal) {
-  if (typeof source === 'string' || source instanceof Uint8Array) {
-    checkAborted(signal)
-    yield source
-    return
-  }
-  if (source !== null && typeof source === 'object') {
-    if ('getReader' in source && typeof source.getReader === 'function') {
-      const reader = /** @type {ReadableStream<string | Uint8Array>} */ (
-        source
-      ).getReader()
-      let completed = false
-      try {
-        while (true) {
-          checkAborted(signal)
-          const { done, value } = await raceAbort(reader.read(), signal)
-          if (done) {
-            completed = true
-            break
-          }
-          yield value
-        }
-      } finally {
-        if (!completed) {
-          await reader.cancel().catch(noop)
-        }
-        reader.releaseLock()
-      }
-      return
-    }
-    if (Symbol.asyncIterator in source) {
-      const iter = /** @type {AsyncIterable<string | Uint8Array>} */ (source)[
-        Symbol.asyncIterator
-      ]()
-      let completed = false
-      try {
-        while (true) {
-          checkAborted(signal)
-          const { done, value } = await raceAbort(iter.next(), signal)
-          if (done) {
-            completed = true
-            break
-          }
-          yield value
-        }
-      } finally {
-        if (!completed && typeof iter.return === 'function') {
-          await iter.return().catch(noop)
-        }
-      }
-      return
-    }
-    if (Symbol.iterator in source) {
-      for (const chunk of /** @type {Iterable<string | Uint8Array>} */ (
-        source
-      )) {
-        checkAborted(signal)
-        yield chunk
-      }
-      return
-    }
-  }
-  throw xlsxError(
-    'ERR_XLSX_INVALID_OPTIONS',
-    undefined,
-    'CSV source must be a string, Uint8Array, Iterable, AsyncIterable, or ReadableStream'
-  )
-}
-
-/**
- * Stream a CSV/TSV source directly into an OOXML `.xlsx` `ReadableStream` in
- * true single-pass `O(row)` working memory.
- *
- * Preserves all fields as exact literal strings by default (leading zeros
- * intact; formula-looking strings stay literal strings, never `<f>`).
+ * Stream a CSV/TSV source into an OOXML `.xlsx` `ReadableStream` in `O(row)`
+ * working memory, preserving exact strings by default.
  *
  * @param {XlsxCsvInputSource} csvSource
  * @param {CsvToXlsxOptions} [options]
@@ -352,7 +168,6 @@ async function* iterateCsvSource(source, signal) {
 export function streamCsvToXlsx(csvSource, options) {
   const signal = options?.signal
   checkAborted(signal)
-
   const cancelCtrl = createCancelController(signal)
   const combinedSignal = cancelCtrl.signal
   const csvOpts = extractCsvParseOptions(options)
@@ -360,10 +175,14 @@ export function streamCsvToXlsx(csvSource, options) {
     options?.cast !== undefined || (options?.coerceTypes ?? false)
 
   /** @returns {AsyncGenerator<XlsxRowInput, void, void>} */
-  async function* csvRowGenerator() {
+  async function* csvRows() {
     const scanner = new CsvScanner(csvOpts)
     let rowIndex = 0
-    for await (const chunk of iterateCsvSource(csvSource, combinedSignal)) {
+    const chunks =
+      typeof csvSource === 'string' || csvSource instanceof Uint8Array
+        ? [csvSource]
+        : csvSource
+    for await (const chunk of iterateSource(chunks, combinedSignal)) {
       for (const row of scanner.updateIter(chunk)) {
         checkAborted(combinedSignal)
         yield needsTransform ? transformCsvRow(row, rowIndex, options) : row
@@ -377,111 +196,56 @@ export function streamCsvToXlsx(csvSource, options) {
     }
   }
 
-  const xlsxReadable = streamXlsx(
-    [
+  return wrapReadable(
+    streamXlsx(
+      [
+        {
+          name: options?.sheetName ?? 'Sheet1',
+          rows: csvRows(),
+          columns: options?.columns,
+          freeze: options?.freeze,
+        },
+      ],
       {
-        name: options?.sheetName ?? 'Sheet1',
-        rows: csvRowGenerator(),
-        columns: options?.columns,
-        freeze: options?.freeze,
-      },
-    ],
+        method: options?.method,
+        date1904: options?.date1904,
+        limits: options?.limits,
+        codec: options?.codec,
+        defaultLastModified: options?.defaultLastModified,
+        chunkSize: options?.chunkSize,
+        signal: combinedSignal,
+      }
+    ),
     {
-      method: options?.method,
-      date1904: options?.date1904,
-      limits: options?.limits,
-      codec: options?.codec,
-      defaultLastModified: options?.defaultLastModified,
-      chunkSize: options?.chunkSize,
-      signal: combinedSignal,
-    }
-  )
-
-  const reader = xlsxReadable.getReader()
-  return new ReadableStream(
-    {
-      async pull(controller) {
-        try {
-          const { done, value } = await reader.read()
-          if (done) {
-            cancelCtrl.dispose()
-            reader.releaseLock()
-            controller.close()
-            return
-          }
-          controller.enqueue(value)
-        } catch (err) {
-          cancelCtrl.dispose()
-          reader.releaseLock()
-          controller.error(wrapCodecError(err))
-        }
-      },
-      async cancel(reason) {
+      onDone: cancelCtrl.dispose,
+      onCancel(reason) {
         cancelCtrl.abort(reason)
         cancelCtrl.dispose()
-        try {
-          await reader.cancel(reason)
-        } catch {
-          // Ignore cancel errors on already-errored stream
-        } finally {
-          reader.releaseLock()
-        }
       },
-    },
-    { highWaterMark: 1 }
+    }
   )
 }
 
 /**
- * Convert a CSV/TSV input into an OOXML `.xlsx` `Uint8Array<ArrayBuffer>` in
- * a single streaming pass.
+ * Convert a CSV/TSV input into an OOXML `.xlsx` `Uint8Array<ArrayBuffer>`.
  *
  * @param {XlsxCsvInputSource} csvInput
  * @param {CsvToXlsxOptions} [options]
  * @returns {Promise<Uint8Array<ArrayBuffer>>}
  */
-export async function csvToXlsx(csvInput, options) {
-  const signal = options?.signal
-  const stream = streamCsvToXlsx(csvInput, options)
-  const reader = stream.getReader()
-  /** @type {Uint8Array[]} */
-  const chunks = []
-  let total = 0
-  let completed = false
-  try {
-    while (true) {
-      const { done, value } = await raceAbort(reader.read(), signal)
-      if (done) {
-        completed = true
-        break
-      }
-      if (value && value.byteLength > 0) {
-        chunks.push(value)
-        total += value.byteLength
-      }
-    }
-  } catch (err) {
-    throw wrapCodecError(err)
-  } finally {
-    if (!completed) {
-      await reader.cancel().catch(noop)
-    }
-    reader.releaseLock()
-  }
-  return concatChunks(chunks, total)
+export function csvToXlsx(csvInput, options) {
+  return drainBytes(streamCsvToXlsx(csvInput, options), options?.signal)
 }
 
 /**
- * Create a backpressured Web `ReadableWritablePair<Uint8Array, string | Uint8Array>`
- * (compatible with `ReadableStream.prototype.pipeThrough`) that transforms
- * CSV/TSV chunks into an OOXML `.xlsx` byte stream in `O(row)` working memory.
+ * Create a backpressured Web `ReadableWritablePair` transforming CSV/TSV
+ * chunks into an `.xlsx` byte stream in `O(row)` working memory.
  *
  * @param {CsvToXlsxOptions} [options]
  * @returns {ReadableWritablePair<Uint8Array<ArrayBuffer>, string | Uint8Array>}
  */
 export function createCsvToXlsxStream(options) {
-  const csvOpts = extractCsvParseOptions(options)
-  const scanner = new CsvScanner(csvOpts)
+  const scanner = new CsvScanner(extractCsvParseOptions(options))
   const writer = new XlsxStreamWriter({
     sheets: [
       {
@@ -502,17 +266,22 @@ export function createCsvToXlsxStream(options) {
     options?.cast !== undefined || (options?.coerceTypes ?? false)
   let rowIndex = 0
 
+  /** @param {Iterable<string[]>} rows */
+  const writeBatch = async (rows) => {
+    for (const row of rows) {
+      await writer.writeRow(
+        needsTransform ? transformCsvRow(row, rowIndex, options) : row
+      )
+      rowIndex++
+    }
+  }
+
   return {
     readable: writer.readable,
     writable: new WritableStream({
       async write(chunk) {
         try {
-          for (const row of scanner.updateIter(chunk)) {
-            await writer.writeRow(
-              needsTransform ? transformCsvRow(row, rowIndex, options) : row
-            )
-            rowIndex++
-          }
+          await writeBatch(scanner.updateIter(chunk))
         } catch (err) {
           const wrapped = wrapCodecError(err)
           writer.abort(wrapped)
@@ -521,12 +290,7 @@ export function createCsvToXlsxStream(options) {
       },
       async close() {
         try {
-          for (const row of scanner.finishIter()) {
-            await writer.writeRow(
-              needsTransform ? transformCsvRow(row, rowIndex, options) : row
-            )
-            rowIndex++
-          }
+          await writeBatch(scanner.finishIter())
           await writer.close()
         } catch (err) {
           const wrapped = wrapCodecError(err)
@@ -546,53 +310,37 @@ export function createCsvToXlsxStream(options) {
 // ---------------------------------------------------------------------------
 
 /**
- * Determine whether `source` is a random-access {@link XlsxReadSource}.
- *
  * @param {XlsxToCsvSource} source
  * @returns {source is XlsxReadSource}
  */
 function isRandomAccessSource(source) {
-  if (source instanceof Uint8Array || source instanceof ArrayBuffer) {
-    return true
-  }
-  if (typeof Blob !== 'undefined' && source instanceof Blob) {
-    return true
-  }
-  if (
-    typeof source === 'object' &&
-    source !== null &&
-    'size' in source &&
-    'read' in source &&
-    typeof source.size === 'number' &&
-    typeof source.read === 'function'
-  ) {
-    return true
-  }
-  return false
+  return (
+    source instanceof Uint8Array ||
+    source instanceof ArrayBuffer ||
+    (typeof Blob !== 'undefined' && source instanceof Blob) ||
+    (typeof source === 'object' &&
+      source !== null &&
+      'size' in source &&
+      'read' in source &&
+      typeof source.size === 'number' &&
+      typeof source.read === 'function')
+  )
 }
 
 /**
- * Convert an XLSX cell value into a CSV field value for `createCsvStringifyStream`.
- *
- * Formula cells export their cached result (never evaluated). Native JS numbers
- * remain numeric so `escapeFormulas: true` leaves negative numbers unescaped
- * while neutralizing dangerous strings.
- *
  * @param {XlsxCellValue} cell
- * @param {number} rowIndex
- * @param {number} colIndex
+ * @param {number} row
+ * @param {number} column
  * @param {((date: Date) => string) | undefined} formatDate
  * @param {((value: XlsxCellValue, ctx: { row: number, column: number }) => string) | undefined} formatValue
  * @returns {string | number | boolean}
  */
-function cellToCsvField(cell, rowIndex, colIndex, formatDate, formatValue) {
-  if (formatValue !== undefined) {
-    return formatValue(cell, { row: rowIndex, column: colIndex })
-  }
-  let val = cell
-  if (typeof val === 'object' && val !== null && 'formula' in val) {
-    val = val.value
-  }
+function cellToCsvField(cell, row, column, formatDate, formatValue) {
+  if (formatValue !== undefined) return formatValue(cell, { row, column })
+  const val =
+    typeof cell === 'object' && cell !== null && 'formula' in cell
+      ? cell.value
+      : cell
   if (val === null || val === undefined) return ''
   if (
     typeof val === 'string' ||
@@ -601,18 +349,14 @@ function cellToCsvField(cell, rowIndex, colIndex, formatDate, formatValue) {
   ) {
     return val
   }
-  if (val instanceof Date) {
+  if (val instanceof Date)
     return formatDate ? formatDate(val) : formatDateIso(val)
-  }
-  if (typeof val === 'object' && 'error' in val) {
-    return val.error
-  }
+  if (typeof val === 'object' && 'error' in val) return val.error
   return ''
 }
 
 /**
- * Buffer a forward-only byte stream up to `maxArchiveBytes` (used ONLY when
- * caller explicitly sets `mode: 'buffered'`).
+ * Buffer a forward-only byte stream up to `maxArchiveBytes` (`mode: 'buffered'`).
  *
  * @param {ReadableStream<Uint8Array> | AsyncIterable<Uint8Array>} source
  * @param {number} maxArchiveBytes
@@ -623,89 +367,33 @@ async function bufferForwardStream(source, maxArchiveBytes, signal) {
   /** @type {Uint8Array[]} */
   const chunks = []
   let total = 0
-
-  if ('getReader' in source && typeof source.getReader === 'function') {
-    const reader = source.getReader()
-    let completed = false
-    try {
-      while (true) {
-        checkAborted(signal)
-        const { done, value } = await raceAbort(reader.read(), signal)
-        if (done) {
-          completed = true
-          break
-        }
-        if (!value || value.byteLength === 0) continue
-        total += value.byteLength
-        if (total > maxArchiveBytes) {
-          throw xlsxError(
-            'ERR_XLSX_LIMIT_EXCEEDED',
-            { limit: 'maxArchiveBytes' },
-            'Buffered XLSX stream exceeds maxArchiveBytes'
-          )
-        }
-        chunks.push(value)
-      }
-    } finally {
-      if (!completed) {
-        await reader.cancel().catch(noop)
-      }
-      reader.releaseLock()
+  for await (const chunk of iterateSource(source, signal)) {
+    if (!chunk || chunk.byteLength === 0) continue
+    total += chunk.byteLength
+    if (total > maxArchiveBytes) {
+      throw xlsxError('ERR_XLSX_LIMIT_EXCEEDED', { limit: 'maxArchiveBytes' })
     }
-  } else {
-    const iter = source[Symbol.asyncIterator]()
-    let completed = false
-    try {
-      while (true) {
-        checkAborted(signal)
-        const { done, value: chunk } = await raceAbort(iter.next(), signal)
-        if (done) {
-          completed = true
-          break
-        }
-        if (!chunk || chunk.byteLength === 0) continue
-        total += chunk.byteLength
-        if (total > maxArchiveBytes) {
-          throw xlsxError(
-            'ERR_XLSX_LIMIT_EXCEEDED',
-            { limit: 'maxArchiveBytes' },
-            'Buffered XLSX stream exceeds maxArchiveBytes'
-          )
-        }
-        chunks.push(chunk)
-      }
-    } finally {
-      if (!completed && typeof iter.return === 'function') {
-        await iter.return().catch(noop)
-      }
-    }
+    chunks.push(chunk)
   }
-
   return concatChunks(chunks, total)
 }
 
 /**
- * Stream rows from a forward-only XLSX byte stream in strict single-pass mode
- * via `readZipStream`. Requires metadata entries (`_rels/.rels`,
- * `xl/workbook.xml`, `xl/_rels/workbook.xml.rels`, `xl/styles.xml`, and
- * `xl/sharedStrings.xml` if referenced) to precede the target worksheet AND
- * known-size local headers (no bit-3 data descriptors). Fails fast with
- * `ERR_XLSX_UNSUPPORTED` rather than silently buffering.
+ * Strict single-pass forward-only XLSX row stream via `readZipStream`.
+ * Requires metadata entries before worksheets and known-size local headers.
  *
  * @param {ReadableStream<Uint8Array> | AsyncIterable<Uint8Array>} source
  * @param {XlsxToCsvOptions | undefined} options
- * @param {(() => void) | undefined} [onTargetComplete]
+ * @param {(() => void) | undefined} onTargetComplete
  * @returns {AsyncGenerator<XlsxStreamRow, void, void>}
  */
 async function* streamStrictForwardXlsxRows(source, options, onTargetComplete) {
   const signal = options?.signal
   checkAborted(signal)
-
   const limits = resolveXlsxLimits(options?.limits)
   const xmlLimits = options?.xmlLimits
   const selector = options?.sheet ?? 0
   const includeEmptyRows = options?.includeEmptyRows ?? false
-  /** @type {XlsxSerial60Policy} */
   const serial60 = options?.serial60 ?? 'error'
   const rawDates = options?.rawDates ?? false
 
@@ -730,35 +418,13 @@ async function* streamStrictForwardXlsxRows(source, options, onTargetComplete) {
   let sharedStrings = null
   let foundTarget = false
 
-  const tryResolveWorkbookTargets = () => {
+  const tryResolve = () => {
     if (wbMeta === null || wbRels === null || workbookPath === null) return
-    /** @type {Array<{ name: string, index: number, path: string }>} */
-    const sheets = []
-    for (let i = 0; i < wbMeta.sheets.length; i++) {
-      const s = wbMeta.sheets[i]
-      const rel = wbRels.byId.get(s.rId)
-      if (rel === undefined) {
-        throw xlsxError(
-          'ERR_XLSX_INVALID_RELATIONSHIP',
-          { sheetIndex: i },
-          'Worksheet relationship id not found in workbook.xml.rels'
-        )
-      }
-      if (!isWorksheetRelType(rel.type)) {
-        resolveOoxmlTarget(workbookPath, rel.target, rel.targetMode)
-        continue
-      }
-      sheets.push({
-        name: s.name,
-        index: sheets.length,
-        path: resolveOoxmlTarget(workbookPath, rel.target, rel.targetMode),
-      })
-    }
-
+    const resolved = resolveWorkbookParts(wbMeta, wbRels, workbookPath)
     const match =
       typeof selector === 'number'
-        ? sheets[selector]
-        : sheets.find((s) => s.name === selector)
+        ? resolved.sheets[selector]
+        : resolved.sheets.find((s) => s.name === selector)
     if (match === undefined) {
       throw xlsxError(
         'ERR_XLSX_SHEET_NOT_FOUND',
@@ -767,25 +433,8 @@ async function* streamStrictForwardXlsxRows(source, options, onTargetComplete) {
     }
     targetSheetPath = match.path
     targetSheetIndex = match.index
-
-    for (const rel of wbRels.list) {
-      if (isStylesRelType(rel.type) && stylesPath === null) {
-        stylesPath = resolveOoxmlTarget(
-          workbookPath,
-          rel.target,
-          rel.targetMode
-        )
-      } else if (
-        isSharedStringsRelType(rel.type) &&
-        sharedStringsPath === null
-      ) {
-        sharedStringsPath = resolveOoxmlTarget(
-          workbookPath,
-          rel.target,
-          rel.targetMode
-        )
-      }
-    }
+    stylesPath = resolved.stylesPath
+    sharedStringsPath = resolved.sharedStringsPath
   }
 
   try {
@@ -795,58 +444,51 @@ async function* streamStrictForwardXlsxRows(source, options, onTargetComplete) {
       signal,
     })) {
       checkAborted(signal)
+      const entryOpts = { signal, codec: options?.codec }
 
       if (entry.name === '_rels/.rels') {
-        const bytes = await entry.bytes({ signal, codec: options?.codec })
-        const rels = parseRelationshipsXml(bytes, xmlLimits)
-        workbookPath = findWorkbookTarget(rels.list)
-        wbRelsPath = relsPathForPart(workbookPath)
-        continue
-      }
-
-      if (workbookPath !== null && entry.name === workbookPath) {
-        const bytes = await entry.bytes({ signal, codec: options?.codec })
-        wbMeta = parseWorkbookXml(bytes, limits, xmlLimits)
-        tryResolveWorkbookTargets()
-        continue
-      }
-
-      if (wbRelsPath !== null && entry.name === wbRelsPath) {
-        const bytes = await entry.bytes({ signal, codec: options?.codec })
-        wbRels = parseRelationshipsXml(bytes, xmlLimits)
-        tryResolveWorkbookTargets()
-        continue
-      }
-
-      if (stylesPath !== null && entry.name === stylesPath) {
-        const bytes = await entry.bytes({ signal, codec: options?.codec })
-        xfIsDate = parseStylesXml(bytes, limits, xmlLimits).xfIsDate
-        seenStyles = true
-        continue
-      }
-
-      if (sharedStringsPath !== null && entry.name === sharedStringsPath) {
-        const ssTable = await parseSharedStringsStream(
-          entry.stream({ signal, codec: options?.codec }),
-          limits,
-          xmlLimits,
-          signal
+        workbookPath = findWorkbookTarget(
+          parseRelationshipsXml(await entry.bytes(entryOpts), xmlLimits).list
         )
-        sharedStrings = ssTable.strings
-        continue
-      }
-
-      if (targetSheetPath !== null && entry.name === targetSheetPath) {
-        if (stylesPath !== null && !seenStyles && !rawDates) {
-          throw xlsxError(
-            'ERR_XLSX_UNSUPPORTED',
-            { sheetIndex: targetSheetIndex },
-            'Strict streaming requires styles.xml before worksheets; pass mode: "buffered" to buffer'
+        wbRelsPath = relsPathForPart(workbookPath)
+      } else if (workbookPath !== null && entry.name === workbookPath) {
+        wbMeta = parseWorkbookXml(
+          await entry.bytes(entryOpts),
+          limits,
+          xmlLimits
+        )
+        tryResolve()
+      } else if (wbRelsPath !== null && entry.name === wbRelsPath) {
+        wbRels = parseRelationshipsXml(await entry.bytes(entryOpts), xmlLimits)
+        tryResolve()
+      } else if (stylesPath !== null && entry.name === stylesPath) {
+        xfIsDate = parseStylesXml(
+          await entry.bytes(entryOpts),
+          limits,
+          xmlLimits
+        ).xfIsDate
+        seenStyles = true
+      } else if (
+        sharedStringsPath !== null &&
+        entry.name === sharedStringsPath
+      ) {
+        sharedStrings = (
+          await parseSharedStringsStream(
+            entry.stream(entryOpts),
+            limits,
+            xmlLimits,
+            signal
           )
+        ).strings
+      } else if (targetSheetPath !== null && entry.name === targetSheetPath) {
+        if (stylesPath !== null && !seenStyles && !rawDates) {
+          throw xlsxError('ERR_XLSX_UNSUPPORTED', {
+            sheetIndex: targetSheetIndex,
+          })
         }
         foundTarget = true
         yield* streamWorksheetXml(
-          entry.stream({ signal, codec: options?.codec }),
+          entry.stream(entryOpts),
           {
             sheetIndex: targetSheetIndex,
             date1904: wbMeta?.date1904 ?? false,
@@ -857,69 +499,51 @@ async function* streamStrictForwardXlsxRows(source, options, onTargetComplete) {
             serial60,
             rawDates,
             onMissingSharedStrings() {
-              throw xlsxError(
-                'ERR_XLSX_UNSUPPORTED',
-                { sheetIndex: targetSheetIndex },
-                'Strict streaming requires sharedStrings.xml before worksheets; pass mode: "buffered" to buffer'
-              )
+              throw xlsxError('ERR_XLSX_UNSUPPORTED', {
+                sheetIndex: targetSheetIndex,
+              })
             },
           },
           { includeEmptyRows, signal }
         )
         onTargetComplete?.()
         break
-      }
-
-      // If a worksheet appears before workbook metadata was resolved, strict mode cannot stream it
-      if (
+      } else if (
         targetSheetPath === null &&
         entry.name.includes('worksheets/') &&
         entry.name.endsWith('.xml')
       ) {
-        throw xlsxError(
-          'ERR_XLSX_UNSUPPORTED',
-          undefined,
-          'Strict streaming requires metadata entries before worksheets; pass mode: "buffered" to buffer'
-        )
+        throw xlsxError('ERR_XLSX_UNSUPPORTED')
+      } else {
+        await entry.drain()
       }
-
-      await entry.drain()
     }
   } catch (err) {
     if (
       ZipError.is(err) &&
       err.code === 'ERR_ZIP_UNSUPPORTED_STREAM_DESCRIPTOR'
     ) {
-      throw xlsxError(
-        'ERR_XLSX_UNSUPPORTED',
-        { cause: err },
-        'Strict streaming does not support bit-3 data descriptors on forward-only streams; pass mode: "buffered" or a random-access source'
-      )
+      throw xlsxError('ERR_XLSX_UNSUPPORTED', { cause: err })
     }
     throw wrapCodecError(err)
   }
 
   if (!foundTarget) {
-    if (wbMeta === null || wbRels === null) {
-      throw xlsxError(
-        'ERR_XLSX_INVALID_ARCHIVE',
-        undefined,
-        'Missing workbook metadata in XLSX stream'
-      )
-    }
-    throw xlsxError(
-      'ERR_XLSX_SHEET_NOT_FOUND',
-      typeof selector === 'number' ? { sheetIndex: selector } : undefined
-    )
+    throw wbMeta === null || wbRels === null
+      ? xlsxError('ERR_XLSX_INVALID_ARCHIVE')
+      : xlsxError(
+          'ERR_XLSX_SHEET_NOT_FOUND',
+          typeof selector === 'number' ? { sheetIndex: selector } : undefined
+        )
   }
 }
 
 /**
- * Internal builder for {@link streamXlsxToCsv} and {@link createXlsxToCsvStream}.
+ * Internal builder shared by {@link streamXlsxToCsv} and {@link createXlsxToCsvStream}.
  *
  * @param {XlsxToCsvSource} source
  * @param {XlsxToCsvOptions | undefined} options
- * @param {(() => void) | undefined} [onTargetComplete]
+ * @param {(() => void) | undefined} onTargetComplete
  * @returns {ReadableStream<Uint8Array<ArrayBuffer> | string>}
  */
 function buildXlsxToCsvStream(source, options, onTargetComplete) {
@@ -927,44 +551,19 @@ function buildXlsxToCsvStream(source, options, onTargetComplete) {
   checkAborted(signal)
 
   const mode = options?.mode ?? 'strict'
-  if (!VALID_MODES.has(mode)) {
-    throw xlsxError(
-      'ERR_XLSX_INVALID_OPTIONS',
-      undefined,
-      'mode must be "strict" or "buffered"'
-    )
-  }
-
+  if (!VALID_MODES.has(mode)) throw xlsxError('ERR_XLSX_INVALID_OPTIONS')
   const output = options?.output ?? 'bytes'
   if (output !== 'bytes' && output !== 'string') {
-    throw xlsxError(
-      'ERR_XLSX_INVALID_OPTIONS',
-      undefined,
-      'output must be "bytes" or "string"'
-    )
+    throw xlsxError('ERR_XLSX_INVALID_OPTIONS')
   }
 
-  const stringifyBase = {
-    delimiter: options?.delimiter,
-    quote: options?.quote,
-    newline: options?.newline,
-    trailingNewline: options?.trailingNewline,
-    quoteAll: options?.quoteAll,
-    bom: options?.bom,
-    escapeFormulas: options?.escapeFormulas ?? true,
-  }
-
+  const cancelCtrl = createCancelController(signal)
+  const combinedSignal = cancelCtrl.signal
+  const combinedOpts = { ...options, signal: combinedSignal }
   const formatDate = options?.formatDate
   const formatValue = options?.formatValue
   const includeEmptyRows = options?.includeEmptyRows ?? false
   const selector = options?.sheet ?? 0
-
-  const cancelCtrl = createCancelController(signal)
-  const combinedSignal = cancelCtrl.signal
-  const combinedOpts =
-    options === undefined
-      ? { signal: combinedSignal }
-      : { ...options, signal: combinedSignal }
 
   /** @type {AsyncGenerator<XlsxStreamRow, void, void> | null} */
   let rowIter = null
@@ -978,6 +577,15 @@ function buildXlsxToCsvStream(source, options, onTargetComplete) {
       rowIter = null
       await it.return(undefined).catch(noop)
     }
+  }
+
+  /** @param {unknown} [reason] */
+  const cancelAll = async (reason) => {
+    cancelled = true
+    cancelCtrl.abort(reason)
+    if (activePull !== null) await activePull.catch(noop)
+    await closeRowIter()
+    cancelCtrl.dispose()
   }
 
   const rowReadable = new ReadableStream(
@@ -1001,10 +609,9 @@ function buildXlsxToCsvStream(source, options, onTargetComplete) {
                   onTargetComplete
                 )
               } else {
-                const limits = resolveXlsxLimits(options?.limits)
                 const bytes = await bufferForwardStream(
                   source,
-                  limits.maxArchiveBytes,
+                  resolveXlsxLimits(options?.limits).maxArchiveBytes,
                   combinedSignal
                 )
                 const wb = await openXlsx(bytes, combinedOpts)
@@ -1014,7 +621,6 @@ function buildXlsxToCsvStream(source, options, onTargetComplete) {
                 })
               }
             }
-
             const { done, value } = await raceAbort(
               rowIter.next(),
               combinedSignal
@@ -1047,76 +653,40 @@ function buildXlsxToCsvStream(source, options, onTargetComplete) {
         })()
         return activePull
       },
-      async cancel(reason) {
-        cancelled = true
-        cancelCtrl.abort(reason)
-        if (activePull !== null) {
-          await activePull.catch(noop)
-        }
-        await closeRowIter()
-        cancelCtrl.dispose()
-      },
+      cancel: cancelAll,
     },
     { highWaterMark: 1 }
   )
 
+  const stringifyBase = {
+    delimiter: options?.delimiter,
+    quote: options?.quote,
+    newline: options?.newline,
+    trailingNewline: options?.trailingNewline,
+    quoteAll: options?.quoteAll,
+    bom: options?.bom,
+    escapeFormulas: options?.escapeFormulas ?? true,
+  }
   const piped =
-    output === 'bytes'
-      ? /** @type {ReadableStream<Uint8Array<ArrayBuffer>>} */ (
-          rowReadable.pipeThrough(
+    /** @type {ReadableStream<Uint8Array<ArrayBuffer> | string>} */ (
+      output === 'bytes'
+        ? rowReadable.pipeThrough(
             createCsvStringifyStream({ ...stringifyBase, output: 'bytes' })
           )
-        )
-      : rowReadable.pipeThrough(
-          createCsvStringifyStream({ ...stringifyBase, output: 'string' })
-        )
+        : rowReadable.pipeThrough(
+            createCsvStringifyStream({ ...stringifyBase, output: 'string' })
+          )
+    )
 
-  const pipedReader = piped.getReader()
-  return new ReadableStream(
-    {
-      async pull(controller) {
-        try {
-          const { done, value } = await pipedReader.read()
-          if (done) {
-            cancelCtrl.dispose()
-            pipedReader.releaseLock()
-            controller.close()
-            return
-          }
-          controller.enqueue(value)
-        } catch (err) {
-          cancelCtrl.dispose()
-          pipedReader.releaseLock()
-          controller.error(wrapCodecError(err))
-        }
-      },
-      async cancel(reason) {
-        cancelled = true
-        cancelCtrl.abort(reason)
-        if (activePull !== null) {
-          await activePull.catch(noop)
-        }
-        await closeRowIter()
-        cancelCtrl.dispose()
-        try {
-          await pipedReader.cancel(reason)
-        } catch {
-          // Ignore cancel errors on already-errored stream
-        } finally {
-          pipedReader.releaseLock()
-        }
-      },
-    },
-    { highWaterMark: 1 }
-  )
+  return wrapReadable(piped, {
+    onDone: cancelCtrl.dispose,
+    onCancel: cancelAll,
+  })
 }
 
 /**
  * Stream CSV chunks (`Uint8Array<ArrayBuffer>` by default, or `string` when
  * `output: 'string'`) from a random-access or forward-only XLSX source.
- *
- * Defaults to `escapeFormulas: true` for spreadsheet safety and exports cached
- * formula results without evaluation.
  *
  * @overload
  * @param {XlsxToCsvSource} source
@@ -1145,12 +715,8 @@ export function streamXlsxToCsv(source, options) {
 }
 
 /**
- * Create a backpressured Web `ReadableWritablePair` that transforms incoming
+ * Create a backpressured Web `ReadableWritablePair` transforming incoming
  * `.xlsx` byte chunks into CSV chunks (`Uint8Array<ArrayBuffer>` by default).
- *
- * Enforces `mode: 'strict'` by default (requires metadata-first known-size ZIP
- * layout); pass `mode: 'buffered'` to explicitly allow buffering up to
- * `limits.maxArchiveBytes`.
  *
  * @overload
  * @param {XlsxToCsvOptions & { output: 'string' }} options
@@ -1166,102 +732,23 @@ export function streamXlsxToCsv(source, options) {
  * @returns {ReadableWritablePair<Uint8Array<ArrayBuffer> | string, Uint8Array>}
  */
 export function createXlsxToCsvStream(options) {
-  /** @type {ReadableStreamDefaultController<Uint8Array> | null} */
-  let controller = null
-  /** @type {((err?: unknown) => void) | null} */
-  let pullWaiter = null
-  let completedCleanly = false
-  let canceled = false
-  /** @type {unknown} */
-  let cancelErr = null
-
-  /** @param {unknown} [err] */
-  const settle = (err) => {
-    const w = pullWaiter
-    pullWaiter = null
-    if (w) w(err)
-  }
-
-  const inputReadable = new ReadableStream(
-    {
-      start(c) {
-        controller = c
-      },
-      pull() {
-        settle(undefined)
-      },
-      cancel(reason) {
-        canceled = true
-        if (completedCleanly) {
-          settle(undefined)
-          return
-        }
-        cancelErr =
-          reason ?? xlsxError('ERR_XLSX_ABORTED', undefined, 'Stream cancelled')
-        settle(cancelErr)
-      },
-    },
-    { highWaterMark: 1 }
-  )
-
-  const outputReadable = buildXlsxToCsvStream(inputReadable, options, () => {
-    completedCleanly = true
+  const ch = createPushChannel()
+  const readable = buildXlsxToCsvStream(ch.readable, options, () => {
+    ch.markCompletedCleanly()
   })
-
-  const writable = new WritableStream({
-    async write(chunk) {
-      if (completedCleanly) return
-      if (canceled) throw wrapCodecError(cancelErr)
-      if (!controller) return
-      controller.enqueue(chunk)
-      if (controller.desiredSize !== null && controller.desiredSize <= 0) {
-        await new Promise((resolve, reject) => {
-          if (completedCleanly) {
-            resolve(undefined)
-            return
-          }
-          if (canceled) {
-            reject(wrapCodecError(cancelErr))
-            return
-          }
-          pullWaiter = (err) =>
-            err === undefined ? resolve(undefined) : reject(wrapCodecError(err))
-        })
-      }
-    },
-    close() {
-      if (!canceled && !completedCleanly) {
-        try {
-          controller?.close()
-        } catch {
-          // Already closed
-        }
-      }
-    },
-    abort(reason) {
-      canceled = true
-      cancelErr = reason
-      settle(reason)
-      try {
-        controller?.error(reason)
-      } catch {
-        // Already errored
-      }
-    },
-  })
-
   return {
-    readable: outputReadable,
-    writable,
+    readable,
+    writable: new WritableStream({
+      write: (chunk) => ch.push(chunk),
+      close: () => ch.close(),
+      abort: (reason) => ch.abort(reason),
+    }),
   }
 }
 
 /**
  * Convert an XLSX worksheet into CSV text (`string` by default) or UTF-8 bytes
  * (`output: 'bytes'`).
- *
- * Selectively decompresses only the requested worksheet, defaults to
- * `escapeFormulas: true`, and exports cached formula results without evaluation.
  *
  * @overload
  * @param {XlsxToCsvSource} source
@@ -1280,51 +767,23 @@ export function createXlsxToCsvStream(options) {
  * @returns {Promise<string | Uint8Array<ArrayBuffer>>}
  */
 export async function xlsxToCsv(source, options) {
-  const signal = options?.signal
   const output = options?.output ?? 'string'
-  if (output === 'bytes') {
-    const stream = streamXlsxToCsv(source, { ...options, output: 'bytes' })
-    const reader = stream.getReader()
-    /** @type {Uint8Array[]} */
-    const chunks = []
-    let total = 0
-    let completed = false
-    try {
-      while (true) {
-        const { done, value } = await raceAbort(reader.read(), signal)
-        if (done) {
-          completed = true
-          break
-        }
-        if (value && value.byteLength > 0) {
-          chunks.push(value)
-          total += value.byteLength
-        }
-      }
-    } finally {
-      if (!completed) await reader.cancel().catch(noop)
-      reader.releaseLock()
-    }
-    return concatChunks(chunks, total)
+  if (output !== 'string' && output !== 'bytes') {
+    throw xlsxError('ERR_XLSX_INVALID_OPTIONS')
   }
-
-  const stream = streamXlsxToCsv(source, { ...options, output: 'string' })
-  const reader = stream.getReader()
+  if (output === 'bytes') {
+    return drainBytes(
+      streamXlsxToCsv(source, { ...options, output: 'bytes' }),
+      options?.signal
+    )
+  }
   /** @type {string[]} */
   const parts = []
-  let completed = false
-  try {
-    while (true) {
-      const { done, value } = await raceAbort(reader.read(), signal)
-      if (done) {
-        completed = true
-        break
-      }
-      if (value) parts.push(value)
-    }
-  } finally {
-    if (!completed) await reader.cancel().catch(noop)
-    reader.releaseLock()
+  for await (const chunk of iterateSource(
+    streamXlsxToCsv(source, { ...options, output: 'string' }),
+    options?.signal
+  )) {
+    if (chunk) parts.push(chunk)
   }
   return parts.join('')
 }

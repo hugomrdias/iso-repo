@@ -1,5 +1,6 @@
 /**
- * Structured, privacy-safe XLSX codec error class.
+ * Structured, privacy-safe XLSX error class, limits normalization, and
+ * cross-realm codec error wrapping.
  *
  * @module
  */
@@ -17,9 +18,9 @@ import {
  */
 
 const symbol = Symbol.for('iso-repo/xlsx-error')
-const zipErrorSymbol = Symbol.for('iso-repo/zip-error')
-const xmlErrorSymbol = Symbol.for('iso-repo/xml-error')
-const csvErrorSymbol = Symbol.for('iso-repo/csv-error')
+const zipErrSym = Symbol.for('iso-repo/zip-error')
+const xmlErrSym = Symbol.for('iso-repo/xml-error')
+const csvErrSym = Symbol.for('iso-repo/csv-error')
 
 /** @type {Readonly<Record<XlsxErrorCode, string>>} */
 const ERROR_MESSAGES = {
@@ -40,11 +41,7 @@ const ERROR_MESSAGES = {
 
 /**
  * Error thrown on malformed, unsafe, unsupported, or limit-exceeding XLSX
- * workbooks and operations.
- *
- * Error messages intentionally never interpolate untrusted sheet names, cell
- * values, formulas, or archive paths so logs cannot leak private data or
- * suffer from log injection.
+ * workbooks and operations. Never interpolates untrusted names or cell values.
  */
 export class XlsxError extends Error {
   /**
@@ -61,17 +58,13 @@ export class XlsxError extends Error {
     /** @type {XlsxErrorCode} */
     this.code = code
     /** @type {number | undefined} */
-    this.sheetIndex = undefined
+    this.sheetIndex = details?.sheetIndex
     /** @type {number | undefined} */
-    this.row = undefined
+    this.row = details?.row
     /** @type {number | undefined} */
-    this.column = undefined
+    this.column = details?.column
     /** @type {keyof XlsxLimits | undefined} */
-    this.limit = undefined
-    if (details?.sheetIndex !== undefined) this.sheetIndex = details.sheetIndex
-    if (details?.row !== undefined) this.row = details.row
-    if (details?.column !== undefined) this.column = details.column
-    if (details?.limit !== undefined) this.limit = details.limit
+    this.limit = details?.limit
   }
 
   /**
@@ -109,94 +102,7 @@ export function xlsxError(code, details, message) {
  */
 export function checkAborted(signal) {
   if (signal?.aborted) {
-    throw new XlsxError('ERR_XLSX_ABORTED', 'Operation aborted', {
-      cause: signal.reason,
-    })
-  }
-}
-
-/**
- * Race a single `ReadableStreamDefaultReader.read()` (or arbitrary promise)
- * against an optional `AbortSignal` with O(1) listener lifecycle (always
- * cleaned up in `finally` — never races on a shared unsettled promise).
- *
- * @template T
- * @param {Promise<T>} promise
- * @param {AbortSignal | undefined} signal
- * @returns {Promise<T>}
- */
-export async function raceAbort(promise, signal) {
-  checkAborted(signal)
-  if (signal === undefined) return promise
-  /** @type {(() => void) | undefined} */
-  let onAbort
-  const abortPromise = new Promise((_, reject) => {
-    onAbort = () => {
-      reject(
-        new XlsxError('ERR_XLSX_ABORTED', 'Operation aborted', {
-          cause: signal.reason,
-        })
-      )
-    }
-    signal.addEventListener('abort', onAbort, { once: true })
-  })
-  try {
-    return await Promise.race([promise, abortPromise])
-  } finally {
-    if (onAbort !== undefined) {
-      signal.removeEventListener('abort', onAbort)
-    }
-  }
-}
-
-/**
- * Create a local `AbortController` optionally linked to a parent `AbortSignal`,
- * with a `dispose()` cleanup that detaches the parent listener.
- *
- * @param {AbortSignal | undefined} parentSignal
- * @returns {{
- *   signal: AbortSignal
- *   abort: (reason?: unknown) => void
- *   dispose: () => void
- * }}
- */
-export function createCancelController(parentSignal) {
-  const ac = new AbortController()
-  if (parentSignal === undefined) {
-    return {
-      signal: ac.signal,
-      abort(reason) {
-        if (!ac.signal.aborted) ac.abort(reason)
-      },
-      dispose() {
-        // No parent listener attached
-      },
-    }
-  }
-  if (parentSignal.aborted) {
-    ac.abort(parentSignal.reason)
-    return {
-      signal: ac.signal,
-      abort(reason) {
-        if (!ac.signal.aborted) ac.abort(reason)
-      },
-      dispose() {
-        // Already aborted
-      },
-    }
-  }
-  const onParentAbort = () => {
-    if (!ac.signal.aborted) ac.abort(parentSignal.reason)
-  }
-  parentSignal.addEventListener('abort', onParentAbort, { once: true })
-  return {
-    signal: ac.signal,
-    abort(reason) {
-      if (!ac.signal.aborted) ac.abort(reason)
-    },
-    dispose() {
-      parentSignal.removeEventListener('abort', onParentAbort)
-    },
+    throw new XlsxError('ERR_XLSX_ABORTED', undefined, { cause: signal.reason })
   }
 }
 
@@ -209,139 +115,96 @@ export function createCancelController(parentSignal) {
 export function resolveXlsxLimits(overrides) {
   if (overrides === undefined) return DEFAULT_XLSX_LIMITS
   if (typeof overrides !== 'object' || overrides === null) {
-    throw xlsxError(
-      'ERR_XLSX_INVALID_OPTIONS',
-      undefined,
-      'limits must be an object'
-    )
+    throw xlsxError('ERR_XLSX_INVALID_OPTIONS')
   }
-
-  /** @param {number | undefined} val @param {number} fallback @param {number} hardCap */
-  const check = (val, fallback, hardCap) => {
-    if (val === undefined) return fallback
+  const MAX = Number.MAX_SAFE_INTEGER
+  /** @param {number | undefined} val @param {number} def @param {number} cap */
+  const bound = (val, def, cap) => {
+    if (val === undefined) return def
     if (typeof val !== 'number' || !Number.isInteger(val) || val < 1) {
-      throw xlsxError(
-        'ERR_XLSX_INVALID_OPTIONS',
-        undefined,
-        'Limit values must be positive integers'
-      )
+      throw xlsxError('ERR_XLSX_INVALID_OPTIONS')
     }
-    return Math.min(val, hardCap)
+    return Math.min(val, cap)
   }
-
   return {
-    maxSheets: check(
-      overrides.maxSheets,
-      DEFAULT_XLSX_LIMITS.maxSheets,
-      Number.MAX_SAFE_INTEGER
-    ),
-    maxRows: check(
+    maxSheets: bound(overrides.maxSheets, DEFAULT_XLSX_LIMITS.maxSheets, MAX),
+    maxRows: bound(
       overrides.maxRows,
       DEFAULT_XLSX_LIMITS.maxRows,
       EXCEL_MAX_ROWS
     ),
-    maxColumns: check(
+    maxColumns: bound(
       overrides.maxColumns,
       DEFAULT_XLSX_LIMITS.maxColumns,
       EXCEL_MAX_COLUMNS
     ),
-    maxCells: check(
-      overrides.maxCells,
-      DEFAULT_XLSX_LIMITS.maxCells,
-      Number.MAX_SAFE_INTEGER
-    ),
-    maxSharedStrings: check(
+    maxCells: bound(overrides.maxCells, DEFAULT_XLSX_LIMITS.maxCells, MAX),
+    maxSharedStrings: bound(
       overrides.maxSharedStrings,
       DEFAULT_XLSX_LIMITS.maxSharedStrings,
-      Number.MAX_SAFE_INTEGER
+      MAX
     ),
-    maxCellChars: check(
+    maxCellChars: bound(
       overrides.maxCellChars,
       DEFAULT_XLSX_LIMITS.maxCellChars,
       EXCEL_MAX_CELL_CHARS
     ),
-    maxStyles: check(
+    maxStyles: bound(
       overrides.maxStyles,
       DEFAULT_XLSX_LIMITS.maxStyles,
       EXCEL_MAX_STYLES
     ),
-    maxXmlChunkBytes: check(
+    maxXmlChunkBytes: bound(
       overrides.maxXmlChunkBytes,
       DEFAULT_XLSX_LIMITS.maxXmlChunkBytes,
       16 * 1024 * 1024
     ),
-    maxArchiveBytes: check(
+    maxArchiveBytes: bound(
       overrides.maxArchiveBytes,
       DEFAULT_XLSX_LIMITS.maxArchiveBytes,
-      Number.MAX_SAFE_INTEGER
+      MAX
     ),
   }
 }
 
-/**
- * Walk a bounded `.cause` chain looking for an already-structured
- * {@link XlsxError} or `CsvError` wrapped inside a `ZipError` stream error.
- *
- * @param {unknown} err
- * @returns {XlsxError | null}
- */
-function findNestedXlsxError(err) {
-  let cur = err
-  for (
-    let depth = 0;
-    depth < 8 && cur !== null && typeof cur === 'object';
-    depth++
-  ) {
-    if (XlsxError.is(cur)) return cur
-    cur = /** @type {{ cause?: unknown }} */ (cur).cause
-  }
-  return null
-}
+const CSV_LIMIT_CODES = new Set([
+  'ERR_CSV_MAX_BYTES',
+  'ERR_CSV_MAX_ROWS',
+  'ERR_CSV_MAX_COLUMNS',
+  'ERR_CSV_MAX_CELLS',
+  'ERR_CSV_MAX_FIELD_LENGTH',
+])
+
+const XML_LIMIT_CODES = new Set([
+  'ERR_XML_MAX_BYTES',
+  'ERR_XML_MAX_DEPTH',
+  'ERR_XML_MAX_NODES',
+  'ERR_XML_MAX_ATTRIBUTES',
+  'ERR_XML_ENTITY_EXPANSION_LIMIT',
+])
 
 /**
- * Walk a bounded `.cause` chain looking for a `CsvError` (cross-realm marker).
- *
- * @param {unknown} err
- * @returns {{ code?: unknown } | null}
- */
-function findNestedCsvError(err) {
-  let cur = err
-  for (
-    let depth = 0;
-    depth < 8 && cur !== null && typeof cur === 'object';
-    depth++
-  ) {
-    if (csvErrorSymbol in cur) return /** @type {{ code?: unknown }} */ (cur)
-    cur = /** @type {{ cause?: unknown }} */ (cur).cause
-  }
-  return null
-}
-
-/**
- * Wrap a ZIP, XML, or CSV error into a structured {@link XlsxError} preserving
- * cause and unwrapping any nested {@link XlsxError} propagated through
- * `iso-zip-codec` stream wrappers.
- *
- * Uses cross-realm `Symbol.for('iso-repo/*-error')` markers so writers and
- * readers do not pull in each other's codec modules for error classification.
+ * Wrap a ZIP, XML, or CSV error into a structured {@link XlsxError}, unwrapping
+ * any nested {@link XlsxError} or `CsvError` from `iso-zip-codec` streams.
  *
  * @param {unknown} err
  * @returns {XlsxError}
  */
 export function wrapCodecError(err) {
-  const nestedXlsx = findNestedXlsxError(err)
-  if (nestedXlsx !== null) return nestedXlsx
+  /** @type {{ code?: unknown } | null} */
+  let nestedCsv = null
+  let cur = err
+  for (let d = 0; d < 8 && cur !== null && typeof cur === 'object'; d++) {
+    if (XlsxError.is(cur)) return cur
+    if (nestedCsv === null && csvErrSym in cur) {
+      nestedCsv = /** @type {{ code?: unknown }} */ (cur)
+    }
+    cur = /** @type {{ cause?: unknown }} */ (cur).cause
+  }
 
-  const nestedCsv = findNestedCsvError(err)
   if (nestedCsv !== null) {
-    const code = nestedCsv.code
-    if (
-      code === 'ERR_CSV_MAX_BYTES' ||
-      code === 'ERR_CSV_MAX_ROWS' ||
-      code === 'ERR_CSV_MAX_COLUMNS' ||
-      code === 'ERR_CSV_MAX_CELLS' ||
-      code === 'ERR_CSV_MAX_FIELD_LENGTH'
-    ) {
+    const code = String(nestedCsv.code ?? '')
+    if (CSV_LIMIT_CODES.has(code)) {
       return xlsxError('ERR_XLSX_LIMIT_EXCEEDED', { cause: nestedCsv })
     }
     if (code === 'ERR_CSV_INVALID_OPTIONS') {
@@ -351,8 +214,8 @@ export function wrapCodecError(err) {
   }
 
   if (typeof err === 'object' && err !== null) {
-    const code = /** @type {{ code?: unknown }} */ (err).code
-    if (zipErrorSymbol in err) {
+    const code = String(/** @type {{ code?: unknown }} */ (err).code ?? '')
+    if (zipErrSym in err) {
       if (code === 'ERR_ZIP_ABORTED') {
         return xlsxError('ERR_XLSX_ABORTED', { cause: err })
       }
@@ -361,17 +224,13 @@ export function wrapCodecError(err) {
       }
       return xlsxError('ERR_XLSX_INVALID_ZIP', { cause: err })
     }
-    if (xmlErrorSymbol in err) {
-      if (
-        code === 'ERR_XML_MAX_BYTES' ||
-        code === 'ERR_XML_MAX_DEPTH' ||
-        code === 'ERR_XML_MAX_NODES' ||
-        code === 'ERR_XML_MAX_ATTRIBUTES' ||
-        code === 'ERR_XML_ENTITY_EXPANSION_LIMIT'
-      ) {
-        return xlsxError('ERR_XLSX_LIMIT_EXCEEDED', { cause: err })
-      }
-      return xlsxError('ERR_XLSX_INVALID_XML', { cause: err })
+    if (xmlErrSym in err) {
+      return xlsxError(
+        XML_LIMIT_CODES.has(code)
+          ? 'ERR_XLSX_LIMIT_EXCEEDED'
+          : 'ERR_XLSX_INVALID_XML',
+        { cause: err }
+      )
     }
   }
   return xlsxError('ERR_XLSX_INVALID_ARCHIVE', { cause: err })

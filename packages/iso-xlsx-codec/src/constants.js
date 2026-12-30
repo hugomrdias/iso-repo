@@ -50,66 +50,32 @@ export const DEFAULT_XML_LIMITS = Object.freeze({
   maxAttributes: 128,
 })
 
-// OOXML namespaces
-export const NS_CONTENT_TYPES =
-  'http://schemas.openxmlformats.org/package/2006/content-types'
-export const NS_PACKAGE_RELS =
-  'http://schemas.openxmlformats.org/package/2006/relationships'
+const OOXML_PKG = 'http://schemas.openxmlformats.org/package/2006/'
+const OOXML_DOC = 'http://schemas.openxmlformats.org/officeDocument/2006/'
+const STRICT_DOC = 'http://purl.oclc.org/ooxml/officeDocument/relationships/'
+const CT_SHEET = 'application/vnd.openxmlformats-officedocument.spreadsheetml.'
+
+export const NS_CONTENT_TYPES = `${OOXML_PKG}content-types`
+export const NS_PACKAGE_RELS = `${OOXML_PKG}relationships`
 export const NS_SPREADSHEETML =
   'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
-export const NS_OFFICE_RELS =
-  'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+export const NS_OFFICE_RELS = `${OOXML_DOC}relationships`
 
-// Relationship types (standard ECMA-376 + strict OOXML)
-export const REL_OFFICE_DOC =
-  'http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument'
-export const REL_OFFICE_DOC_STRICT =
-  'http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument'
+export const REL_OFFICE_DOC = `${NS_OFFICE_RELS}/officeDocument`
+export const REL_OFFICE_DOC_STRICT = `${STRICT_DOC}officeDocument`
+export const REL_WORKSHEET = `${NS_OFFICE_RELS}/worksheet`
+export const REL_WORKSHEET_STRICT = `${STRICT_DOC}worksheet`
+export const REL_STYLES = `${NS_OFFICE_RELS}/styles`
+export const REL_STYLES_STRICT = `${STRICT_DOC}styles`
+export const REL_SHARED_STRINGS = `${NS_OFFICE_RELS}/sharedStrings`
+export const REL_SHARED_STRINGS_STRICT = `${STRICT_DOC}sharedStrings`
 
-export const REL_WORKSHEET =
-  'http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet'
-export const REL_WORKSHEET_STRICT =
-  'http://purl.oclc.org/ooxml/officeDocument/relationships/worksheet'
-
-export const REL_STYLES =
-  'http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles'
-export const REL_STYLES_STRICT =
-  'http://purl.oclc.org/ooxml/officeDocument/relationships/styles'
-
-export const REL_SHARED_STRINGS =
-  'http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings'
-export const REL_SHARED_STRINGS_STRICT =
-  'http://purl.oclc.org/ooxml/officeDocument/relationships/sharedStrings'
-
-// Content types
 export const CT_RELS =
   'application/vnd.openxmlformats-package.relationships+xml'
-export const CT_WORKBOOK =
-  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml'
-export const CT_WORKSHEET =
-  'application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml'
-export const CT_STYLES =
-  'application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml'
-export const CT_SHARED_STRINGS =
-  'application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml'
+export const CT_WORKBOOK = `${CT_SHEET}sheet.main+xml`
+export const CT_WORKSHEET = `${CT_SHEET}worksheet+xml`
+export const CT_STYLES = `${CT_SHEET}styles+xml`
+export const CT_SHARED_STRINGS = `${CT_SHEET}sharedStrings+xml`
 
-/**
- * Standard Excel error literals recognized by OOXML `t="e"` cells.
- */
-export const EXCEL_ERROR_LITERALS = new Set([
-  '#NULL!',
-  '#DIV/0!',
-  '#VALUE!',
-  '#REF!',
-  '#NAME?',
-  '#NUM!',
-  '#N/A',
-  '#GETTING_DATA',
-  '#SPILL!',
-  '#CALC!',
-])
-
-/**
- * Shared UTF-8 TextEncoder instance.
- */
+/** Shared UTF-8 TextEncoder instance. */
 export const UTF8_ENCODER = new TextEncoder()

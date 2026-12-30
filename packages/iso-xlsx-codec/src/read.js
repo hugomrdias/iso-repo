@@ -10,12 +10,11 @@
 
 import { XmlScanner } from 'iso-xml-codec/scanner'
 import { openZip } from 'iso-zip-codec/reader'
-import { DEFAULT_XML_LIMITS, EXCEL_MAX_ROWS } from './constants.js'
+import { EXCEL_MAX_ROWS } from './constants.js'
 import { decodeCellRef, unescapeOoxmlString } from './coords.js'
 import { excelSerialToDate, parseIsoDateCell } from './dates.js'
 import {
   checkAborted,
-  raceAbort,
   resolveXlsxLimits,
   wrapCodecError,
   XlsxError,
@@ -23,17 +22,16 @@ import {
 } from './errors.js'
 import {
   findWorkbookTarget,
-  isSharedStringsRelType,
-  isStylesRelType,
-  isWorksheetRelType,
   localName,
   parseRelationshipsXml,
   parseSharedStringsStream,
   parseStylesXml,
   parseWorkbookXml,
   relsPathForPart,
-  resolveOoxmlTarget,
+  resolveWorkbookParts,
+  xmlScannerOptions,
 } from './ooxml.js'
+import { noop, raceAbort, readBoundedBytes } from './stream.js'
 
 /**
  * @import { ZipArchive, ZipCodec, ZipEntry } from 'iso-zip-codec/types'
@@ -76,27 +74,16 @@ import {
 
 const VALID_SERIAL60 = new Set(['error', 'raw', 'null', 'feb28', 'mar1'])
 
-/**
- * Validate `serial60` option value.
- *
- * @param {XlsxSerial60Policy | undefined} value
- * @returns {XlsxSerial60Policy}
- */
+/** @param {XlsxSerial60Policy | undefined} value */
 function resolveSerial60(value) {
   if (value === undefined) return 'error'
-  if (!VALID_SERIAL60.has(value)) {
-    throw xlsxError(
-      'ERR_XLSX_INVALID_OPTIONS',
-      undefined,
-      'Invalid serial60 policy'
-    )
-  }
+  if (!VALID_SERIAL60.has(value)) throw xlsxError('ERR_XLSX_INVALID_OPTIONS')
   return value
 }
 
 /**
- * Safely assign a property onto an object without triggering prototype
- * pollution on `__proto__`, `constructor`, or `prototype`.
+ * Assign a property safely without prototype pollution on `__proto__`,
+ * `constructor`, or `prototype`.
  *
  * @param {Record<string, XlsxCellValue>} obj
  * @param {string} key
@@ -119,12 +106,7 @@ function setSafeCellProp(obj, key, value, nullPrototype) {
   }
 }
 
-/**
- * Convert a header cell value into a string key for object row mapping.
- *
- * @param {XlsxCellValue} val
- * @returns {string}
- */
+/** @param {XlsxCellValue} val @returns {string} */
 function headerCellToString(val) {
   if (val === null || val === undefined) return ''
   if (typeof val === 'string') return val
@@ -137,12 +119,7 @@ function headerCellToString(val) {
   return ''
 }
 
-/**
- * Check if all cells in a row are null/empty.
- *
- * @param {readonly XlsxCellValue[]} cells
- * @returns {boolean}
- */
+/** @param {readonly XlsxCellValue[]} cells */
 function isEmptyRow(cells) {
   for (let i = 0; i < cells.length; i++) {
     if (cells[i] !== null && cells[i] !== undefined) return false
@@ -150,12 +127,7 @@ function isEmptyRow(cells) {
   return true
 }
 
-/**
- * Parse a positive 1-based integer attribute (e.g. `<row r="5">`).
- *
- * @param {string} raw
- * @returns {number}
- */
+/** @param {string} raw */
 function parsePositiveInt(raw) {
   if (raw.length === 0) return -1
   let n = 0
@@ -170,9 +142,6 @@ function parsePositiveInt(raw) {
 
 /**
  * Create a streaming `XmlScanner` configured for OOXML worksheet XML.
- *
- * Emits reconstructed sparse rows to `onRow` and merge refs to `onMerge`
- * without ever allocating from untrusted `<dimension>` attributes.
  *
  * @internal
  * @param {WorksheetScanContext} ctx
@@ -193,6 +162,15 @@ export function createWorksheetScanner(ctx, onRow, onMerge) {
     onMissingSharedStrings,
   } = ctx
 
+  const {
+    maxRows,
+    maxColumns: maxCols,
+    maxCells,
+    maxCellChars: maxChars,
+  } = limits
+  const maxRawChars = maxChars * 7
+  const cellBudget = ctx.cellBudget ?? { count: 0 }
+
   let inSheetData = false
   let inRow = false
   let inCell = false
@@ -209,9 +187,7 @@ export function createWorksheetScanner(ctx, onRow, onMerge) {
   /** @type {XlsxCellValue[]} */
   let currentRowCells = []
   let lastColIndex = -1
-  const cellBudget = ctx.cellBudget ?? { count: 0 }
 
-  // Per-cell state
   let cellCol = -1
   let cellType = ''
   let cellStyleIdx = -1
@@ -222,11 +198,39 @@ export function createWorksheetScanner(ctx, onRow, onMerge) {
   let valBuf = ''
   let inlineBuf = ''
 
-  const maxRows = limits.maxRows
-  const maxCols = limits.maxColumns
-  const maxCells = limits.maxCells
-  const maxChars = limits.maxCellChars
-  const maxRawChars = maxChars * 7
+  /** @param {keyof XlsxLimits} limit @param {number} [col] */
+  const failLimit = (limit, col) =>
+    xlsxError('ERR_XLSX_LIMIT_EXCEEDED', {
+      sheetIndex,
+      row: currentRowIndex,
+      column: col,
+      limit,
+    })
+
+  /** @param {string} raw */
+  const decodeBoundedString = (raw) => {
+    const decoded = unescapeOoxmlString(raw)
+    if (decoded.length > maxChars) throw failLimit('maxCellChars', cellCol)
+    return decoded
+  }
+
+  /** @param {string} value */
+  const appendCellText = (value) => {
+    if (inValue) {
+      valBuf += value
+      if (valBuf.length > maxRawChars) throw failLimit('maxCellChars', cellCol)
+    } else if (inText) {
+      inlineBuf += value
+      if (inlineBuf.length > maxRawChars) {
+        throw failLimit('maxCellChars', cellCol)
+      }
+    } else if (inFormula) {
+      formulaBuf += value
+      if (formulaBuf.length > maxRawChars) {
+        throw failLimit('maxCellChars', cellCol)
+      }
+    }
+  }
 
   const flushCell = () => {
     /** @type {XlsxScalarValue} */
@@ -237,62 +241,37 @@ export function createWorksheetScanner(ctx, onRow, onMerge) {
       if (hasValueEl && valBuf.length > 0) {
         if (sharedStrings === null) {
           if (onMissingSharedStrings) onMissingSharedStrings()
-          throw xlsxError(
-            'ERR_XLSX_INVALID_XML',
-            { sheetIndex, row: currentRowIndex, column: cellCol },
-            'Worksheet references shared string without sharedStrings.xml'
-          )
+          throw xlsxError('ERR_XLSX_INVALID_XML', {
+            sheetIndex,
+            row: currentRowIndex,
+            column: cellCol,
+          })
         }
-        const idx = Number.parseInt(valBuf, 10)
+        const trimmed = valBuf.trim()
+        const idx = Number.parseInt(trimmed, 10)
         if (
           !Number.isInteger(idx) ||
           idx < 0 ||
           idx >= sharedStrings.length ||
-          String(idx) !== valBuf.trim()
+          String(idx) !== trimmed
         ) {
-          throw xlsxError(
-            'ERR_XLSX_INVALID_XML',
-            { sheetIndex, row: currentRowIndex, column: cellCol },
-            'Shared string index out of bounds'
-          )
+          throw xlsxError('ERR_XLSX_INVALID_XML', {
+            sheetIndex,
+            row: currentRowIndex,
+            column: cellCol,
+          })
         }
         scalar = sharedStrings[idx]
         hasContent = true
       }
     } else if (cellType === 'inlineStr') {
       if (hasInlineEl) {
-        const decoded = unescapeOoxmlString(inlineBuf)
-        if (decoded.length > maxChars) {
-          throw xlsxError(
-            'ERR_XLSX_LIMIT_EXCEEDED',
-            {
-              sheetIndex,
-              row: currentRowIndex,
-              column: cellCol,
-              limit: 'maxCellChars',
-            },
-            'Inline string exceeds maxCellChars'
-          )
-        }
-        scalar = decoded
+        scalar = decodeBoundedString(inlineBuf)
         hasContent = true
       }
     } else if (cellType === 'str') {
       if (hasValueEl) {
-        const decoded = unescapeOoxmlString(valBuf)
-        if (decoded.length > maxChars) {
-          throw xlsxError(
-            'ERR_XLSX_LIMIT_EXCEEDED',
-            {
-              sheetIndex,
-              row: currentRowIndex,
-              column: cellCol,
-              limit: 'maxCellChars',
-            },
-            'String value exceeds maxCellChars'
-          )
-        }
-        scalar = decoded
+        scalar = decodeBoundedString(valBuf)
         hasContent = true
       }
     } else if (cellType === 'b') {
@@ -305,11 +284,11 @@ export function createWorksheetScanner(ctx, onRow, onMerge) {
           scalar = false
           hasContent = true
         } else {
-          throw xlsxError(
-            'ERR_XLSX_INVALID_VALUE',
-            { sheetIndex, row: currentRowIndex, column: cellCol },
-            'Invalid boolean cell value'
-          )
+          throw xlsxError('ERR_XLSX_INVALID_VALUE', {
+            sheetIndex,
+            row: currentRowIndex,
+            column: cellCol,
+          })
         }
       }
     } else if (cellType === 'e') {
@@ -326,58 +305,38 @@ export function createWorksheetScanner(ctx, onRow, onMerge) {
       if (hasValueEl && valBuf.length > 0) {
         const num = Number(valBuf)
         if (!Number.isFinite(num)) {
-          throw xlsxError(
-            'ERR_XLSX_INVALID_VALUE',
-            { sheetIndex, row: currentRowIndex, column: cellCol },
-            'Invalid numeric cell value'
-          )
+          throw xlsxError('ERR_XLSX_INVALID_VALUE', {
+            sheetIndex,
+            row: currentRowIndex,
+            column: cellCol,
+          })
         }
-        const isDateCell =
+        const isDate =
           !rawDates &&
           cellStyleIdx >= 0 &&
           cellStyleIdx < xfIsDate.length &&
           xfIsDate[cellStyleIdx] === 1
-        if (isDateCell) {
-          if (!date1904 && num >= 60 && num < 61 && serial60 === 'raw') {
-            scalar = num
-          } else {
-            scalar = excelSerialToDate(num, {
-              date1904,
-              serial60: serial60 === 'raw' ? 'error' : serial60,
-            })
-          }
-        } else {
-          scalar = num
-        }
+        scalar = isDate
+          ? !date1904 && num >= 60 && num < 61 && serial60 === 'raw'
+            ? num
+            : excelSerialToDate(num, {
+                date1904,
+                serial60: serial60 === 'raw' ? 'error' : serial60,
+              })
+          : num
         hasContent = true
       }
     } else {
-      throw xlsxError(
-        'ERR_XLSX_INVALID_XML',
-        { sheetIndex, row: currentRowIndex, column: cellCol },
-        'Unsupported cell type attribute'
-      )
+      throw xlsxError('ERR_XLSX_INVALID_XML', {
+        sheetIndex,
+        row: currentRowIndex,
+        column: cellCol,
+      })
     }
 
     if (!hasContent && !hasFormula) return
-
-    let decodedFormula = ''
-    if (hasFormula && formulaBuf.length > 0) {
-      decodedFormula = unescapeOoxmlString(formulaBuf)
-      if (decodedFormula.length > maxChars) {
-        throw xlsxError(
-          'ERR_XLSX_LIMIT_EXCEEDED',
-          {
-            sheetIndex,
-            row: currentRowIndex,
-            column: cellCol,
-            limit: 'maxCellChars',
-          },
-          'Formula exceeds maxCellChars'
-        )
-      }
-    }
-
+    const decodedFormula =
+      hasFormula && formulaBuf.length > 0 ? decodeBoundedString(formulaBuf) : ''
     // Empty `<f/>` (e.g. shared formula follower) yields its cached value directly
     if (decodedFormula.length === 0 && !hasContent) return
 
@@ -387,89 +346,18 @@ export function createWorksheetScanner(ctx, onRow, onMerge) {
         ? { formula: decodedFormula, value: scalar }
         : scalar
 
-    if (cellCol > currentRowCells.length) {
-      const gap = cellCol - currentRowCells.length
-      if (cellBudget.count + gap + 1 > maxCells) {
-        throw xlsxError(
-          'ERR_XLSX_LIMIT_EXCEEDED',
-          {
-            sheetIndex,
-            row: currentRowIndex,
-            column: cellCol,
-            limit: 'maxCells',
-          },
-          'Materialized cell count exceeds maxCells'
-        )
+    if (cellCol >= currentRowCells.length) {
+      const added = cellCol - currentRowCells.length + 1
+      if (cellBudget.count + added > maxCells) {
+        throw failLimit('maxCells', cellCol)
       }
       for (let i = currentRowCells.length; i < cellCol; i++) {
         currentRowCells.push(null)
       }
       currentRowCells.push(finalValue)
-      cellBudget.count += gap + 1
-    } else if (cellCol === currentRowCells.length) {
-      if (cellBudget.count + 1 > maxCells) {
-        throw xlsxError(
-          'ERR_XLSX_LIMIT_EXCEEDED',
-          {
-            sheetIndex,
-            row: currentRowIndex,
-            column: cellCol,
-            limit: 'maxCells',
-          },
-          'Materialized cell count exceeds maxCells'
-        )
-      }
-      currentRowCells.push(finalValue)
-      cellBudget.count++
+      cellBudget.count += added
     } else {
       currentRowCells[cellCol] = finalValue
-    }
-  }
-
-  /** @param {string} value */
-  const appendCellText = (value) => {
-    if (inValue) {
-      valBuf += value
-      if (valBuf.length > maxRawChars) {
-        throw xlsxError(
-          'ERR_XLSX_LIMIT_EXCEEDED',
-          {
-            sheetIndex,
-            row: currentRowIndex,
-            column: cellCol,
-            limit: 'maxCellChars',
-          },
-          'Cell value exceeds maxCellChars'
-        )
-      }
-    } else if (inText) {
-      inlineBuf += value
-      if (inlineBuf.length > maxRawChars) {
-        throw xlsxError(
-          'ERR_XLSX_LIMIT_EXCEEDED',
-          {
-            sheetIndex,
-            row: currentRowIndex,
-            column: cellCol,
-            limit: 'maxCellChars',
-          },
-          'Inline string exceeds maxCellChars'
-        )
-      }
-    } else if (inFormula) {
-      formulaBuf += value
-      if (formulaBuf.length > maxRawChars) {
-        throw xlsxError(
-          'ERR_XLSX_LIMIT_EXCEEDED',
-          {
-            sheetIndex,
-            row: currentRowIndex,
-            column: cellCol,
-            limit: 'maxCellChars',
-          },
-          'Formula exceeds maxCellChars'
-        )
-      }
     }
   }
 
@@ -482,27 +370,19 @@ export function createWorksheetScanner(ctx, onRow, onMerge) {
             hasValueEl = true
             valBuf = ''
             if (!selfClosing) inValue = true
-            return
-          }
-          if (local === 'f') {
+          } else if (local === 'f') {
             hasFormula = true
             formulaBuf = ''
             if (!selfClosing) inFormula = true
-            return
-          }
-          if (local === 'is') {
+          } else if (local === 'is') {
             hasInlineEl = true
             inlineBuf = ''
             if (!selfClosing) inInlineStr = true
-            return
-          }
-          if (inInlineStr) {
+          } else if (inInlineStr) {
             if (local === 'rPh') {
               if (!selfClosing) phoneticDepth++
-              return
-            }
-            if (local === 't' && phoneticDepth === 0) {
-              if (!selfClosing) inText = true
+            } else if (local === 't' && phoneticDepth === 0 && !selfClosing) {
+              inText = true
             }
           }
           return
@@ -510,23 +390,23 @@ export function createWorksheetScanner(ctx, onRow, onMerge) {
 
         if (inRow) {
           if (local !== 'c') return
-          const ref = attrs.r
-          if (ref !== undefined && ref.length > 0) {
-            const coords = decodeCellRef(ref)
-            if (rowHadExplicitR && coords.row !== currentRowIndex) {
-              throw xlsxError(
-                'ERR_XLSX_INVALID_CELL_REF',
-                { sheetIndex, row: currentRowIndex, column: coords.col },
-                'Cell reference row does not match parent row attribute'
-              )
-            }
-            if (!rowHadExplicitR) {
+          if (attrs.r) {
+            const coords = decodeCellRef(attrs.r)
+            if (rowHadExplicitR) {
+              if (coords.row !== currentRowIndex) {
+                throw xlsxError('ERR_XLSX_INVALID_CELL_REF', {
+                  sheetIndex,
+                  row: currentRowIndex,
+                  column: coords.col,
+                })
+              }
+            } else {
               if (coords.row <= lastRowIndex) {
-                throw xlsxError(
-                  'ERR_XLSX_INVALID_CELL_REF',
-                  { sheetIndex, row: coords.row, column: coords.col },
-                  'Worksheet row numbers must be strictly increasing'
-                )
+                throw xlsxError('ERR_XLSX_INVALID_CELL_REF', {
+                  sheetIndex,
+                  row: coords.row,
+                  column: coords.col,
+                })
               }
               currentRowIndex = coords.row
               rowHadExplicitR = true
@@ -536,139 +416,76 @@ export function createWorksheetScanner(ctx, onRow, onMerge) {
             cellCol = lastColIndex + 1
           }
           if (cellCol < 0 || cellCol >= maxCols) {
-            throw xlsxError(
-              'ERR_XLSX_LIMIT_EXCEEDED',
-              {
-                sheetIndex,
-                row: currentRowIndex,
-                column: cellCol,
-                limit: 'maxColumns',
-              },
-              'Column index exceeds maxColumns'
-            )
+            throw failLimit('maxColumns', cellCol)
           }
           if (currentRowIndex < 0 || currentRowIndex >= maxRows) {
-            throw xlsxError(
-              'ERR_XLSX_LIMIT_EXCEEDED',
-              {
-                sheetIndex,
-                row: currentRowIndex,
-                column: cellCol,
-                limit: 'maxRows',
-              },
-              'Row index exceeds maxRows'
-            )
+            throw failLimit('maxRows', cellCol)
           }
           lastColIndex = cellCol
           cellType = attrs.t ?? ''
-          const sAttr = attrs.s
-          cellStyleIdx = sAttr === undefined ? -1 : Number.parseInt(sAttr, 10)
+          cellStyleIdx =
+            attrs.s === undefined ? -1 : Number.parseInt(attrs.s, 10)
           hasFormula = false
           hasValueEl = false
           hasInlineEl = false
           formulaBuf = ''
           valBuf = ''
           inlineBuf = ''
-
-          if (!selfClosing) {
-            inCell = true
-          }
+          if (!selfClosing) inCell = true
           return
         }
 
         if (inSheetData) {
           if (local !== 'row') return
-          const rAttr = attrs.r
-          if (rAttr !== undefined && rAttr.length > 0) {
-            const parsed = parsePositiveInt(rAttr)
+          if (attrs.r) {
+            const parsed = parsePositiveInt(attrs.r)
             if (parsed === -1) {
-              throw xlsxError(
-                'ERR_XLSX_INVALID_CELL_REF',
-                { sheetIndex },
-                'Invalid row number attribute'
-              )
+              throw xlsxError('ERR_XLSX_INVALID_CELL_REF', { sheetIndex })
             }
             currentRowIndex = parsed - 1
             if (currentRowIndex <= lastRowIndex) {
-              throw xlsxError(
-                'ERR_XLSX_INVALID_CELL_REF',
-                { sheetIndex, row: currentRowIndex },
-                'Worksheet row numbers must be strictly increasing'
-              )
+              throw xlsxError('ERR_XLSX_INVALID_CELL_REF', {
+                sheetIndex,
+                row: currentRowIndex,
+              })
             }
             rowHadExplicitR = true
           } else {
             currentRowIndex = lastRowIndex + 1
             rowHadExplicitR = false
           }
-          if (currentRowIndex >= maxRows) {
-            throw xlsxError(
-              'ERR_XLSX_LIMIT_EXCEEDED',
-              { sheetIndex, row: currentRowIndex, limit: 'maxRows' },
-              'Row index exceeds maxRows'
-            )
-          }
+          if (currentRowIndex >= maxRows) throw failLimit('maxRows')
           currentRowCells = []
           lastColIndex = -1
-          if (selfClosing) {
-            lastRowIndex = currentRowIndex
-          } else {
-            inRow = true
-          }
+          if (selfClosing) lastRowIndex = currentRowIndex
+          else inRow = true
           return
         }
 
         if (local === 'sheetData') {
           if (!selfClosing) inSheetData = true
-          return
-        }
-
-        if (onMerge !== undefined) {
+        } else if (onMerge !== undefined) {
           if (local === 'mergeCells') {
             if (!selfClosing) inMergeCells = true
-            return
-          }
-          if (inMergeCells && local === 'mergeCell') {
-            const ref = attrs.ref
-            if (ref !== undefined && ref.length > 0) onMerge(ref)
+          } else if (inMergeCells && local === 'mergeCell' && attrs.ref) {
+            onMerge(attrs.ref)
           }
         }
       },
-
-      onText(value) {
-        appendCellText(value)
-      },
-
-      onCdata(value) {
-        appendCellText(value)
-      },
-
+      onText: appendCellText,
+      onCdata: appendCellText,
       onCloseTag(name) {
         const local = localName(name)
         if (inCell) {
-          if (local === 'v') {
-            inValue = false
-            return
-          }
-          if (local === 'f') {
-            inFormula = false
-            return
-          }
-          if (local === 't') {
-            inText = false
-            return
-          }
-          if (local === 'rPh' && phoneticDepth > 0) {
-            phoneticDepth--
-            return
-          }
-          if (local === 'is') {
+          if (local === 'v') inValue = false
+          else if (local === 'f') inFormula = false
+          else if (local === 't') inText = false
+          else if (local === 'rPh' && phoneticDepth > 0) phoneticDepth--
+          else if (local === 'is') {
             inInlineStr = false
             inText = false
             phoneticDepth = 0
-            return
-          }
-          if (local === 'c') {
+          } else if (local === 'c') {
             inCell = false
             inValue = false
             inFormula = false
@@ -677,38 +494,21 @@ export function createWorksheetScanner(ctx, onRow, onMerge) {
             phoneticDepth = 0
             flushCell()
           }
-          return
-        }
-
-        if (inRow && local === 'row') {
+        } else if (inRow && local === 'row') {
           inRow = false
           lastRowIndex = currentRowIndex
           if (currentRowCells.length > 0) {
             onRow({ row: currentRowIndex, cells: currentRowCells })
           }
           currentRowCells = []
-          return
-        }
-
-        if (inSheetData && local === 'sheetData') {
+        } else if (inSheetData && local === 'sheetData') {
           inSheetData = false
-          return
-        }
-
-        if (inMergeCells && local === 'mergeCells') {
+        } else if (inMergeCells && local === 'mergeCells') {
           inMergeCells = false
         }
       },
     },
-    {
-      allowDoctype: false,
-      strictChars: true,
-      maxDepth: xmlLimits?.maxDepth ?? DEFAULT_XML_LIMITS.maxDepth,
-      maxAttributes:
-        xmlLimits?.maxAttributes ?? DEFAULT_XML_LIMITS.maxAttributes,
-      maxBytes: xmlLimits?.maxBytes,
-      maxNodes: xmlLimits?.maxNodes,
-    }
+    xmlScannerOptions(xmlLimits)
   )
 }
 
@@ -743,93 +543,58 @@ export async function* streamWorksheetXml(stream, ctx, options) {
     options?.onMerge
   )
 
+  /** @returns {Generator<XlsxStreamRow, void, void>} */
+  function* drainReady() {
+    if (ready.length === 0) return
+    const batch = ready.splice(0, ready.length)
+    for (const item of batch) {
+      if (includeEmptyRows && item.row > nextExpectedRow) {
+        const gap = item.row - nextExpectedRow
+        cellBudget.count += gap
+        if (cellBudget.count > maxCells) {
+          throw xlsxError('ERR_XLSX_LIMIT_EXCEEDED', {
+            sheetIndex: ctx.sheetIndex,
+            row: item.row,
+            limit: 'maxCells',
+          })
+        }
+        for (let r = nextExpectedRow; r < item.row; r++) {
+          checkAborted(signal)
+          yield { row: r, cells: [] }
+        }
+      }
+      checkAborted(signal)
+      yield item
+      nextExpectedRow = item.row + 1
+    }
+  }
+
   const reader = stream.getReader()
   let completed = false
   try {
     while (true) {
-      checkAborted(signal)
       const { done, value } = await raceAbort(reader.read(), signal)
       if (done) {
         completed = true
         break
       }
       if (!value || value.byteLength === 0) continue
-
       for (let off = 0; off < value.byteLength; off += maxChunk) {
         checkAborted(signal)
-        const slice =
+        scanner.write(
           off === 0 && value.byteLength <= maxChunk
             ? value
             : value.subarray(off, Math.min(off + maxChunk, value.byteLength))
-        scanner.write(slice)
-        if (ready.length > 0) {
-          const batch = ready.splice(0, ready.length)
-          for (const item of batch) {
-            if (includeEmptyRows && item.row > nextExpectedRow) {
-              const gap = item.row - nextExpectedRow
-              cellBudget.count += gap
-              if (cellBudget.count > maxCells) {
-                throw xlsxError(
-                  'ERR_XLSX_LIMIT_EXCEEDED',
-                  {
-                    sheetIndex: ctx.sheetIndex,
-                    row: item.row,
-                    limit: 'maxCells',
-                  },
-                  'Sparse row gap exceeds maxCells'
-                )
-              }
-              for (let r = nextExpectedRow; r < item.row; r++) {
-                checkAborted(signal)
-                yield { row: r, cells: [] }
-              }
-            }
-            checkAborted(signal)
-            yield item
-            nextExpectedRow = item.row + 1
-          }
-        }
+        )
+        yield* drainReady()
       }
     }
-
     scanner.end()
-    if (ready.length > 0) {
-      const batch = ready.splice(0, ready.length)
-      for (const item of batch) {
-        if (includeEmptyRows && item.row > nextExpectedRow) {
-          const gap = item.row - nextExpectedRow
-          cellBudget.count += gap
-          if (cellBudget.count > maxCells) {
-            throw xlsxError(
-              'ERR_XLSX_LIMIT_EXCEEDED',
-              {
-                sheetIndex: ctx.sheetIndex,
-                row: item.row,
-                limit: 'maxCells',
-              },
-              'Sparse row gap exceeds maxCells'
-            )
-          }
-          for (let r = nextExpectedRow; r < item.row; r++) {
-            checkAborted(signal)
-            yield { row: r, cells: [] }
-          }
-        }
-        checkAborted(signal)
-        yield item
-        nextExpectedRow = item.row + 1
-      }
-    }
+    yield* drainReady()
   } catch (err) {
     throw wrapCodecError(err)
   } finally {
-    if (!completed) {
-      try {
-        await reader.cancel()
-      } catch {
-        // Ignore cancellation errors on errored streams
-      }
-    }
+    if (!completed) await reader.cancel().catch(noop)
     reader.releaseLock()
   }
 }
@@ -867,6 +632,13 @@ export class XlsxSheetHandle {
     this.path = info.path
   }
 
+  /** @param {Partial<XlsxLimits> | undefined} overrides */
+  #effectiveLimits(overrides) {
+    return overrides === undefined
+      ? this.#workbook._limits
+      : resolveXlsxLimits({ ...this.#workbook._limits, ...overrides })
+  }
+
   /**
    * Stream rows from this worksheet in `O(row)` working memory.
    *
@@ -876,20 +648,10 @@ export class XlsxSheetHandle {
   async *streamRows(options) {
     const signal = options?.signal ?? this.#workbook._signal
     checkAborted(signal)
-
-    const limits =
-      options?.limits === undefined
-        ? this.#workbook._limits
-        : resolveXlsxLimits({ ...this.#workbook._limits, ...options.limits })
+    const limits = this.#effectiveLimits(options?.limits)
     const sharedStrings = await this.#workbook._getSharedStrings(limits, signal)
-
-    const entryStream = this.#entry.stream({
-      signal,
-      codec: this.#workbook._codec,
-    })
-
     yield* streamWorksheetXml(
-      entryStream,
+      this.#entry.stream({ signal, codec: this.#workbook._codec }),
       {
         sheetIndex: this.index,
         date1904: this.#workbook.date1904,
@@ -902,16 +664,12 @@ export class XlsxSheetHandle {
         ),
         rawDates: options?.rawDates ?? this.#workbook._rawDates,
       },
-      {
-        includeEmptyRows: options?.includeEmptyRows ?? false,
-        signal,
-      }
+      { includeEmptyRows: options?.includeEmptyRows ?? false, signal }
     )
   }
 
   /**
-   * Internal worksheet materializer accepting an optional cross-sheet cell
-   * budget counter so `readXlsx` enforces cumulative `maxCells` across sheets.
+   * Internal worksheet materializer sharing an optional cross-sheet cell budget.
    *
    * @internal
    * @param {XlsxSheetReadOptions | undefined} options
@@ -921,11 +679,7 @@ export class XlsxSheetHandle {
   async _readWithBudget(options, sharedCellBudget) {
     const signal = options?.signal ?? this.#workbook._signal
     checkAborted(signal)
-
-    const limits =
-      options?.limits === undefined
-        ? this.#workbook._limits
-        : resolveXlsxLimits({ ...this.#workbook._limits, ...options.limits })
+    const limits = this.#effectiveLimits(options?.limits)
     const skipEmptyRows = options?.skipEmptyRows ?? false
     const sharedStrings = await this.#workbook._getSharedStrings(limits, signal)
 
@@ -933,8 +687,6 @@ export class XlsxSheetHandle {
     const rows = []
     /** @type {string[]} */
     const merges = []
-    const maxChunk = limits.maxXmlChunkBytes
-    const maxCells = limits.maxCells
     const cellBudget = sharedCellBudget ?? { count: 0 }
     let nextExpectedRow = 0
 
@@ -960,16 +712,14 @@ export class XlsxSheetHandle {
         if (item.row > nextExpectedRow) {
           const gap = item.row - nextExpectedRow
           cellBudget.count += gap
-          if (cellBudget.count > maxCells) {
-            throw xlsxError(
-              'ERR_XLSX_LIMIT_EXCEEDED',
-              { sheetIndex: this.index, row: item.row, limit: 'maxCells' },
-              'Sparse row gap exceeds maxCells'
-            )
+          if (cellBudget.count > limits.maxCells) {
+            throw xlsxError('ERR_XLSX_LIMIT_EXCEEDED', {
+              sheetIndex: this.index,
+              row: item.row,
+              limit: 'maxCells',
+            })
           }
-          for (let r = nextExpectedRow; r < item.row; r++) {
-            rows.push([])
-          }
+          for (let r = nextExpectedRow; r < item.row; r++) rows.push([])
         }
         rows.push(item.cells)
         nextExpectedRow = item.row + 1
@@ -977,42 +727,16 @@ export class XlsxSheetHandle {
       (ref) => merges.push(ref)
     )
 
-    const entryStream = this.#entry.stream({
+    await readBoundedBytes(
+      this.#entry.stream({ signal, codec: this.#workbook._codec }),
+      limits.maxXmlChunkBytes,
       signal,
-      codec: this.#workbook._codec,
-    })
-    const reader = entryStream.getReader()
-    let completed = false
+      (slice) => scanner.write(slice)
+    )
     try {
-      while (true) {
-        checkAborted(signal)
-        const { done, value } = await raceAbort(reader.read(), signal)
-        if (done) {
-          completed = true
-          break
-        }
-        if (!value || value.byteLength === 0) continue
-        for (let off = 0; off < value.byteLength; off += maxChunk) {
-          checkAborted(signal)
-          const slice =
-            off === 0 && value.byteLength <= maxChunk
-              ? value
-              : value.subarray(off, Math.min(off + maxChunk, value.byteLength))
-          scanner.write(slice)
-        }
-      }
       scanner.end()
     } catch (err) {
       throw wrapCodecError(err)
-    } finally {
-      if (!completed) {
-        try {
-          await reader.cancel()
-        } catch {
-          // Ignore cancellation errors on errored streams
-        }
-      }
-      reader.releaseLock()
     }
 
     return {
@@ -1037,9 +761,6 @@ export class XlsxSheetHandle {
   /**
    * Stream this worksheet as header-keyed objects in `O(row)` memory.
    *
-   * Safe against `__proto__`, `constructor`, and `prototype` header keys.
-   * Charges expanded object properties against `limits.maxCells`.
-   *
    * @param {Omit<XlsxReadObjectsOptions, 'sheet'>} [options]
    * @returns {AsyncGenerator<Record<string, XlsxCellValue>, void, void>}
    */
@@ -1049,37 +770,22 @@ export class XlsxSheetHandle {
     const rejectDuplicateHeaders = options?.rejectDuplicateHeaders ?? false
     const transformHeader = options?.transformHeader
     const headersOpt = options?.headers ?? true
-    const limits =
-      options?.limits === undefined
-        ? this.#workbook._limits
-        : resolveXlsxLimits({ ...this.#workbook._limits, ...options.limits })
-    const maxCells = limits.maxCells
+    const maxCells = this.#effectiveLimits(options?.limits).maxCells
 
-    /** @type {Array<{ index: number, key: string }> | null} */
-    let activeHeaders = null
-    let materializedProps = 0
-
-    /**
-     * Build active header pairs, optionally rejecting duplicate header names.
-     *
-     * @param {readonly string[]} names
-     * @returns {Array<{ index: number, key: string }>}
-     */
+    /** @param {readonly string[]} names */
     const buildActiveHeaders = (names) => {
       /** @type {Array<{ index: number, key: string }>} */
       const pairs = []
-      /** @type {Set<string> | null} */
       const seen = rejectDuplicateHeaders ? new Set() : null
       for (let i = 0; i < names.length; i++) {
         const key = transformHeader ? transformHeader(names[i], i) : names[i]
         if (key === '') continue
         if (seen !== null) {
           if (seen.has(key)) {
-            throw xlsxError(
-              'ERR_XLSX_INVALID_VALUE',
-              { sheetIndex: this.index, column: i },
-              'Duplicate worksheet header column'
-            )
+            throw xlsxError('ERR_XLSX_INVALID_VALUE', {
+              sheetIndex: this.index,
+              column: i,
+            })
           }
           seen.add(key)
         }
@@ -1088,14 +794,13 @@ export class XlsxSheetHandle {
       return pairs
     }
 
+    /** @type {Array<{ index: number, key: string }> | null} */
+    let activeHeaders = null
+    let materializedProps = 0
     if (Array.isArray(headersOpt)) {
-      activeHeaders = buildActiveHeaders(headersOpt.map((h) => String(h)))
+      activeHeaders = buildActiveHeaders(headersOpt.map(String))
     } else if (headersOpt !== true) {
-      throw xlsxError(
-        'ERR_XLSX_INVALID_OPTIONS',
-        undefined,
-        'headers must be true or a string array'
-      )
+      throw xlsxError('ERR_XLSX_INVALID_OPTIONS')
     }
 
     for await (const item of this.streamRows({
@@ -1107,28 +812,28 @@ export class XlsxSheetHandle {
     })) {
       if (activeHeaders === null) {
         if (isEmptyRow(item.cells)) continue
-        activeHeaders = buildActiveHeaders(
-          item.cells.map((cell) => headerCellToString(cell))
-        )
+        activeHeaders = buildActiveHeaders(item.cells.map(headerCellToString))
         continue
       }
       if (skipEmptyRows && isEmptyRow(item.cells)) continue
-
       materializedProps += activeHeaders.length
       if (materializedProps > maxCells) {
-        throw xlsxError(
-          'ERR_XLSX_LIMIT_EXCEEDED',
-          { sheetIndex: this.index, row: item.row, limit: 'maxCells' },
-          'Object row expansion exceeds maxCells'
-        )
+        throw xlsxError('ERR_XLSX_LIMIT_EXCEEDED', {
+          sheetIndex: this.index,
+          row: item.row,
+          limit: 'maxCells',
+        })
       }
-
       /** @type {Record<string, XlsxCellValue>} */
       const obj = nullPrototype ? Object.create(null) : {}
       for (let i = 0; i < activeHeaders.length; i++) {
         const { index, key } = activeHeaders[i]
-        const val = index < item.cells.length ? item.cells[index] : null
-        setSafeCellProp(obj, key, val, nullPrototype)
+        setSafeCellProp(
+          obj,
+          key,
+          index < item.cells.length ? item.cells[index] : null,
+          nullPrototype
+        )
       }
       yield obj
     }
@@ -1143,9 +848,7 @@ export class XlsxSheetHandle {
   async readObjects(options) {
     /** @type {Record<string, XlsxCellValue>[]} */
     const out = []
-    for await (const obj of this.streamObjects(options)) {
-      out.push(obj)
-    }
+    for await (const obj of this.streamObjects(options)) out.push(obj)
     return out
   }
 }
@@ -1219,9 +922,8 @@ export class XlsxWorkbookHandle {
   }
 
   /**
-   * Lazily load and cache `sharedStrings.xml` on first sheet read using
-   * workbook-level limits/signal so concurrent callers with stricter limits or
-   * per-call cancellation never poison or block sibling reads.
+   * Lazily load and cache `sharedStrings.xml` using workbook-level limits/signal
+   * and validate the cached table against each caller's effective `limits`.
    *
    * @internal
    * @param {XlsxLimits} limits
@@ -1233,7 +935,7 @@ export class XlsxWorkbookHandle {
     checkAborted(signal)
     if (this.#sharedStringsPromise === null) {
       const entry = this.#sharedStringsEntry
-      const p = parseSharedStringsStream(
+      this.#sharedStringsPromise = parseSharedStringsStream(
         entry.stream({ signal: this._signal, codec: this._codec }),
         this._limits,
         this._xmlLimits,
@@ -1242,49 +944,31 @@ export class XlsxWorkbookHandle {
         this.#sharedStringsPromise = null
         throw err
       })
-      this.#sharedStringsPromise = p
     }
     const table = await raceAbort(this.#sharedStringsPromise, signal)
     if (table.strings.length > limits.maxSharedStrings) {
-      throw xlsxError(
-        'ERR_XLSX_LIMIT_EXCEEDED',
-        { limit: 'maxSharedStrings' },
-        'Shared strings count exceeds maxSharedStrings'
-      )
+      throw xlsxError('ERR_XLSX_LIMIT_EXCEEDED', { limit: 'maxSharedStrings' })
     }
     if (table.maxCharLen > limits.maxCellChars) {
-      throw xlsxError(
-        'ERR_XLSX_LIMIT_EXCEEDED',
-        { limit: 'maxCellChars' },
-        'Shared string length exceeds maxCellChars'
-      )
+      throw xlsxError('ERR_XLSX_LIMIT_EXCEEDED', { limit: 'maxCellChars' })
     }
     return table.strings
   }
 
   /**
-   * Look up a worksheet handle by 0-based index or exact name.
-   *
    * @param {XlsxSheetSelector} selector
    * @returns {XlsxSheetHandle | undefined}
    */
   getSheet(selector) {
     if (typeof selector === 'number') {
-      if (!Number.isInteger(selector) || selector < 0) return undefined
-      return this.sheets[selector]
+      return Number.isInteger(selector) && selector >= 0
+        ? this.sheets[selector]
+        : undefined
     }
-    if (typeof selector === 'string') {
-      return this.#byName.get(selector)
-    }
-    return undefined
+    return typeof selector === 'string' ? this.#byName.get(selector) : undefined
   }
 
-  /**
-   * Resolve a required sheet selector or throw `ERR_XLSX_SHEET_NOT_FOUND`.
-   *
-   * @param {XlsxSheetSelector} selector
-   * @returns {XlsxSheetHandle}
-   */
+  /** @param {XlsxSheetSelector} selector */
   #requireSheet(selector) {
     const handle = this.getSheet(selector)
     if (handle === undefined) {
@@ -1296,68 +980,29 @@ export class XlsxWorkbookHandle {
     return handle
   }
 
-  /**
-   * Selectively read a single worksheet by 0-based index or exact name.
-   *
-   * @param {XlsxSheetSelector} selector
-   * @param {XlsxSheetReadOptions} [options]
-   * @returns {Promise<XlsxSheet>}
-   */
+  /** @param {XlsxSheetSelector} selector @param {XlsxSheetReadOptions} [options] */
   readSheet(selector, options) {
     return this.#requireSheet(selector).read(options)
   }
 
-  /**
-   * Stream rows from a single worksheet (defaults to sheet `0`).
-   *
-   * @param {XlsxSheetSelector} [selector]
-   * @param {XlsxSheetReadOptions} [options]
-   * @returns {AsyncGenerator<XlsxStreamRow, void, void>}
-   */
+  /** @param {XlsxSheetSelector} [selector] @param {XlsxSheetReadOptions} [options] */
   streamRows(selector, options) {
     return this.#requireSheet(selector ?? 0).streamRows(options)
   }
 
-  /**
-   * Read a single worksheet as header-keyed objects (defaults to sheet `0`).
-   *
-   * @param {XlsxSheetSelector} [selector]
-   * @param {Omit<XlsxReadObjectsOptions, 'sheet'>} [options]
-   * @returns {Promise<Record<string, XlsxCellValue>[]>}
-   */
+  /** @param {XlsxSheetSelector} [selector] @param {Omit<XlsxReadObjectsOptions, 'sheet'>} [options] */
   readObjects(selector, options) {
     return this.#requireSheet(selector ?? 0).readObjects(options)
   }
 
-  /**
-   * Stream a single worksheet as header-keyed objects (defaults to sheet `0`).
-   *
-   * @param {XlsxSheetSelector} [selector]
-   * @param {Omit<XlsxReadObjectsOptions, 'sheet'>} [options]
-   * @returns {AsyncGenerator<Record<string, XlsxCellValue>, void, void>}
-   */
+  /** @param {XlsxSheetSelector} [selector] @param {Omit<XlsxReadObjectsOptions, 'sheet'>} [options] */
   streamObjects(selector, options) {
     return this.#requireSheet(selector ?? 0).streamObjects(options)
   }
 }
 
 /**
- * Look up a ZIP entry strictly by normalized path, trying exact match first.
- *
- * @param {ZipArchive} archive
- * @param {string} targetPath
- * @returns {ZipEntry | undefined}
- */
-function findEntry(archive, targetPath) {
-  return archive.get(targetPath)
-}
-
-/**
  * Open an OOXML `.xlsx` archive via central-directory random access (`openZip`).
- *
- * Only decompresses package metadata (`_rels/.rels`, `workbook.xml`,
- * `workbook.xml.rels`, and optional `styles.xml`). Worksheets and
- * `sharedStrings.xml` are decompressed lazily and selectively only when read.
  *
  * @param {XlsxReadSource} source
  * @param {XlsxOpenOptions} [options]
@@ -1366,7 +1011,6 @@ function findEntry(archive, targetPath) {
 export async function openXlsx(source, options) {
   const signal = options?.signal
   checkAborted(signal)
-
   const limits = resolveXlsxLimits(options?.limits)
   const serial60 = resolveSerial60(options?.serial60)
   const rawDates = options?.rawDates ?? false
@@ -1385,136 +1029,64 @@ export async function openXlsx(source, options) {
     throw wrapCodecError(err)
   }
 
-  // 1. Resolve workbook strictly through `_rels/.rels`
-  const rootRelsEntry = findEntry(archive, '_rels/.rels')
-  if (rootRelsEntry === undefined) {
-    throw xlsxError(
-      'ERR_XLSX_INVALID_ARCHIVE',
-      undefined,
-      'Missing _rels/.rels in XLSX archive'
-    )
-  }
-  let rootRelsBytes
-  try {
-    rootRelsBytes = await rootRelsEntry.bytes({ signal, codec })
-  } catch (err) {
-    throw wrapCodecError(err)
-  }
-  const rootRels = parseRelationshipsXml(rootRelsBytes, xmlLimits)
-  const workbookPath = findWorkbookTarget(rootRels.list)
-
-  // 2. Read workbook.xml & its relationships part
-  const workbookEntry = findEntry(archive, workbookPath)
-  if (workbookEntry === undefined) {
-    throw xlsxError(
-      'ERR_XLSX_INVALID_ARCHIVE',
-      undefined,
-      'Workbook part referenced by _rels/.rels not found'
-    )
-  }
-  const wbRelsPath = relsPathForPart(workbookPath)
-  const wbRelsEntry = findEntry(archive, wbRelsPath)
-  if (wbRelsEntry === undefined) {
-    throw xlsxError(
-      'ERR_XLSX_INVALID_ARCHIVE',
-      undefined,
-      'Missing workbook relationships part'
-    )
-  }
-
-  let workbookBytes
-  let wbRelsBytes
-  try {
-    workbookBytes = await workbookEntry.bytes({ signal, codec })
-    wbRelsBytes = await wbRelsEntry.bytes({ signal, codec })
-  } catch (err) {
-    throw wrapCodecError(err)
-  }
-
-  const wbMeta = parseWorkbookXml(workbookBytes, limits, xmlLimits)
-  const wbRels = parseRelationshipsXml(wbRelsBytes, xmlLimits)
-
-  // 3. Resolve sheets strictly via workbook.xml.rels
-  /** @type {Array<{ name: string, index: number, state: XlsxSheetState, path: string, entry: ZipEntry }>} */
-  const sheetInfos = []
-  for (let i = 0; i < wbMeta.sheets.length; i++) {
-    const s = wbMeta.sheets[i]
-    const rel = wbRels.byId.get(s.rId)
-    if (rel === undefined) {
-      throw xlsxError(
-        'ERR_XLSX_INVALID_RELATIONSHIP',
-        { sheetIndex: i },
-        'Worksheet relationship id not found in workbook.xml.rels'
-      )
-    }
-    if (!isWorksheetRelType(rel.type)) {
-      // Skip non-worksheet tabs (e.g. chartsheets) after validating their target path
-      resolveOoxmlTarget(workbookPath, rel.target, rel.targetMode)
-      continue
-    }
-    const targetPath = resolveOoxmlTarget(
-      workbookPath,
-      rel.target,
-      rel.targetMode
-    )
-    const entry = findEntry(archive, targetPath)
+  /** @param {string} path @param {number} [sheetIndex] */
+  const readPart = async (path, sheetIndex) => {
+    const entry = archive.get(path)
     if (entry === undefined) {
       throw xlsxError(
         'ERR_XLSX_INVALID_ARCHIVE',
-        { sheetIndex: i },
-        'Worksheet part referenced by workbook.xml.rels not found'
+        sheetIndex === undefined ? undefined : { sheetIndex }
       )
     }
-    sheetInfos.push({
-      name: s.name,
-      index: sheetInfos.length,
-      state: s.state,
-      path: targetPath,
-      entry,
-    })
-  }
-
-  // 4. Resolve optional styles.xml & sharedStrings.xml strictly via workbook.xml.rels
-  /** @type {ZipEntry | undefined} */
-  let stylesEntry
-  /** @type {ZipEntry | undefined} */
-  let sharedStringsEntry
-  for (const rel of wbRels.list) {
-    if (isStylesRelType(rel.type) && stylesEntry === undefined) {
-      const stylesPath = resolveOoxmlTarget(
-        workbookPath,
-        rel.target,
-        rel.targetMode
-      )
-      stylesEntry = findEntry(archive, stylesPath)
-    } else if (
-      isSharedStringsRelType(rel.type) &&
-      sharedStringsEntry === undefined
-    ) {
-      const ssPath = resolveOoxmlTarget(
-        workbookPath,
-        rel.target,
-        rel.targetMode
-      )
-      sharedStringsEntry = findEntry(archive, ssPath)
-    }
-  }
-
-  let xfIsDate = new Uint8Array(0)
-  if (stylesEntry !== undefined) {
-    let stylesBytes
     try {
-      stylesBytes = await stylesEntry.bytes({ signal, codec })
+      return await entry.bytes({ signal, codec })
     } catch (err) {
       throw wrapCodecError(err)
     }
-    xfIsDate = parseStylesXml(stylesBytes, limits, xmlLimits).xfIsDate
   }
+
+  const rootRels = parseRelationshipsXml(
+    await readPart('_rels/.rels'),
+    xmlLimits
+  )
+  const workbookPath = findWorkbookTarget(rootRels.list)
+  const wbMeta = parseWorkbookXml(
+    await readPart(workbookPath),
+    limits,
+    xmlLimits
+  )
+  const wbRels = parseRelationshipsXml(
+    await readPart(relsPathForPart(workbookPath)),
+    xmlLimits
+  )
+  const resolved = resolveWorkbookParts(wbMeta, wbRels, workbookPath)
+
+  const sheetInfos = resolved.sheets.map((s) => {
+    const entry = archive.get(s.path)
+    if (entry === undefined) {
+      throw xlsxError('ERR_XLSX_INVALID_ARCHIVE', { sheetIndex: s.index })
+    }
+    return { ...s, entry }
+  })
+
+  const stylesEntry =
+    resolved.stylesPath === null ? undefined : archive.get(resolved.stylesPath)
+  const xfIsDate =
+    stylesEntry === undefined
+      ? new Uint8Array(0)
+      : parseStylesXml(
+          await readPart(/** @type {string} */ (resolved.stylesPath)),
+          limits,
+          xmlLimits
+        ).xfIsDate
 
   return new XlsxWorkbookHandle({
     date1904: wbMeta.date1904,
     sheetInfos,
-    sharedStringsEntry,
+    sharedStringsEntry:
+      resolved.sharedStringsPath === null
+        ? undefined
+        : archive.get(resolved.sharedStringsPath),
     xfIsDate,
     limits,
     xmlLimits,
@@ -1526,10 +1098,8 @@ export async function openXlsx(source, options) {
 }
 
 /**
- * Read an OOXML `.xlsx` workbook into memory.
- *
- * When `options.sheets` is supplied (by 0-based index or exact name), only
- * those worksheets are decompressed — untouched sheets are skipped completely.
+ * Read an OOXML `.xlsx` workbook into memory, enforcing cumulative `maxCells`
+ * across all selected worksheets.
  *
  * @param {XlsxReadSource} source
  * @param {XlsxReadOptions} [options]
@@ -1539,31 +1109,27 @@ export async function readXlsx(source, options) {
   const wb = await openXlsx(source, options)
   const skipEmptyRows = options?.skipEmptyRows ?? false
   const selectors = options?.sheets
+  const cellBudget = { count: 0 }
+  const handles =
+    selectors === undefined
+      ? wb.sheets
+      : selectors.map((sel) => {
+          const h = wb.getSheet(sel)
+          if (h === undefined) {
+            throw xlsxError(
+              'ERR_XLSX_SHEET_NOT_FOUND',
+              typeof sel === 'number' ? { sheetIndex: sel } : undefined
+            )
+          }
+          return h
+        })
 
   /** @type {XlsxSheet[]} */
   const sheets = []
-  const cellBudget = { count: 0 }
-  if (selectors === undefined) {
-    for (const handle of wb.sheets) {
-      sheets.push(await handle._readWithBudget({ skipEmptyRows }, cellBudget))
-    }
-  } else {
-    for (const sel of selectors) {
-      const handle = wb.getSheet(sel)
-      if (handle === undefined) {
-        throw xlsxError(
-          'ERR_XLSX_SHEET_NOT_FOUND',
-          typeof sel === 'number' ? { sheetIndex: sel } : undefined
-        )
-      }
-      sheets.push(await handle._readWithBudget({ skipEmptyRows }, cellBudget))
-    }
+  for (const h of handles) {
+    sheets.push(await h._readWithBudget({ skipEmptyRows }, cellBudget))
   }
-
-  return {
-    date1904: wb.date1904,
-    sheets,
-  }
+  return { date1904: wb.date1904, sheets }
 }
 
 /**
@@ -1575,8 +1141,7 @@ export async function readXlsx(source, options) {
  */
 export async function* streamXlsxRows(source, options) {
   const wb = await openXlsx(source, options)
-  const selector = options?.sheet ?? 0
-  yield* wb.streamRows(selector, {
+  yield* wb.streamRows(options?.sheet ?? 0, {
     includeEmptyRows: options?.includeEmptyRows ?? false,
     signal: options?.signal,
   })
@@ -1592,8 +1157,7 @@ export async function* streamXlsxRows(source, options) {
  */
 export async function readXlsxObjects(source, options) {
   const wb = await openXlsx(source, options)
-  const selector = options?.sheet ?? 0
-  return wb.readObjects(selector, options)
+  return wb.readObjects(options?.sheet ?? 0, options)
 }
 
 export { XlsxError }
