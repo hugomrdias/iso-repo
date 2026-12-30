@@ -933,6 +933,25 @@ importers:
         specifier: ^0.2.1
         version: 0.2.1
 
+  packages/iso-zip-codec:
+    dependencies:
+      iso-hash:
+        specifier: workspace:^
+        version: link:../iso-hash
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 26.6.12
+      fflate:
+        specifier: ^0.8.2
+        version: 0.8.4
+      playwright-test:
+        specifier: 'catalog:'
+        version: 16.0.0
+      typescript:
+        specifier: 'catalog:'
+        version: 6.0.3
+
 packages:
 
   '@adraffy/ens-normalize@1.11.1':
@@ -2895,6 +2914,9 @@ packages:
     peerDependenciesMeta:
       picomatch:
         optional: true
+
+  fflate@0.8.4:
+    resolution: {integrity: sha512-31zLjOeUJqsPvFbeH42HtJbWsD1yuoqmx8qkBr34rC7FbWbN8R8wdFydoXLcT2zM+LjOdXZxUQ6e7lcub5vuoQ==}
 
   filsnap-adapter@3.3.10:
     resolution: {integrity: sha512-URlQ2uzjDIxkguYXbuPp1PZ/E04hU6UCwQM6jcNzuQkg5kG6e2dXx9NZP4zo2p7hGpX/dsgz5aGP6eUP5paR1w==}
@@ -6200,6 +6222,8 @@ snapshots:
   fdir@6.5.0(picomatch@4.0.7):
     optionalDependencies:
       picomatch: 4.0.7
+
+  fflate@0.8.4: {}
 
   filsnap-adapter@3.3.10(iso-filecoin@7.4.7(typescript@6.0.3)):
     dependencies:

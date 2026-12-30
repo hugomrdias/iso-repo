@@ -1,0 +1,15 @@
+{
+  "name": "iso-zip-codec-bench",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "bench": "node --expose-gc bench.js"
+  },
+  "dependencies": {
+    "client-zip": "^2.5.0",
+    "esbuild": "^0.25.0",
+    "fflate": "^0.8.2",
+    "jszip": "^3.10.1",
+    "tinybench": "^6.2.5"
+  }
+}

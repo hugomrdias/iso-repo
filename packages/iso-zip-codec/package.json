@@ -1,0 +1,87 @@
+{
+  "name": "iso-zip-codec",
+  "type": "module",
+  "version": "0.1.0",
+  "description": "Fast, strict, streaming, ZIP64-capable isomorphic ZIP archive codec built on Web CompressionStream and iso-hash/crc32",
+  "author": "Hugo Dias <hugomrdias@gmail.com> (hugodias.me)",
+  "license": "MIT",
+  "homepage": "https://github.com/hugomrdias/iso-repo/tree/main/packages/iso-zip-codec",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hugomrdias/iso-repo.git",
+    "directory": "packages/iso-zip-codec"
+  },
+  "bugs": {
+    "url": "https://github.com/hugomrdias/iso-repo/issues"
+  },
+  "keywords": [
+    "zip",
+    "zip64",
+    "unzip",
+    "archive",
+    "deflate",
+    "compression-stream",
+    "streaming",
+    "web-streams",
+    "zip-slip",
+    "zip-bomb",
+    "isomorphic"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./src/index.js"
+    },
+    "./reader": {
+      "types": "./dist/src/reader.d.ts",
+      "default": "./src/reader.js"
+    },
+    "./writer": {
+      "types": "./dist/src/writer.d.ts",
+      "default": "./src/writer.js"
+    },
+    "./types": {
+      "types": "./dist/src/types.d.ts"
+    }
+  },
+  "main": "src/index.js",
+  "types": "dist/src/index.d.ts",
+  "sideEffects": false,
+  "typesVersions": {
+    "*": {
+      "reader": [
+        "dist/src/reader"
+      ],
+      "writer": [
+        "dist/src/writer"
+      ],
+      "types": [
+        "dist/src/types"
+      ]
+    }
+  },
+  "files": [
+    "src",
+    "dist/src/**/*.d.ts",
+    "dist/src/**/*.d.ts.map"
+  ],
+  "scripts": {
+    "build": "tsc --build",
+    "lint": "biome check --no-errors-on-unmatched --files-ignore-unknown=true .",
+    "test": "pnpm run build && pnpm run test:node && pnpm run test:browser",
+    "test:node": "playwright-test 'test/**/!(*.browser).test.js' --mode node --test-timeout 60000",
+    "test:browser": "playwright-test 'test/**/!(*.node).test.js' --test-timeout 60000"
+  },
+  "dependencies": {
+    "iso-hash": "workspace:^"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "fflate": "^0.8.2",
+    "playwright-test": "catalog:",
+    "typescript": "catalog:"
+  },
+  "publishConfig": {
+    "provenance": true
+  }
+}
