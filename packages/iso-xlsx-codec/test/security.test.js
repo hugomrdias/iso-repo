@@ -274,6 +274,21 @@ describe('iso-xlsx-codec security & resource limits', () => {
         err.code === 'ERR_XLSX_INVALID_VALUE' &&
         !err.message.includes('not-hex')
     )
+
+    // Duplicate column specification indices rejected cleanly
+    await assert.rejects(
+      () =>
+        writeXlsx({
+          sheets: [
+            {
+              name: 'Cols',
+              columns: [{ index: 2, width: 10 }, { width: 5 }, { width: 6 }],
+              rows: [[1, 2, 3]],
+            },
+          ],
+        }),
+      (err) => XlsxError.is(err) && err.code === 'ERR_XLSX_INVALID_VALUE'
+    )
   })
 
   it('handles adversarial long zero runs in styles.xml in linear O(n) time without quadratic blowup', async () => {

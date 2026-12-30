@@ -226,8 +226,7 @@ export type XlsxCellInput =
   | XlsxStyledCell
 
 /**
- * A row accepted by XLSX writers: either an array of cell inputs or (when
- * column keys/headers are configured) a keyed record.
+ * A row of cell inputs accepted by XLSX writers.
  */
 export type XlsxRowInput = readonly XlsxCellInput[]
 

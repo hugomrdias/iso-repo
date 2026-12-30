@@ -264,7 +264,10 @@ function buildSheetViewsXml(freeze, isFirstSheet) {
  */
 function buildColsXml(columns) {
   if (columns === undefined || columns.length === 0) return ''
-  let inner = ''
+  /** @type {Set<number>} */
+  const seen = new Set()
+  /** @type {Array<{ idx: number, xml: string }>} */
+  const resolved = []
   for (let i = 0; i < columns.length; i++) {
     const col = columns[i]
     if (col === undefined || col === null) continue
@@ -276,6 +279,14 @@ function buildColsXml(columns) {
         'Column spec index out of bounds'
       )
     }
+    if (seen.has(idx)) {
+      throw xlsxError(
+        'ERR_XLSX_INVALID_VALUE',
+        { column: idx },
+        'Duplicate column specification index'
+      )
+    }
+    seen.add(idx)
     let attrs = `min="${idx + 1}" max="${idx + 1}"`
     let hasAttr = false
     if (col.width !== undefined) {
@@ -297,9 +308,13 @@ function buildColsXml(columns) {
       attrs += ' hidden="1"'
       hasAttr = true
     }
-    if (hasAttr) inner += `<col ${attrs}/>`
+    if (hasAttr) resolved.push({ idx, xml: `<col ${attrs}/>` })
   }
-  return inner.length > 0 ? `<cols>${inner}</cols>` : ''
+  if (resolved.length === 0) return ''
+  resolved.sort((a, b) => a.idx - b.idx)
+  let inner = ''
+  for (let i = 0; i < resolved.length; i++) inner += resolved[i].xml
+  return `<cols>${inner}</cols>`
 }
 
 /**
