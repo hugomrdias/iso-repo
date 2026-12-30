@@ -37,7 +37,7 @@ catalog:
   react-dom: ^19.3.1
   tempy: ^3.2.0
   type-fest: ^6.0.3
-  typescript: ^6.0.3
+  typescript: ^7.1.2
   viem: ~2.58.15
   vite: ^8.4.6
   wrangler: ^4.177.0
