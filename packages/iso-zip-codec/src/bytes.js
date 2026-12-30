@@ -1,0 +1,311 @@
+/**
+ * Low-level plain `Uint8Array` normalization, little-endian integer helpers,
+ * and prototype-pollution-safe property assignment.
+ *
+ * @module
+ */
+
+import { zipError } from './errors.js'
+
+const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER)
+
+/**
+ * Return a plain `Uint8Array` view (never a Node `Buffer` or subclass) over an
+ * `ArrayBufferView` or `ArrayBuffer` without copying when possible.
+ *
+ * @param {Uint8Array | ArrayBuffer | ArrayBufferView} input
+ * @returns {Uint8Array}
+ */
+export function asPlainView(input) {
+  if (input instanceof ArrayBuffer) {
+    return new Uint8Array(input)
+  }
+  if (ArrayBuffer.isView(input)) {
+    if (Object.getPrototypeOf(input) === Uint8Array.prototype) {
+      return /** @type {Uint8Array} */ (input)
+    }
+    return new Uint8Array(input.buffer, input.byteOffset, input.byteLength)
+  }
+  throw zipError(
+    'ERR_ZIP_INVALID_OPTIONS',
+    undefined,
+    'Expected a Uint8Array, ArrayBuffer, or ArrayBufferView'
+  )
+}
+
+/**
+ * Copy any `Uint8Array` / `ArrayBuffer` / `ArrayBufferView` into a fresh,
+ * unaliased plain `Uint8Array<ArrayBuffer>`.
+ *
+ * @param {Uint8Array | ArrayBuffer | ArrayBufferView} input
+ * @returns {Uint8Array<ArrayBuffer>}
+ */
+export function copyToPlainUint8Array(input) {
+  const view = asPlainView(input)
+  const out = new Uint8Array(view.byteLength)
+  out.set(view)
+  return out
+}
+
+/**
+ * Concatenate an array of `Uint8Array` chunks into a single plain
+ * `Uint8Array<ArrayBuffer>`.
+ *
+ * @param {Uint8Array[]} chunks
+ * @param {number} [totalLength]
+ * @returns {Uint8Array<ArrayBuffer>}
+ */
+export function concatBytes(chunks, totalLength) {
+  if (chunks.length === 0) return new Uint8Array(0)
+  if (chunks.length === 1) {
+    return copyToPlainUint8Array(chunks[0])
+  }
+  let len = totalLength
+  if (len === undefined) {
+    len = 0
+    for (let i = 0; i < chunks.length; i++) len += chunks[i].byteLength
+  }
+  const out = new Uint8Array(len)
+  let offset = 0
+  for (let i = 0; i < chunks.length; i++) {
+    out.set(chunks[i], offset)
+    offset += chunks[i].byteLength
+  }
+  return out
+}
+
+/**
+ * Compare two byte slices for exact equality.
+ *
+ * @param {Uint8Array} a
+ * @param {Uint8Array} b
+ * @returns {boolean}
+ */
+export function bytesEqual(a, b) {
+  if (a.byteLength !== b.byteLength) return false
+  for (let i = 0; i < a.byteLength; i++) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
+}
+
+/**
+ * Read unsigned 16-bit little-endian integer.
+ *
+ * @param {Uint8Array} buf
+ * @param {number} offset
+ * @returns {number}
+ */
+export function readU16(buf, offset) {
+  return buf[offset] | (buf[offset + 1] << 8)
+}
+
+/**
+ * Read unsigned 32-bit little-endian integer.
+ *
+ * @param {Uint8Array} buf
+ * @param {number} offset
+ * @returns {number}
+ */
+export function readU32(buf, offset) {
+  return (
+    (buf[offset] |
+      (buf[offset + 1] << 8) |
+      (buf[offset + 2] << 16) |
+      (buf[offset + 3] << 24)) >>>
+    0
+  )
+}
+
+/**
+ * Read signed 32-bit little-endian integer.
+ *
+ * @param {Uint8Array} buf
+ * @param {number} offset
+ * @returns {number}
+ */
+export function readI32(buf, offset) {
+  return (
+    buf[offset] |
+    (buf[offset + 1] << 8) |
+    (buf[offset + 2] << 16) |
+    (buf[offset + 3] << 24)
+  )
+}
+
+/**
+ * Read unsigned 64-bit little-endian integer as a checked safe JS number.
+ *
+ * @param {Uint8Array} buf
+ * @param {number} offset
+ * @param {number} [archiveOffset]
+ * @returns {number}
+ */
+export function readU64Safe(buf, offset, archiveOffset) {
+  const lo = BigInt(readU32(buf, offset))
+  const hi = BigInt(readU32(buf, offset + 4))
+  const value = (hi << 32n) | lo
+  if (value > MAX_SAFE_BIGINT) {
+    throw zipError(
+      'ERR_ZIP_INVALID_ARCHIVE',
+      { offset: archiveOffset ?? offset },
+      'ZIP64 integer exceeds JavaScript safe integer range'
+    )
+  }
+  return Number(value)
+}
+
+/**
+ * Write unsigned 16-bit little-endian integer.
+ *
+ * @param {Uint8Array} buf
+ * @param {number} offset
+ * @param {number} value
+ */
+export function writeU16(buf, offset, value) {
+  buf[offset] = value & 0xff
+  buf[offset + 1] = (value >>> 8) & 0xff
+}
+
+/**
+ * Write unsigned 32-bit little-endian integer.
+ *
+ * @param {Uint8Array} buf
+ * @param {number} offset
+ * @param {number} value
+ */
+export function writeU32(buf, offset, value) {
+  buf[offset] = value & 0xff
+  buf[offset + 1] = (value >>> 8) & 0xff
+  buf[offset + 2] = (value >>> 16) & 0xff
+  buf[offset + 3] = (value >>> 24) & 0xff
+}
+
+/**
+ * Write non-negative safe integer as unsigned 64-bit little-endian integer.
+ *
+ * @param {Uint8Array} buf
+ * @param {number} offset
+ * @param {number} value
+ */
+export function writeU64(buf, offset, value) {
+  const big = BigInt(value)
+  writeU32(buf, offset, Number(big & 0xffffffffn))
+  writeU32(buf, offset + 4, Number((big >> 32n) & 0xffffffffn))
+}
+
+/**
+ * Prototype-pollution-safe property assignment for plain records.
+ *
+ * @template T
+ * @param {Record<string, T>} target
+ * @param {string} key
+ * @param {T} value
+ */
+export function setSafeProp(target, key, value) {
+  if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+    Object.defineProperty(target, key, {
+      value,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    })
+  } else {
+    target[key] = value
+  }
+}
+
+/**
+ * Throw `ERR_ZIP_ABORTED` if `signal` is already aborted.
+ *
+ * @param {AbortSignal | undefined} signal
+ */
+export function checkAborted(signal) {
+  if (signal?.aborted) {
+    throw zipError('ERR_ZIP_ABORTED', { cause: signal.reason })
+  }
+}
+
+/**
+ * Intentional no-op callback used to swallow secondary stream abort rejections.
+ */
+export function noop() {
+  // intentionally empty
+}
+
+/**
+ * O(1)-memory abort gate that races individual async operations without
+ * accumulating `.then` reactions on a shared unsettled Promise.
+ */
+export class AbortGate {
+  /** @type {unknown} */
+  error = null
+  /** @type {Set<(err: unknown) => void>} */
+  #waiters = new Set()
+
+  /** @param {unknown} err */
+  trigger(err) {
+    if (this.error !== null) return
+    this.error = err
+    for (const fn of this.#waiters) fn(err)
+    this.#waiters.clear()
+  }
+
+  /**
+   * Race `promise` against this gate and remove the waiter immediately on
+   * settlement.
+   *
+   * @template T
+   * @param {Promise<T>} promise
+   * @returns {Promise<T>}
+   */
+  race(promise) {
+    if (this.error !== null) return Promise.reject(this.error)
+    return new Promise((resolve, reject) => {
+      /** @param {unknown} err */
+      const onAbort = (err) => reject(err)
+      this.#waiters.add(onAbort)
+      promise.then(
+        (val) => {
+          this.#waiters.delete(onAbort)
+          resolve(val)
+        },
+        (err) => {
+          this.#waiters.delete(onAbort)
+          reject(err)
+        }
+      )
+    })
+  }
+}
+
+/**
+ * Race `promise` against an optional `AbortSignal` with O(1) memory, removing
+ * the event listener immediately when `promise` settles.
+ *
+ * @template T
+ * @param {Promise<T>} promise
+ * @param {AbortSignal | undefined} signal
+ * @returns {Promise<T>}
+ */
+export function raceSignal(promise, signal) {
+  if (!signal) return promise
+  if (signal.aborted) {
+    return Promise.reject(zipError('ERR_ZIP_ABORTED', { cause: signal.reason }))
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () =>
+      reject(zipError('ERR_ZIP_ABORTED', { cause: signal.reason }))
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      (val) => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(val)
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(err)
+      }
+    )
+  })
+}
