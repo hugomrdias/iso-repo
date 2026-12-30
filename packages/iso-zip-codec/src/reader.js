@@ -1576,14 +1576,15 @@ export async function openZip(source, options) {
   const strictUtf8 = options?.strictUtf8 ?? false
   const adapted = adaptReadSource(source)
 
-  const eocd = await parseEocd(adapted, limits, strictUtf8)
+  const eocd = await raceSignal(parseEocd(adapted, limits, strictUtf8), signal)
   checkAborted(signal)
   const cdBytes =
     eocd.cdSize === 0
       ? new Uint8Array(0)
       : adapted.memory === null
-        ? await adapted.read(eocd.cdOffset, eocd.cdSize)
+        ? await raceSignal(adapted.read(eocd.cdOffset, eocd.cdSize), signal)
         : adapted.memory.subarray(eocd.cdOffset, eocd.cdOffset + eocd.cdSize)
+  checkAborted(signal)
   return buildArchiveFromCd(
     adapted,
     eocd,

@@ -316,6 +316,25 @@ describe('iso-zip-codec round-trip & API', () => {
         }),
       (err) => ZipError.is(err) && err.code === 'ERR_ZIP_ABORTED'
     )
+
+    // Aborting openZip({ signal }) while a custom source read() is stalled rejects immediately
+    const openAc = new AbortController()
+    setTimeout(() => openAc.abort('cancel-open'), 10)
+    await assert.rejects(
+      () =>
+        openZip(
+          {
+            size: bigStoreZip.byteLength,
+            read() {
+              return new Promise(() => {
+                // intentionally stalled
+              })
+            },
+          },
+          { signal: openAc.signal }
+        ),
+      (err) => ZipError.is(err) && err.code === 'ERR_ZIP_ABORTED'
+    )
   })
 
   it('supports pluggable one-shot and streaming custom ZipCodec', async () => {
