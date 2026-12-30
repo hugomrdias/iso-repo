@@ -123,6 +123,11 @@ describe('iso-xlsx-codec coordinates, dates, and roundtrip', () => {
       '1904-03-01T00:00:00.000Z'
     )
 
+    // Time-only serials [0, 1) round-trip cleanly; negative serials (< 1899-12-31) reject
+    const timeOnly = excelSerialToDate(0.5)
+    assert.equal(timeOnly.toISOString(), '1899-12-31T12:00:00.000Z')
+    assert.equal(dateToExcelSerial(timeOnly), 0.5)
+
     // Pre-epoch dates reject with ERR_XLSX_INVALID_VALUE (no negative serials)
     assert.throws(
       () => dateToExcelSerial(new Date('1850-01-01T00:00:00.000Z')),
